@@ -184,6 +184,15 @@ Auto no longer runs its raster measuring windows on NVIDIA GPUs, where it alread
 - Options: the meaning of `rtx.ptPerformance.firstHit = 2` (Auto) changes on NVIDIA GPUs; no option added or flipped.
 - Commits: trunk `52f5045c`, without the prewarm part.
 
+### AMD FSR SDK 2.4.0: FSR 4 on Vulkan
+The FSR submodule moves from FidelityFX SDK 1.1.4 to AMD FSR SDK 2.4.0 (originally ported from `d8146a274` by KingVulpes), so the FSR upscaler (`rtx.upscalerType` 5) and FSR frame generation (`rtx.frameGenerationType` 2) run the newest version the GPU supports. AMD lists the ML upscaler (FSR 4) for RX 6000, 7000 and 9000 discrete GPUs and selected Ryzen processors, and ML frame generation for RX 9000 GPUs and later. NVIDIA, Intel and older AMD GPUs get the non-ML FSR 3.1.6 upscaler and frame generation. The ML path has not been run yet.
+- On AMD GPUs the device enables the features AMD's Vulkan sample enables for ML, and retries without them if device creation fails. Other vendors' devices are unchanged.
+- The menus and the log say which path runs and why it is not ML. If no version can start or the DLLs are missing, the frame renders at the output resolution without upscaling. A version that fails to start falls back to the non-ML version.
+- Frame generation now configures before its prepare dispatch, the order FSR Frame Generation requires.
+- Package: `amd_fidelityfx_vk.dll` is replaced by `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` and `amd_fidelityfx_framegeneration_vk.dll` (about 73 MB against 9 MB). The `.trex` folder needs all three, and the old DLL can be removed.
+- Options: added `rtx.fsr.forceNonMl` (default off), shown only on GPUs that offer the ML version. The `rtx.upscalerType` values are unchanged.
+- Commits: trunk `cdc7a2a`.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
