@@ -151,6 +151,11 @@ The `[VramBudget]` figure "images Remix holds after the game released them" now 
 ### VRAM diagnostics: a growth line the log's repeat limit does not hide
 `[VramGrowth]` lines in remix-dxvk.log give the driver's device-local usage (VK_EXT_memory_budget) next to the allocator's allocated, dedicated and used bytes, every memory category, how much of the driver's usage lies outside the allocator, the D3D9 textures the game holds, and the images still alive after the game released them, with the change since the last line. A line is written whenever usage or the allocator's used bytes moved by 128 MiB, at most every 5 seconds, and once a minute otherwise. The `[VramBudget]` and `[AccelMem]` lines carry the same figures but fall to one line every 5 minutes after the first minute, so a short session that grows by gigabytes logged no category figures at all.
 - Options: none.
+- Commits: 5fdae2071.
+
+### Fix: game render targets stayed in VRAM after every pause-menu opening
+The D3D9 frontend's queue of draw-call states kept a full copy of each draw it passed on, because `DrawCallState` has copy operations and no move operations, so `std::move` out of the ring copied. Each slot held its draw's textures and buffers until the ring of 6144 slots wrapped around to it, which takes thousands of frames when an API host sends most draws through the Remix API. The game's screen-sized and half-sized menu render targets that a draw had sampled (16 MiB and 4 MiB each at 2560x1600, 63 MiB at 7680x2160) therefore stayed alive after the game released them, one set per pause-menu opening. The queue's consumer now clears the slot it pops.
+- Options: none.
 - Commits: in this entry's commit.
 
 ## 2026-10-28
