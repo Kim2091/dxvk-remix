@@ -198,6 +198,12 @@ When DLSS is the selected upscaler (the default) but the GPU cannot run it, as o
 - Options: none. The Auto preset on non-NVIDIA GPUs now also sets `rtx.fsr.preset` → 1 (Performance) and `rtx.xess.preset` → 1 (Performance).
 - Commits: the upscaler fallback part of trunk `df59b2d` (originally `faf0acf`), with the trunk's forward declaration of `fsrUpscalerAvailable`.
 
+### NUMOS: separate star, moonlight and moon disc brightness
+Night Gain scaled the stars, the Milky Way and the moons by one factor, and the moons and stars were lit by the sun after Sun Intensity and a weather preset's sun illuminance, so raising the stars blew out the moon and a brighter weather sun brightened the night. The whole night sky is now lit by a fixed reference sun (the default sun), and three gains on top of Night Gain set the stars and Milky Way, the moonlight, and the visible moon discs apart. They fade in through twilight like Night Gain and leave daylight unchanged. Exposure follows the moonlight, not the discs. At default settings the look is unchanged, but a weather preset or config with a non-default Sun Intensity or sun illuminance gets a different night, so New Vegas's night presets need a retune with the new gains.
+- Options: added `rtx.atmosphere.starGainStops`, `rtx.atmosphere.moonlightGainStops`, `rtx.atmosphere.moonDiscGainStops` (stops, default 0), in the Sky > Night tab and the user menu's night page. The NUMOS pin also brings `rtx.atmosphere.qualityLevel` (0 High, the default and the old cost; 1 Medium; 2 Low): it scales the cost of the clouds and the haze for slower GPUs, and while the far-field sky is unused it is rebuilt only every 8th frame. No graphics preset sets it yet.
+- NUMOS: `3c82892` on numos-sky `main` (was `b120cd7` on `feat/20261118-fnv-cloud-perf`). It holds the same cloud screen pass work as `b120cd7`, plus `7e6d70f`, `424cf08` and `6ba250d` (quality level, far-field idle refresh) and this change.
+- Commits: trunk `9bd6a05`.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
