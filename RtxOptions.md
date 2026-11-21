@@ -1732,7 +1732,7 @@ This file is generated from the source by `scripts/gen_rtx_options_md.py`. Run `
 |rtx.postfx.external.effectSearchPath|string|remix-shaders|||Directory searched recursively for \.remixfx\.slang effects\. Relative paths are resolved from the game executable\.|
 |rtx.postfx.external.slangCompilerPath|string||||Optional path to slangc\.exe for compiling external effects\. When empty, Remix searches beside the runtime and game executable\.|
 |rtx.postfx.motionBlurMaskOutTextures|hash set||||Disable motion blur for meshes with specific texture\.|
-|rtx.postfx.stackOrder|string|bloom,motion_blur,depth_of_field,tonemapping,ntsc_vhs,lens_effects,srgb_dither|||Comma\-separated post\-processing effect order\. Effects may be reordered within their color domain; tonemapping and sRGB/dither remain fixed pipeline anchors\.|
+|rtx.postfx.stackOrder|string|depth_of_field,motion_blur,bloom,tonemapping,ntsc_vhs,lens_effects,srgb_dither|||Comma\-separated post\-processing effect order\. Effects may be reordered within their color domain; tonemapping and sRGB/dither remain fixed pipeline anchors\.|
 |rtx.profile.sccrAbTestOption|string|rtx.displacement.shell.shadows|||What sccrAbTest switches: up to 8 options \(full names\) separated by commas\. A bare name is a bool option, A<br>False and B True; name=A/B gives the two values of any option, e\.g\.<br>rtx\.displacement\.shell\.maxShadowPrisms=4/2\.|
 |rtx.rayPortalModelTextureHashes|hash vector||||Texture hashes identifying ray portals\.<br>Entries are interpreted as pairs of hashes; the list length must be even and will be clamped to the internal max portal count\.|
 |rtx.raytracedRenderTargetTextures|hash set||||DescriptorHashes for Render Targets\. \(Screens that should display the output of another camera\)\.|

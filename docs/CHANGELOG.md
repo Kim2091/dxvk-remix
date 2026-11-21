@@ -164,6 +164,10 @@ DLSS ray reconstruction was never given the bias-current-color mask, so its Anti
 ### Fix: emissive surfaces fade in volumetric fog
 The composite multiplies a surface's lit radiance by the volumetric fog's transmittance, but a surface's own emission reaches the composite in the shared radiance, which it adds unfogged, so glowing signs and lamps shone through `rtx.volumetrics` fog at full strength. The primary G-buffer pass now fogs the emission of the surface a camera ray hits by the volumetric transmittance up to it, as it already did for particles in front of the surface. NUMOS haze and the depth-based fallback fog already covered emission, so neither changes.
 - Options: added `rtx.volumetrics.emissionIgnoresFog` (default off), the earlier behavior, under Volumetrics, Show Advanced Material Options. The presets do not set it: it is a correctness fix with no cost.
+### Post-processing: bloom follows depth of field and motion blur
+The default stack order is now Depth of Field, Motion Blur, Bloom, then tonemapping, the order of common engines. Bloom ran first, so the two lens blurs blurred its halos a second time and spread them by the depth and motion of whatever lay under each halo. Bloom still runs in linear HDR on the upscaled image, before tonemapping and after the exposure meter. It does not depend on exposure, because it blends the image towards its own blur without a threshold.
+- Options: default changed `rtx.postfx.stackOrder` → `depth_of_field,motion_blur,bloom,tonemapping,ntsc_vhs,lens_effects,srgb_dither`. A saved order keeps its own sequence, and Reset to Default Order in the stack panel applies the new one. The presets do not set it.
+- Docs: [PostProcessingStack.md](PostProcessingStack.md)
 - Commits: in this entry's commit.
 
 ## 2026-10-28
