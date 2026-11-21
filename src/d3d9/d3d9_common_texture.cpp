@@ -154,6 +154,12 @@ namespace dxvk {
     if (m_desc.Usage & D3DUSAGE_AUTOGENMIPMAP)
       m_exposedMipLevels = 1;
 
+    if (m_image != nullptr) {
+      DxvkAppImageStats& stats = DxvkAppImageStats::get();
+      stats.d3d9Textures += 1;
+      stats.d3d9TextureBytes += int64_t(m_image->memSize());
+    }
+
     if (unlikely(AllocationTrace::active()) && m_image != nullptr)
       AllocationTrace::onD3D9Created(*m_image, traceInfo(m_desc, m_type));
   }
@@ -179,8 +185,12 @@ namespace dxvk {
 
     // The image counts as held until its last reference goes. Its own views drop theirs right after this,
     // and frames in flight hold it for a few frames, so a count that keeps rising means Remix keeps game textures.
-    if (m_image != nullptr)
+    if (m_image != nullptr) {
+      DxvkAppImageStats& stats = DxvkAppImageStats::get();
+      stats.d3d9Textures -= 1;
+      stats.d3d9TextureBytes -= int64_t(m_image->memSize());
       m_image->markHeldAfterAppRelease();
+    }
 
     if (unlikely(AllocationTrace::active()) && m_image != nullptr)
       AllocationTrace::onD3D9Released(*m_image);

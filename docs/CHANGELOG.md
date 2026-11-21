@@ -146,6 +146,11 @@ The cloud screen pass costs 12-30% less in the NUMOS viewer at 2560x1600 across 
 ### VRAM diagnostics: game textures Remix still holds
 The `[VramBudget]` figure "images Remix holds after the game released them" now counts D3D9 textures too, so a D3D9 game's log shows, without the allocation trace, whether app texture memory grows because Remix keeps released game textures. Images in flight count for a few frames, so the figure should stay small and flat. With `rtx.debug.allocationTrace` on, each summary also logs an `[AllocTrace] held by` line that sums the images held over 16 frames per holder, with the images no counted holder references.
 - Options: none.
+- Commits: de791753a.
+
+### VRAM diagnostics: a growth line the log's repeat limit does not hide
+`[VramGrowth]` lines in remix-dxvk.log give the driver's device-local usage (VK_EXT_memory_budget) next to the allocator's allocated, dedicated and used bytes, every memory category, how much of the driver's usage lies outside the allocator, the D3D9 textures the game holds, and the images still alive after the game released them, with the change since the last line. A line is written whenever usage or the allocator's used bytes moved by 128 MiB, at most every 5 seconds, and once a minute otherwise. The `[VramBudget]` and `[AccelMem]` lines carry the same figures but fall to one line every 5 minutes after the first minute, so a short session that grows by gigabytes logged no category figures at all.
+- Options: none.
 - Commits: in this entry's commit.
 
 ## 2026-10-28

@@ -164,6 +164,9 @@ namespace dxvk {
     std::atomic<int64_t> heldAfterReleaseBytes = { 0 };
     std::atomic<uint64_t> created = { 0 };
     std::atomic<uint64_t> destroyed = { 0 };
+    // D3D9 textures the application holds, by their primary images.
+    std::atomic<int64_t> d3d9Textures = { 0 };
+    std::atomic<int64_t> d3d9TextureBytes = { 0 };
 
     static DxvkAppImageStats& get();
   };
