@@ -910,7 +910,7 @@ namespace dxvk
     evalParams_DLDN.pInDepth = &depthResource;
     evalParams_DLDN.pInExposureTexture = nullptr;
     evalParams_DLDN.pInMotionVectors = &motionVectorsResource;
-    evalParams_DLDN.pInBiasCurrentColorMask = nullptr;
+    evalParams_DLDN.pInBiasCurrentColorMask = settings.antiGhost ? &biasCurrentColorMaskResource : nullptr;
     evalParams_DLDN.InJitterOffsetX = settings.jitterOffset[0];
     evalParams_DLDN.InJitterOffsetY = settings.jitterOffset[1];
     evalParams_DLDN.InPreExposure = settings.preExposure;
