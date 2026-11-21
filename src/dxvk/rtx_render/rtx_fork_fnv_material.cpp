@@ -88,7 +88,10 @@ namespace dxvk {
       opaqueMat.setAlbedoOpacityTexture(protocol.diffuseTexture);
     }
 
-    opaqueMat.setMetallicConstant(0.0f);
+    const float metallic = (protocol.modifier & FnvLegacyProtocol::kMetallicPresent)
+      ? float((protocol.modifier >> FnvLegacyProtocol::kMetallicShift) & 0xFFu) / 255.0f
+      : 0.0f;
+    opaqueMat.setMetallicConstant(metallic);
 
     // Blinn-Phong glossiness -> GGX: alpha = sqrt(2 / (g + 2)), perceptual roughness = sqrt(alpha).
     if (protocol.glossBits != 0) {

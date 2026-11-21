@@ -174,6 +174,8 @@ With Path Tracing: Performance and First Hit on Auto, NVIDIA GPUs prewarmed only
 - Commits: in this entry's commit.
 ### Fix: merged BLASes that cached buckets use stay in the pool (2026-11-22)
 Frames without ray tracing, such as menus, aged the merged BLASes out of the pool while cached buckets still traced them. Such a BLAS was not kept alive for frames in flight, so it was freed under the GPU when its bucket changed, which can lose the device. Pool garbage collection and the VRAM trim now leave those BLASes in the pool.
+### Legacy material protocol: metallic constant
+Bit 18 of render state 149 marks bits 24-31 as the material's metallic constant, 0-255 for 0-1. A host can then send a surface whose base reflectivity is its albedo and that has no diffuse response, such as a black emitter behind thin glass. Without the bit the metallic constant stays 0, so existing hosts are unaffected.
 - Options: none.
 - Commits: in this entry's commit.
 
