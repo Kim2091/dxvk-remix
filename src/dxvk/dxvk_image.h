@@ -374,8 +374,9 @@ namespace dxvk {
       return m_image.memory.isInDrainingChunk();
     }
 
-    // Counts the image in DxvkAppImageStats::heldAfterRelease until it is destroyed. Called when
-    // the application releases its texture while other references keep the image alive.
+    // Counts the image in DxvkAppImageStats::heldAfterRelease until it is destroyed.
+    // The D3D11 frontend calls it when the application releases an imported texture that other references keep alive.
+    // The D3D9 frontend calls it for every texture the application releases.
     void markHeldAfterAppRelease();
 
     // Marks the image as tracked by AllocationTrace, which the destructor then notifies.

@@ -177,6 +177,11 @@ namespace dxvk {
     if (m_image != nullptr && m_image->isInTextureCache())
       m_device->GetDXVKDevice()->getCommon()->getTextureManager().noteAppTextureReleased(m_image);
 
+    // The image counts as held until its last reference goes. Its own views drop theirs right after this,
+    // and frames in flight hold it for a few frames, so a count that keeps rising means Remix keeps game textures.
+    if (m_image != nullptr)
+      m_image->markHeldAfterAppRelease();
+
     if (unlikely(AllocationTrace::active()) && m_image != nullptr)
       AllocationTrace::onD3D9Released(*m_image);
   }

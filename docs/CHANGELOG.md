@@ -143,6 +143,11 @@ The cloud screen pass costs 12-30% less in the NUMOS viewer at 2560x1600 across 
 - Fix: the texture cache let go of a game texture only at a scene clear, so with `rtx.scene.noImplicitClears` every render target a ray traced draw had sampled stayed in VRAM for the whole session (about 16 MiB per pause-menu opening at 2560x1600). When the game releases a D3D9 texture, its cache entry is now freed a few frames later, once no instance's material uses it, and stale resource bindings of its views are dropped. The summary's held lines also count the draw-call cache's cached materials, the retained scene, context bindings, bindless tables and pending releases.
 - Commits: in this entry's commit.
 
+### VRAM diagnostics: game textures Remix still holds
+The `[VramBudget]` figure "images Remix holds after the game released them" now counts D3D9 textures too, so a D3D9 game's log shows, without the allocation trace, whether app texture memory grows because Remix keeps released game textures. Images in flight count for a few frames, so the figure should stay small and flat. With `rtx.debug.allocationTrace` on, each summary also logs an `[AllocTrace] held by` line that sums the images held over 16 frames per holder, with the images no counted holder references.
+- Options: none.
+- Commits: in this entry's commit.
+
 ## 2026-10-28
 
 ### Developer menu: settings search

@@ -236,6 +236,54 @@ namespace dxvk {
                          ", host import ", countOf(holders.hostImports, image),
                          ", API texture ", countOf(holders.apiTextures, image));
     }
+
+    // Sums the held images per holder. An image with several holders counts under each of them.
+    // The last field counts the images none of the counted holders references, whose holder is not covered by the trace.
+    std::string heldByHolder(const Holders& holders, const std::vector<std::pair<const DxvkImage*, const Entry*>>& held) {
+      struct Sum {
+        uint32_t count = 0;
+        uint64_t bytes = 0;
+      };
+      const std::pair<const char*, const std::unordered_map<const DxvkImage*, uint32_t>*> kinds[] = {
+        { "texture cache", &holders.textureCache },
+        { "draw-call cache", &holders.drawCallCache },
+        { "draw-call cached materials", &holders.drawCallCachedMaterials },
+        { "retained scene", &holders.retainedScene },
+        { "context bindings", &holders.contextBindings },
+        { "bindless tables", &holders.bindlessTables },
+        { "pending release", &holders.pendingRelease },
+        { "host import", &holders.hostImports },
+        { "API texture", &holders.apiTextures },
+      };
+      constexpr size_t kKindCount = sizeof(kinds) / sizeof(kinds[0]);
+      Sum sums[kKindCount];
+      Sum gpuUse;
+      Sum uncovered;
+      for (const auto& [image, e] : held) {
+        bool covered = false;
+        for (size_t k = 0; k < kKindCount; k++) {
+          if (countOf(*kinds[k].second, image) != 0) {
+            sums[k].count++;
+            sums[k].bytes += e->bytes;
+            covered = true;
+          }
+        }
+        if (image->isInUse(DxvkAccess::Read)) {
+          gpuUse.count++;
+          gpuUse.bytes += e->bytes;
+        }
+        if (!covered) {
+          uncovered.count++;
+          uncovered.bytes += e->bytes;
+        }
+      }
+      std::string line;
+      for (size_t k = 0; k < kKindCount; k++) {
+        line += str::format(kinds[k].first, " ", sums[k].count, " / ", mib(sums[k].bytes), ", ");
+      }
+      return line + str::format("GPU use ", gpuUse.count, " / ", mib(gpuUse.bytes),
+                                ", none of these ", uncovered.count, " / ", mib(uncovered.bytes));
+    }
   }
 
   void AllocationTrace::onImageCreated(DxvkImage& image, const char* name) {
@@ -532,6 +580,10 @@ namespace dxvk {
 
       const auto byBytes = [](const auto& a, const auto& b) { return a.second->bytes > b.second->bytes; };
       std::sort(held.begin(), held.end(), byBytes);
+      if (!held.empty()) {
+        Logger::status(str::format("[AllocTrace] held by: ", held.size(), " images / ", mib(heldLongBytes), " alive over ", kHeldFrames,
+                                   " frames after the app released them: ", heldByHolder(holders, held)));
+      }
       for (size_t i = 0; i < std::min(held.size(), kMaxHeldLines); i++) {
         const Entry& e = *held[i].second;
         Logger::status(str::format("[AllocTrace] held #", e.id, " ", shape(e), " ", mib(e.bytes), ", released at frame ", e.releasedFrame,
