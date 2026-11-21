@@ -161,6 +161,10 @@ The D3D9 frontend's queue of draw-call states kept a full copy of each draw it p
 DLSS ray reconstruction was never given the bias-current-color mask, so its Anti-Ghost toggle (on by default) and NUMOS's sky-layer share had no effect with ray reconstruction, and emissive blended surfaces that change in place, such as an in-world UI screen, a menu cursor or a flickering sprite, left trails. Ray reconstruction now takes the mask whenever DLSS already would: with Anti-Ghost on, or while NUMOS writes the mask.
 - Options: none. The ray reconstruction Anti-Ghost toggle in the developer menu now applies.
 - Commits: the commit that adds this entry.
+### Fix: emissive surfaces fade in volumetric fog
+The composite multiplies a surface's lit radiance by the volumetric fog's transmittance, but a surface's own emission reaches the composite in the shared radiance, which it adds unfogged, so glowing signs and lamps shone through `rtx.volumetrics` fog at full strength. The primary G-buffer pass now fogs the emission of the surface a camera ray hits by the volumetric transmittance up to it, as it already did for particles in front of the surface. NUMOS haze and the depth-based fallback fog already covered emission, so neither changes.
+- Options: added `rtx.volumetrics.emissionIgnoresFog` (default off), the earlier behavior, under Volumetrics, Show Advanced Material Options. The presets do not set it: it is a correctness fix with no cost.
+- Commits: in this entry's commit.
 
 ## 2026-10-28
 

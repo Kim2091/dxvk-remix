@@ -2295,6 +2295,17 @@ void geometryResolverVertex(
 #endif
   }
 
+#ifndef RESOLVER_USE_VOLUMETRIC_ATTENUATION
+  // The composite fogs only the lit radiance of a camera-ray hit, so the hit's own emission takes the volumetric fog in
+  // front of it here. The unordered particles' emission was fogged by its own distance in resolveVertexUnorderedParticles.
+  if (cb.volumeArgs.enable && cb.volumeArgs.attenuateSurfaceEmission && rayInteractionHasHit(rayInteraction))
+  {
+    const vec3 hitEmissionAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
+      geometryResolverState.accumulatedHitDistance, unorderedResolveRay.origin, unorderedResolveRay.direction);
+    emissiveRadiance = unorderedEmissiveRadiance + (emissiveRadiance - unorderedEmissiveRadiance) * hitEmissionAttenuation;
+  }
+#endif
+
   // Handle attenuation and emissive radiance from the Resolve function
 
   // Note: Emissive radiance handled first so objects with opacity do not attenuate themselves.
