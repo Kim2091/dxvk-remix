@@ -172,6 +172,10 @@ The default stack order is now Depth of Field, Motion Blur, Bloom, then tonemapp
 With Path Tracing: Performance and First Hit on Auto, NVIDIA GPUs prewarmed only the traced path, so the first frame of Auto's raster measurement waited for a shader compile (7.3 s in one session). The startup prewarm now covers the visibility buffer kernels whenever First Hit can pick raster.
 - Options: none. Preset-independent: it follows the mode the presets already set.
 - Commits: in this entry's commit.
+### Fix: merged BLASes that cached buckets use stay in the pool (2026-11-22)
+Frames without ray tracing, such as menus, aged the merged BLASes out of the pool while cached buckets still traced them. Such a BLAS was not kept alive for frames in flight, so it was freed under the GPU when its bucket changed, which can lose the device. Pool garbage collection and the VRAM trim now leave those BLASes in the pool.
+- Options: none.
+- Commits: in this entry's commit.
 
 ## 2026-10-28
 
