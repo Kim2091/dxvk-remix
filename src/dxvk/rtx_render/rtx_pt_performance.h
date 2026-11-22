@@ -280,6 +280,12 @@ namespace dxvk {
       }
     }
 
+    // Returns true while firstHitRaster can return true without an option change.
+    // Auto switches paths to measure them, so shader prewarming must not follow its current pick.
+    static bool firstHitMayRaster() {
+      return active() && firstHit() != PtPerformanceFirstHit::Trace;
+    }
+
     // The path Auto runs, written only at frame begin so every pass of a frame sees the same path.
     // RtxRasterFirstHit sets the vendor's default when it is created.
     static inline bool s_autoPicksRaster = false;

@@ -168,6 +168,9 @@ The composite multiplies a surface's lit radiance by the volumetric fog's transm
 The default stack order is now Depth of Field, Motion Blur, Bloom, then tonemapping, the order of common engines. Bloom ran first, so the two lens blurs blurred its halos a second time and spread them by the depth and motion of whatever lay under each halo. Bloom still runs in linear HDR on the upscaled image, before tonemapping and after the exposure meter. It does not depend on exposure, because it blends the image towards its own blur without a threshold.
 - Options: default changed `rtx.postfx.stackOrder` → `depth_of_field,motion_blur,bloom,tonemapping,ntsc_vhs,lens_effects,srgb_dither`. A saved order keeps its own sequence, and Reset to Default Order in the stack panel applies the new one. The presets do not set it.
 - Docs: [PostProcessingStack.md](PostProcessingStack.md)
+### Fix: the raster first hit's shaders are part of the prewarm (2026-11-22)
+With Path Tracing: Performance and First Hit on Auto, NVIDIA GPUs prewarmed only the traced path, so the first frame of Auto's raster measurement waited for a shader compile (7.3 s in one session). The startup prewarm now covers the visibility buffer kernels whenever First Hit can pick raster.
+- Options: none. Preset-independent: it follows the mode the presets already set.
 - Commits: in this entry's commit.
 
 ## 2026-10-28

@@ -1034,8 +1034,8 @@ namespace dxvk {
         if (RtxOptions::Shader::variantTables()) {
           prewarmGbufferVariantTable(nrcEnabled, CompositePass::enableStochasticAlphaBlend(), wboitEnabled, compactPsr());
         }
-        // The raster first hit kernels, when the option is set at startup.
-        if (PtPerformance::firstHitRaster() && wboitEnabled && !nrcEnabled) {
+        // The raster first hit kernels, which Auto can bind in any frame.
+        if (PtPerformance::firstHitMayRaster() && wboitEnabled && !nrcEnabled) {
           prewarmGbufferVisibilityComputeShaders(CompositePass::enableStochasticAlphaBlend());
         }
         break;
