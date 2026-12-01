@@ -272,28 +272,27 @@ sudo ln -sf /usr/lib/llvm-19/bin/llvm-ar /usr/bin/llvm-lib
 sudo ln -sf /usr/lib/llvm-19/bin/llvm-rc /usr/bin/llvm-rc
 ```
 
-Install [xwin](https://github.com/Jake-Shadle/xwin) and use it to get the Microsoft CRT and Windows SDK files.
-Passing `--accept-license` accepts Microsoft's license terms for those downloads.
+Install [xwin](https://github.com/Jake-Shadle/xwin) (`cargo install xwin`, or its prebuilt release binary) and use it
+to get the Microsoft CRT and Windows SDK files. Passing `--accept-license` accepts Microsoft's license terms for those
+downloads (https://go.microsoft.com/fwlink/?LinkId=2086102), so read them first.
 
 ```bash
-cargo install xwin
 xwin --accept-license splat --output "${XDG_CACHE_HOME:-$HOME/.cache}/xwin/dxvk-remix"
 ```
 
-Configure and build from the cloned repository. Wine runs the Windows-only shader and embedding tools during the build.
+Build from the cloned repository with `scripts/build-linux.sh`, the counterpart of `scripts/build.ps1`. It runs meson
+setup with the `build-win64-clang.txt` cross file, compiles, and installs into `_output/` and the configured game
+targets. Wine runs the Windows-only shader and embedding tools (slangc, glslangValidator, spirv-val, spirv-opt and
+nv_xxd) in their own prefix, which the script creates on the first run.
 
 ```bash
-PATH="$PWD/scripts-common/xwin:$PATH" meson setup _Comp64Clang \
-  --cross-file build-win64-clang.txt \
-  --buildtype debugoptimized \
-  -Denable_tests=false
-
-PATH="$PWD/scripts-common/xwin:$PATH" meson compile -C _Comp64Clang d3d9
+scripts/build-linux.sh                     # release, in _Comp64ClangRelease
+scripts/build-linux.sh -f debugoptimized   # in _Comp64ClangDebugOptimized
+scripts/build-linux.sh -c -j 16            # clean build with 16 jobs
 ```
 
-The runtime and its symbols are written to `_Comp64Clang/src/d3d9/`. For later builds, rerun only `meson compile`. Set
-`DXVK_XWIN_ROOT` before setup and compilation if the xwin files are somewhere other than the default cache path.
-Deploy the DLL together with the runtime dependencies from the same build, such as the USD and TBB DLLs.
+Set `DXVK_XWIN_ROOT` if the xwin files are somewhere other than the default cache path, `WINEPREFIX` to choose the
+Wine prefix, and `PM_PACKAGES_ROOT` to choose the packman cache. Deploy the whole `_output/` folder, as on Windows.
 
 To deploy builds to games automatically, copy `gametargets.example.conf` to `gametargets.conf` and edit the paths.
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) has the full walkthrough. Contributors should also read
