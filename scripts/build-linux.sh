@@ -77,10 +77,15 @@ fi
 # meson install regenerates these git-ignored dirs, and a stale copy can confuse it, as in scripts/build.ps1.
 rm -rf nv-private tests/rtx/dxvk_rt_testing
 
+# Targets installed to bindir (d3d9.dll among them) would go to /usr/local/bin by default. They are kept inside the
+# build dir instead. _output and the game targets get their copies from the install rules in meson.build.
+install_prefix="$(pwd)/${build_dir}/install-prefix"
+
 if [[ ! -f "${build_dir}/build.ninja" ]]; then
-  meson setup "${build_dir}" --cross-file build-win64-clang.txt --buildtype "${flavor}" --backend ninja "$@"
-elif [[ $# -gt 0 ]]; then
-  meson configure "${build_dir}" "$@"
+  meson setup "${build_dir}" --cross-file build-win64-clang.txt --buildtype "${flavor}" --backend ninja \
+    --prefix "${install_prefix}" "$@"
+else
+  meson configure "${build_dir}" --prefix "${install_prefix}" "$@"
 fi
 
 meson compile -C "${build_dir}" -j "${jobs}"
