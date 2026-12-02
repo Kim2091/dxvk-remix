@@ -25,6 +25,7 @@
 #include "dxvk_device.h"
 #include "rtx_resources.h"
 #include "rtx_scene_manager.h"
+#include "rtx_matrix_helpers.h"
 
 namespace dxvk {
 
@@ -119,7 +120,7 @@ namespace dxvk {
     DecomposeProjection(
       NDC_D3D,
       NDC_D3D,
-      *reinterpret_cast<float4x4*>(&floatModifiedViewToProj),
+      toFloat4x4(floatModifiedViewToProj),
       &flags,
       cameraParams,
       nullptr,

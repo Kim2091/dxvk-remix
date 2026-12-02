@@ -36,6 +36,10 @@ The New Vegas RTX runtime is Remix Plus with the additions below, which the Fall
 The runtime and both halves of the bridge build on Linux with clang-cl, lld-link and the xwin CRT and Windows SDK: `scripts/build-linux.sh` for the runtime (ported from the trunk, with this line's prebuilt NRD), and `scripts/build-bridge-linux.sh` for the x86 client and the x64 server. The bridge sources needed standard C++ where MSVC accepted otherwise (dependent base lookups, explicit specializations, a variable named `default`, case-exact includes), and its colour-grade exports moved inside `extern "C"`, since lld-link only matches `.def` names to C names.
 - Commits: 3032d771, f3bd8f55, a8a73602, 7fa4a267, and this commit.
 
+### MathLib matrices are copied, not cast
+The camera, sky, terrain baker and light debug view passed `Matrix4` values to MathLib by casting them to `float4x4`. `float4x4` is 16-byte aligned and `Matrix4` is not, and clang loads `float4x4` with aligned SSE moves, so the clang-cl build crashed in the light anti-culling frustum on the first world frame. They now go through `toFloat4x4` and `toMatrix4` in `rtx_matrix_helpers.h`, which copy the matrix.
+- Commits: this commit.
+
 ### Legacy material protocol for D3D9 hosts
 A host can describe each D3D9 draw's material through render states 42, 149, 169 and 177: instance categories, the diffuse, normal, glow and height texture slots, gloss in the normal map's alpha, RGB tangent-space normal maps and a glow tint. A host can also keep a draw on the per-draw path (bit 31 of render state 42). Materials without these states keep their usual hash and decode.
 - Options: added `rtx.fnvProtocol.enable`, `normalAlphaMode`, `glossRoughnessMin`, `glossRoughnessMax`, `glowEmissiveIntensity`, `heightDisplaceIn`, `apiGlowTint`, and the `[MaterialDump]` diagnostics `logMaterials` and `logMaterialTextures`.

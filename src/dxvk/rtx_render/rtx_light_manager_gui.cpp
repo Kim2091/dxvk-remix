@@ -36,6 +36,7 @@
 #include "rtx_imgui.h"
 #include "../util/util_vector.h"
 #include "rtx_intersection_test_helpers.h"
+#include "rtx_matrix_helpers.h"
 
 
 namespace dxvk {
@@ -455,7 +456,7 @@ namespace dxvk {
       const Matrix4 worldToProj = camera.getViewToProjection() * camera.getWorldToView(true);
 
       cFrustum frustum;
-      frustum.Setup(NDC_D3D, *reinterpret_cast<const float4x4*>(&worldToProj));
+      frustum.Setup(NDC_D3D, toFloat4x4(worldToProj));
 
       for (const RtLight& snapshotLight : m_debugSnapshot) {
         const RtLight* light = &snapshotLight;
