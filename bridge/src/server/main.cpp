@@ -51,7 +51,7 @@
 #include "server_options.h"
 #include "../client/client_options.h"
 
-#include "../tracy/tracy.hpp"
+#include "../tracy/Tracy.hpp"
 #include "util_perfbridge.h"
 #include <algorithm>
 #include <iostream>

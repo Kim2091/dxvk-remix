@@ -1,0 +1,24 @@
+# The bridge client (x86) cross-built on Linux with clang-cl; see scripts/build-bridge-linux.sh.
+[binaries]
+c = '@GLOBAL_SOURCE_ROOT@/../scripts-common/xwin32/clang-cl'
+cpp = '@GLOBAL_SOURCE_ROOT@/../scripts-common/xwin32/clang-cl'
+ar = 'llvm-lib'
+strip = 'llvm-strip'
+windres = 'llvm-rc'
+c_ld = '@GLOBAL_SOURCE_ROOT@/../scripts-common/xwin32/lld-link'
+cpp_ld = '@GLOBAL_SOURCE_ROOT@/../scripts-common/xwin32/lld-link'
+
+[built-in options]
+werror = false
+c_args = ['/clang:-fuse-ld=lld']
+# meson's vc++17 passes a strict -std=c++17; MSVC's default template parsing is delayed, as here.
+cpp_args = ['/clang:-fuse-ld=lld', '/clang:-fdelayed-template-parsing', '/clang:-ferror-limit=0', '/clang:-Wno-deprecated-declarations']
+
+[properties]
+needs_exe_wrapper = true
+
+[host_machine]
+system = 'windows'
+cpu_family = 'x86'
+cpu = 'i686'
+endian = 'little'

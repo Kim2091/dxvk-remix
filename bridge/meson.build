@@ -63,7 +63,8 @@ if build_type == 'debugoptimized'
 endif
 
 bridge_compiler = meson.get_compiler('cpp')
-bridge_is_msvc = bridge_compiler.get_id() == 'msvc'
+# clang-cl takes MSVC's arguments, as in the runtime's meson.build (dxvk_is_msvc).
+bridge_is_msvc = bridge_compiler.get_argument_syntax() == 'msvc'
 
 # workarounds for our strange symbol name differences when embedding MDL
 add_global_arguments('/DBUILD_NINJA=1', language : 'cpp')
@@ -76,7 +77,8 @@ vs_project_defines += 'BUILD_NINJA=1;'
 add_global_arguments('/DBUILD_SOURCE_ROOT="' + global_src_root_norm + '/"', language : 'cpp')
 vs_project_defines += 'BUILD_SOURCE_ROOT=' + global_src_root_norm + '/src/client/"' + ';'
 
-if bridge_is_msvc
+# /MP is MSVC's in-compiler parallelism; clang-cl ignores it with a warning.
+if bridge_compiler.get_id() == 'msvc'
   add_global_arguments('/MP', language : 'cpp')
 endif
 
@@ -126,7 +128,7 @@ endif
 bridge_extradep = [  ]
 
 if bridge_is_msvc
-  wrc = find_program('rc')
+  wrc = find_program(build_os == 'windows' ? 'rc' : '../scripts-common/xwin/llvm-rc')
 else
   add_global_link_arguments('-static', '-static-libgcc', language: 'c')
   add_global_link_arguments('-static', '-static-libgcc', '-static-libstdc++', language: 'cpp')
@@ -163,8 +165,8 @@ elif cpu_family == 'x86'
   endif
 endif
 
-lib_version = bridge_compiler.find_library('Version')
-lib_commCtrl = bridge_compiler.find_library('Comctl32')
+lib_version = bridge_compiler.find_library('version')
+lib_commCtrl = bridge_compiler.find_library('comctl32')
 
 exe_ext = ''
 dll_ext = ''
@@ -192,7 +194,7 @@ message('# Versioning #')
 message('##############')
 
 # vcs_tag reruns this command at every build, so the version follows the commit being built.
-vcs_version_command = [python_interpreter.full_path(), global_src_root_norm + './scripts-common/vcs_version.py', meson.project_version(), global_src_root_norm]
+vcs_version_command = [python_interpreter.full_path(), global_src_root_norm + '/scripts-common/vcs_version.py', meson.project_version(), global_src_root_norm]
 vcs_version_out = run_command(vcs_version_command, check: false)
 if vcs_version_out.returncode() != 0
   error('vcs_version.py failed: ' + vcs_version_out.stderr().strip())
@@ -275,7 +277,8 @@ foreach key : copy_targets.keys()
 endforeach
 
 # Building project files after builds for x86_64 and x86 platforms are created, here builds for x86 platform are created after x86_64
-if cpu_family == 'x86'
+# Visual Studio project files only mean something on Windows.
+if cpu_family == 'x86' and build_os == 'windows'
     
   # generate VS project files for ninja
   # note: this writes to <source root>/_vs, which is outside the build directory

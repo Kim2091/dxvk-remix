@@ -1573,10 +1573,9 @@ extern "C" {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
-}
-
 
   // ---- Color grading (remix_c.h, "Color grading") ----
+  // Inside extern "C" like the other exports: lld-link matches d3d9_lss.def's names to C names only.
   // The grade fields cross the bridge as 16 floats: the matrix, the balance, saturation, contrast, anchor and shoulder.
 
   DLLEXPORT remixapi_ErrorCode __stdcall remixapi_SetColorGradePreset(const char* name, float blendSeconds) {
@@ -1706,4 +1705,5 @@ extern "C" {
     DeviceBridge::pop_front();
     return result;
   }
+} // extern "C"
 }

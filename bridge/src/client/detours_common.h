@@ -55,9 +55,9 @@
   static_assert(std::is_same_v<decltype(Orig##FuncName), decltype(Hooked##FuncName)>);
   
 #define DETOURS_FUNC(BaseFuncName, NewFunc) \
-  DETOURS_DECL(BaseFuncName##); \
-  DETOURS_ASSIGN_NEW_FUNC(BaseFuncName##, NewFunc); \
-  DETOURS_DECL_ASSERT(BaseFuncName##);
+  DETOURS_DECL(BaseFuncName); \
+  DETOURS_ASSIGN_NEW_FUNC(BaseFuncName, NewFunc); \
+  DETOURS_DECL_ASSERT(BaseFuncName);
 
 #define DETOURS_ATTACH(FuncName) \
 [&](){ \

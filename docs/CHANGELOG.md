@@ -32,6 +32,10 @@ Entry format:
 
 The New Vegas RTX runtime is Remix Plus with the additions below, which the Fallout: New Vegas integration uses. The dated entries after this section are the Remix Plus trunk's, and this runtime shares only part of that history. It does not have the trunk's frontend interface rework (interface steps I1 to I6f), the input checks at the scene interface, game lights, external frame export, neural uplift or the stress mode.
 
+### Linux cross-build of the runtime and the bridge
+The runtime and both halves of the bridge build on Linux with clang-cl, lld-link and the xwin CRT and Windows SDK: `scripts/build-linux.sh` for the runtime (ported from the trunk, with this line's prebuilt NRD), and `scripts/build-bridge-linux.sh` for the x86 client and the x64 server. The bridge sources needed standard C++ where MSVC accepted otherwise (dependent base lookups, explicit specializations, a variable named `default`, case-exact includes), and its colour-grade exports moved inside `extern "C"`, since lld-link only matches `.def` names to C names.
+- Commits: 3032d771, f3bd8f55, a8a73602, 7fa4a267, and this commit.
+
 ### Legacy material protocol for D3D9 hosts
 A host can describe each D3D9 draw's material through render states 42, 149, 169 and 177: instance categories, the diffuse, normal, glow and height texture slots, gloss in the normal map's alpha, RGB tangent-space normal maps and a glow tint. A host can also keep a draw on the per-draw path (bit 31 of render state 42). Materials without these states keep their usual hash and decode.
 - Options: added `rtx.fnvProtocol.enable`, `normalAlphaMode`, `glossRoughnessMin`, `glossRoughnessMax`, `glowEmissiveIntensity`, `heightDisplaceIn`, `apiGlowTint`, and the `[MaterialDump]` diagnostics `logMaterials` and `logMaterialTextures`.

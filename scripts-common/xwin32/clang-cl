@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# The 32-bit twin of scripts-common/xwin/clang-cl, for the bridge client: targets i686 and uses the x86 CRT and
+# Windows SDK libraries of an xwin splat made with --arch x86 (DXVK_XWIN32_ROOT).
+
+set -euo pipefail
+
+xwin_root="${DXVK_XWIN32_ROOT:-${XDG_CACHE_HOME:-${HOME}/.cache}/xwin/dxvk-remix-x86}"
+export LIB="${xwin_root}/crt/lib/x86;${xwin_root}/sdk/lib/ucrt/x86;${xwin_root}/sdk/lib/um/x86${LIB:+;${LIB}}"
+
+xwin_include_args=(
+  "--target=i686-pc-windows-msvc"
+  "/imsvc${xwin_root}/crt/include"
+  "/imsvc${xwin_root}/sdk/include/ucrt"
+  "/imsvc${xwin_root}/sdk/include/shared"
+  "/imsvc${xwin_root}/sdk/include/um"
+  "/imsvc${xwin_root}/sdk/include/winrt"
+)
+libpaths=(
+  "/libpath:${xwin_root}/crt/lib/x86"
+  "/libpath:${xwin_root}/sdk/lib/ucrt/x86"
+  "/libpath:${xwin_root}/sdk/lib/um/x86"
+)
+
+compile_only=false
+has_link=false
+for arg in "$@"; do
+  if [[ "${arg,,}" == "/c" || "${arg}" == "-c" || "${arg}" == "--" ]]; then
+    compile_only=true
+  elif [[ "${arg,,}" == "/link" ]]; then
+    has_link=true
+  fi
+done
+
+if ${compile_only}; then
+  exec /usr/bin/clang-cl "${xwin_include_args[@]}" "$@"
+elif ${has_link}; then
+  exec /usr/bin/clang-cl "${xwin_include_args[@]}" "$@" "${libpaths[@]}"
+else
+  exec /usr/bin/clang-cl "${xwin_include_args[@]}" "$@" /link "${libpaths[@]}"
+fi

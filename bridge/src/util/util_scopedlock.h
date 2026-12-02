@@ -119,14 +119,14 @@ namespace bridge_util {
   };
 
 #define SCOPED_LOCK(pObj, DirectLock) \
-  ScopedLock<std::remove_pointer<decltype(pObj)>::type, DirectLock> _(pObj)
+  ScopedLock<std::remove_pointer_t<decltype(pObj)>, DirectLock> _(pObj)
 
 } // namespace bridge_util
 
 #ifdef WITH_MULTITHREADED_DEVICE
 
 #define BRIDGE_DEVICE_LOCKGUARD() SCOPED_LOCK(this, true)
-#define BRIDGE_PARENT_DEVICE_LOCKGUARD() SCOPED_LOCK(m_pDevice, false)
+#define BRIDGE_PARENT_DEVICE_LOCKGUARD() SCOPED_LOCK(this->m_pDevice, false)
 
 #else // WITH_MULTITHREADED_DEVICE
 

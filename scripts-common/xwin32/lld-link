@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# The 32-bit twin of scripts-common/xwin/lld-link (DXVK_XWIN32_ROOT, x86 libraries).
+
+set -euo pipefail
+
+xwin_root="${DXVK_XWIN32_ROOT:-${XDG_CACHE_HOME:-${HOME}/.cache}/xwin/dxvk-remix-x86}"
+
+exec /usr/bin/lld-link "$@" \
+  "/libpath:${xwin_root}/crt/lib/x86" \
+  "/libpath:${xwin_root}/sdk/lib/ucrt/x86" \
+  "/libpath:${xwin_root}/sdk/lib/um/x86"

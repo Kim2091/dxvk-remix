@@ -24,7 +24,7 @@
 #include "util_common.h"
 #include "util_perfbridge.h"
 
-#include "../tracy/tracy.hpp"
+#include "../tracy/Tracy.hpp"
 
 #include <cstdio>
 #include <atomic>

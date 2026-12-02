@@ -110,7 +110,7 @@ static constexpr D3D9ObjectType toD3D9ObjectType() {
   if (__uuidof(T) == __uuidof(IDirect3DQuery9))
     return D3D9ObjectType::Query;
 
-  Logger::warn("Missing D3D9 type");
+  bridge_util::Logger::warn("Missing D3D9 type");
   return D3D9ObjectType::Invalid;
 }
 
@@ -158,8 +158,10 @@ class D3DRefCounted {
   static constexpr size_t StorageBitwidth = sizeof(FusedStorageType) * 8;
   static constexpr size_t RefBitwidth = StorageBitwidth / 2;
 
-protected:
+public:
+  // Public: D3DBase names it in its base list.
   typedef std::atomic<FusedStorageType> RefCountType;
+protected:
   typedef std::function<void()> DeleterType;
 
   D3DRefCounted(RefCountType& refCount, DeleterType&& deleter)

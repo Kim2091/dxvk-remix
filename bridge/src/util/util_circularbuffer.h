@@ -35,13 +35,13 @@ namespace bridge_util {
   template<typename T>
   class CircularBuffer: public CircularQueue<T> {
   public:
-    using CircularQueue::push;
-    using CircularQueue::pull;
+    using CircularQueue<T>::push;
+    using CircularQueue<T>::pull;
     using BaseType = T;
 
     CircularBuffer(const std::string& name, Accessor access, void* pMemory,
       const size_t memSize, const size_t queueSize):
-      CircularQueue(name, access, pMemory, memSize, queueSize) {
+      CircularQueue<T>(name, access, pMemory, memSize, queueSize) {
     }
 
     CircularBuffer(const CircularBuffer& q) = delete;

@@ -33,10 +33,10 @@ using namespace remixapi::util::serialize;
 namespace remixapi {
 namespace util {
 #ifdef REMIX_BRIDGE_SERVER
-MaterialHandle::HandleMapT MaterialHandle::s_handleMap;
-MeshHandle::HandleMapT MeshHandle::s_handleMap;
-LightHandle::HandleMapT LightHandle::s_handleMap;
-TextureHandle::HandleMapT TextureHandle::s_handleMap;
+template<> MaterialHandle::HandleMapT MaterialHandle::s_handleMap{};
+template<> MeshHandle::HandleMapT MeshHandle::s_handleMap{};
+template<> LightHandle::HandleMapT LightHandle::s_handleMap{};
+template<> TextureHandle::HandleMapT TextureHandle::s_handleMap{};
 #endif
 }
 }
@@ -288,16 +288,20 @@ REMIX_API_HANDLE_FUNCS(remixapi_LightHandle)
                          filterMode, \
                          wrapModeU, \
                          wrapModeV
+template<>
 uint32_t MaterialInfo::_calcSize() const {
   return fold_helper::calcSize(MaterialInfoVars);
 }
+template<>
 void MaterialInfo::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, MaterialInfoVars);
 }
+template<>
 void MaterialInfo::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, MaterialInfoVars);
 }
+template<>
 void MaterialInfo::_dtor() {
   delete albedoTexture;
   delete normalTexture;
@@ -330,16 +334,20 @@ void MaterialInfo::_dtor() {
                                dlssControlMaskIntensity, \
                                dlssControlMaskToneStrength, \
                                dlssControlMaskStructuralStrength
+template<>
 uint32_t MaterialInfoOpaque::_calcSize() const {
   return fold_helper::calcSize(MaterialInfoOpaqueVars);
 }
+template<>
 void MaterialInfoOpaque::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, MaterialInfoOpaqueVars);
 }
+template<>
 void MaterialInfoOpaque::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, MaterialInfoOpaqueVars);
 }
+template<>
 void MaterialInfoOpaque::_dtor() {
   delete roughnessTexture;
   delete metallicTexture;
@@ -355,16 +363,20 @@ void MaterialInfoOpaque::_dtor() {
                                          subsurfaceMeasurementDistance, \
                                          subsurfaceSingleScatteringAlbedo, \
                                          subsurfaceVolumetricAnisotropy
+template<>
 uint32_t MaterialInfoOpaqueSubsurface::_calcSize() const {
   return fold_helper::calcSize(MaterialInfoOpaqueSubsurfaceVars);
 }
+template<>
 void MaterialInfoOpaqueSubsurface::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, MaterialInfoOpaqueSubsurfaceVars);
 }
+template<>
 void MaterialInfoOpaqueSubsurface::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, MaterialInfoOpaqueSubsurfaceVars);
 }
+template<>
 void MaterialInfoOpaqueSubsurface::_dtor() {
   delete subsurfaceTransmittanceTexture;
   delete subsurfaceThicknessTexture;
@@ -380,16 +392,20 @@ void MaterialInfoOpaqueSubsurface::_dtor() {
                                     thinWallThickness_hasvalue, \
                                     thinWallThickness_value, \
                                     useDiffuseLayer
+template<>
 uint32_t MaterialInfoTranslucent::_calcSize() const {
   return fold_helper::calcSize(MaterialInfoTranslucentVars);
 }
+template<>
 void MaterialInfoTranslucent::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, MaterialInfoTranslucentVars);
 }
+template<>
 void MaterialInfoTranslucent::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, MaterialInfoTranslucentVars);
 }
+template<>
 void MaterialInfoTranslucent::_dtor() {
   delete transmittanceTexture;
 }
@@ -398,16 +414,20 @@ void MaterialInfoTranslucent::_dtor() {
 #define MaterialInfoPortalVars sType, \
                                rayPortalIndex, \
                                rotationSpeed
+template<>
 uint32_t MaterialInfoPortal::_calcSize() const {
   return fold_helper::calcSize(MaterialInfoPortalVars);
 }
+template<>
 void MaterialInfoPortal::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, MaterialInfoPortalVars);
 }
+template<>
 void MaterialInfoPortal::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, MaterialInfoPortalVars);
 }
+template<>
 void MaterialInfoPortal::_dtor() {
 }
 
@@ -415,16 +435,20 @@ void MaterialInfoPortal::_dtor() {
 // remixapi_MaterialInfoOpaqueAlbedoTintEXT (a gamma-space RGB multiplier on the albedo texture).
 #define MaterialInfoOpaqueAlbedoTintVars sType, \
                                          albedoTint
+template<>
 uint32_t MaterialInfoOpaqueAlbedoTint::_calcSize() const {
   return fold_helper::calcSize(MaterialInfoOpaqueAlbedoTintVars);
 }
+template<>
 void MaterialInfoOpaqueAlbedoTint::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, MaterialInfoOpaqueAlbedoTintVars);
 }
+template<>
 void MaterialInfoOpaqueAlbedoTint::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, MaterialInfoOpaqueAlbedoTintVars);
 }
+template<>
 void MaterialInfoOpaqueAlbedoTint::_dtor() {
 }
 
@@ -444,16 +468,20 @@ void MaterialInfoOpaqueAlbedoTint::_dtor() {
                                       heightTextures[0], heightTextures[1], heightTextures[2], heightTextures[3], \
                                       heightTextures[4], heightTextures[5], heightTextures[6], heightTextures[7]
 static_assert(REMIXAPI_TERRAIN_MAX_LAYERS == 8, "MaterialInfoTerrainLayersVars lists 8 layers");
+template<>
 uint32_t MaterialInfoTerrainLayers::_calcSize() const {
   return fold_helper::calcSize(MaterialInfoTerrainLayersVars);
 }
+template<>
 void MaterialInfoTerrainLayers::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, MaterialInfoTerrainLayersVars);
 }
+template<>
 void MaterialInfoTerrainLayers::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, MaterialInfoTerrainLayersVars);
 }
+template<>
 void MaterialInfoTerrainLayers::_dtor() {
   for (uint32_t i = 0; i < REMIXAPI_TERRAIN_MAX_LAYERS; ++i) {
     delete albedoTextures[i];
@@ -469,19 +497,23 @@ void MaterialInfoTerrainLayers::_dtor() {
 // MeshInfo //
 //////////////
 
+template<>
 uint32_t MeshInfo::_calcSize() const;
 template<>
 static inline uint32_t sizeOf(const remixapi_MeshInfoSurfaceTriangles& surface);
 
+template<>
 void MeshInfo::_serialize(void*& pSerialize) const;
 template<>
 void serialize(const remixapi_MeshInfoSurfaceTriangles& surface, void*& pSerialize);
 
+template<>
 void MeshInfo::_deserialize(void*& pDeserialize);
 template<>
 void deserialize(void*& pDeserialize, remixapi_MeshInfoSurfaceTriangles& surface);
 
 
+template<>
 uint32_t MeshInfo::_calcSize() const {
   uint32_t size = 0;
   size += sizeOf(sType);
@@ -523,6 +555,7 @@ static inline uint32_t sizeOf(const remixapi_MeshInfoSurfaceTriangles& surface) 
   return size;
 }
 
+template<>
 void MeshInfo::_serialize(void*& pSerialize) const {
   bridge_util::serialize(sType, pSerialize);
   bridge_util::serialize(hash, pSerialize);
@@ -558,6 +591,7 @@ void serialize(const remixapi_MeshInfoSurfaceTriangles& surface, void*& pSeriali
   bridge_util::serialize(surface.material, pSerialize);
 }
 
+template<>
 void MeshInfo::_deserialize(void*& pDeserialize) {
   bridge_util::deserialize(pDeserialize, sType);
   bridge_util::deserialize(pDeserialize, hash);
@@ -589,6 +623,7 @@ void deserialize(void*& pDeserialize, remixapi_MeshInfoSurfaceTriangles& surface
   bridge_util::deserialize(pDeserialize, surface.material);
 }
 
+template<>
 void MeshInfo::_dtor() {
   for(size_t nSurface = 0; nSurface < surfaces_count; ++nSurface) {
     auto& surface = surfaces_values[nSurface];
@@ -610,31 +645,39 @@ void MeshInfo::_dtor() {
                          mesh, \
                          transform, \
                          doubleSided               
+template<>
 uint32_t InstanceInfo::_calcSize() const {
   return fold_helper::calcSize(InstanceInfoVars);
 }
+template<>
 void InstanceInfo::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, InstanceInfoVars);
 }
+template<>
 void InstanceInfo::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, InstanceInfoVars);
 }
+template<>
 void InstanceInfo::_dtor() {
 }
 
 
 #define InstanceInfoObjectPickingVars objectPickingValue
+template<>
 uint32_t InstanceInfoObjectPicking::_calcSize() const {
   return fold_helper::calcSize(InstanceInfoObjectPickingVars);
 }
+template<>
 void InstanceInfoObjectPicking::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, InstanceInfoObjectPickingVars);
 }
+template<>
 void InstanceInfoObjectPicking::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, InstanceInfoObjectPickingVars);
 }
+template<>
 void InstanceInfoObjectPicking::_dtor() {
 }
 
@@ -660,16 +703,20 @@ void InstanceInfoObjectPicking::_dtor() {
                               alphaBlendOp, \
                               writeMask, \
                               isVertexColorBakedLighting
+template<>
 uint32_t InstanceInfoBlend::_calcSize() const {
   return fold_helper::calcSize(InstanceInfoBlendVars);
 }
+template<>
 void InstanceInfoBlend::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, InstanceInfoBlendVars);
 }
+template<>
 void InstanceInfoBlend::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, InstanceInfoBlendVars);
 }
+template<>
 void InstanceInfoBlend::_dtor() {
 }
 
@@ -714,19 +761,23 @@ void InstanceInfoBlend::_dtor() {
                                               minSize, \
                                               maxSize, \
                                               maxVelocity
+template<>
 uint32_t InstanceInfoParticleSystem::_calcSize() const {
   return fold_helper::calcSize(InstanceInfoParticleSystemScalarVars)
        + fold_helper::calcSize(InstanceInfoParticleSystemAnimatedVars);
 }
+template<>
 void InstanceInfoParticleSystem::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, InstanceInfoParticleSystemScalarVars);
   fold_helper::serialize(pSerialize, InstanceInfoParticleSystemAnimatedVars);
 }
+template<>
 void InstanceInfoParticleSystem::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, InstanceInfoParticleSystemScalarVars);
   fold_helper::deserialize(pDeserialize, InstanceInfoParticleSystemAnimatedVars);
 }
+template<>
 void InstanceInfoParticleSystem::_dtor() {
   delete[] minColor.pData;
   delete[] maxColor.pData;
@@ -738,6 +789,7 @@ void InstanceInfoParticleSystem::_dtor() {
 }
 
 
+template<>
 uint32_t InstanceInfoTransforms::_calcSize() const {
   uint32_t size = 0;
   size += sizeOf(sType);
@@ -745,6 +797,7 @@ uint32_t InstanceInfoTransforms::_calcSize() const {
   size += sizeOf<remixapi_Transform>() * boneTransforms_count;
   return size;
 }
+template<>
 void InstanceInfoTransforms::_serialize(void*& pSerialize) const {
   bridge_util::serialize(sType, pSerialize);
   bridge_util::serialize(boneTransforms_count, pSerialize);
@@ -752,17 +805,20 @@ void InstanceInfoTransforms::_serialize(void*& pSerialize) const {
     bridge_util::serialize(boneTransforms_values[iXform], pSerialize);
   }
 }
+template<>
 void InstanceInfoTransforms::_deserialize(void*& pDeserialize) {
   bridge_util::deserialize(pDeserialize, sType);
   pNext = nullptr;
   bridge_util::deserialize(pDeserialize, boneTransforms_count);
   deserialize_const_p_for_each(pDeserialize, boneTransforms_values, boneTransforms_count);
 }
+template<>
 void InstanceInfoTransforms::_dtor() {
   delete boneTransforms_values;
 }
 
 
+template<>
 uint32_t InstanceInfoGpuInstancing::_calcSize() const {
   uint32_t size = 0;
   size += sizeOf(sType);
@@ -770,6 +826,7 @@ uint32_t InstanceInfoGpuInstancing::_calcSize() const {
   size += sizeOf<remixapi_Transform>() * instanceTransforms_count;
   return size;
 }
+template<>
 void InstanceInfoGpuInstancing::_serialize(void*& pSerialize) const {
   bridge_util::serialize(sType, pSerialize);
   bridge_util::serialize(instanceTransforms_count, pSerialize);
@@ -777,12 +834,14 @@ void InstanceInfoGpuInstancing::_serialize(void*& pSerialize) const {
     bridge_util::serialize(instanceTransforms_values[iXform], pSerialize);
   }
 }
+template<>
 void InstanceInfoGpuInstancing::_deserialize(void*& pDeserialize) {
   bridge_util::deserialize(pDeserialize, sType);
   pNext = nullptr;
   bridge_util::deserialize(pDeserialize, instanceTransforms_count);
   deserialize_const_p_for_each(pDeserialize, instanceTransforms_values, instanceTransforms_count);
 }
+template<>
 void InstanceInfoGpuInstancing::_dtor() {
   delete[] instanceTransforms_values;
 }
@@ -792,16 +851,20 @@ void InstanceInfoGpuInstancing::_dtor() {
 // maps it to the runtime's handle after deserializing.
 #define InstanceInfoMaterialOverrideVars sType, \
                                          material
+template<>
 uint32_t InstanceInfoMaterialOverride::_calcSize() const {
   return fold_helper::calcSize(InstanceInfoMaterialOverrideVars);
 }
+template<>
 void InstanceInfoMaterialOverride::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, InstanceInfoMaterialOverrideVars);
 }
+template<>
 void InstanceInfoMaterialOverride::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, InstanceInfoMaterialOverrideVars);
 }
+template<>
 void InstanceInfoMaterialOverride::_dtor() {
 }
 
@@ -810,27 +873,31 @@ void InstanceInfoMaterialOverride::_dtor() {
 // LightInfo //
 ///////////////
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfo == 48, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfo) == 48, "recheck Bridge member list here");
 #define LightInfoVars sType, \
                       hash, \
                       radiance, \
                       isDynamic, \
                       ignoreViewModel
+template<>
 uint32_t LightInfo::_calcSize() const {
   return fold_helper::calcSize(LightInfoVars);
 }
+template<>
 void LightInfo::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, LightInfoVars);
 }
+template<>
 void LightInfo::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, LightInfoVars);
 }
+template<>
 void LightInfo::_dtor() {
 }
 
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoLightShaping == 24, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoLightShaping) == 24, "recheck Bridge member list here");
 #define LightShapingVars shaping.direction, \
                          shaping.coneAngleDegrees, \
                          shaping.coneSoftness, \
@@ -849,28 +916,32 @@ void deserialize(void*& pDeserialize, remixapi_LightInfoLightShaping& shaping) {
 }
 
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoSphereEXT == 64, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoSphereEXT) == 64, "recheck Bridge member list here");
 #define LightInfoSphereVars sType, \
                             position, \
                             radius, \
                             shaping_hasvalue, \
                             shaping_value, \
                             volumetricRadianceScale
+template<>
 uint32_t LightInfoSphere::_calcSize() const {
   return fold_helper::calcSize(LightInfoSphereVars);
 }
+template<>
 void LightInfoSphere::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, LightInfoSphereVars);
 }
+template<>
 void LightInfoSphere::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, LightInfoSphereVars);
 }
+template<>
 void LightInfoSphere::_dtor() {
 }
 
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoRectEXT == 104, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoRectEXT) == 104, "recheck Bridge member list here");
 #define LightInfoRectVars sType, \
                           position, \
                           xAxis, \
@@ -881,21 +952,25 @@ static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoRectEXT == 104, "re
                           shaping_hasvalue, \
                           shaping_value, \
                           volumetricRadianceScale
+template<>
 uint32_t LightInfoRect::_calcSize() const {
   return fold_helper::calcSize(LightInfoRectVars);
 }
+template<>
 void LightInfoRect::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, LightInfoRectVars);
 }
+template<>
 void LightInfoRect::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, LightInfoRectVars);
 }
+template<>
 void LightInfoRect::_dtor() {
 }
 
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoDiskEXT == 104, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoDiskEXT) == 104, "recheck Bridge member list here");
 #define LightInfoDiskVars sType, \
                           position, \
                           xAxis, \
@@ -906,81 +981,97 @@ static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoDiskEXT == 104, "re
                           shaping_hasvalue, \
                           shaping_value, \
                           volumetricRadianceScale
+template<>
 uint32_t LightInfoDisk::_calcSize() const {
   return fold_helper::calcSize(LightInfoDiskVars);
 }
+template<>
 void LightInfoDisk::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, LightInfoDiskVars);
 }
+template<>
 void LightInfoDisk::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, LightInfoDiskVars);
 }
+template<>
 void LightInfoDisk::_dtor() {
 }
 
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoCylinderEXT == 56, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoCylinderEXT) == 56, "recheck Bridge member list here");
 #define LightInfoCylinderVars sType, \
                               position, \
                               radius, \
                               axis, \
                               axisLength, \
                               volumetricRadianceScale
+template<>
 uint32_t LightInfoCylinder::_calcSize() const {
   return fold_helper::calcSize(LightInfoCylinderVars);
 }
+template<>
 void LightInfoCylinder::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, LightInfoCylinderVars);
 }
+template<>
 void LightInfoCylinder::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, LightInfoCylinderVars);
 }
+template<>
 void LightInfoCylinder::_dtor() {
 }
 
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoDistantEXT == 40, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoDistantEXT) == 40, "recheck Bridge member list here");
 #define LightInfoDistantVars sType, \
                              direction, \
                              angularDiameterDegrees, \
                              volumetricRadianceScale
+template<>
 uint32_t LightInfoDistant::_calcSize() const {
   return fold_helper::calcSize(LightInfoDistantVars);
 }
+template<>
 void LightInfoDistant::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, LightInfoDistantVars);
 }
+template<>
 void LightInfoDistant::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, LightInfoDistantVars);
 }
+template<>
 void LightInfoDistant::_dtor() {
 }
 
 
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoDomeEXT == 72, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoDomeEXT) == 72, "recheck Bridge member list here");
 #define LightInfoDomeVars sType, \
                           transform, \
                           colorTexture
+template<>
 uint32_t LightInfoDome::_calcSize() const {
   return fold_helper::calcSize(LightInfoDomeVars);
 }
+template<>
 void LightInfoDome::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, LightInfoDomeVars);
 }
+template<>
 void LightInfoDome::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, LightInfoDomeVars);
 }
+template<>
 void LightInfoDome::_dtor() {
   delete colorTexture;
 }
 
 
-static_assert(sizeof(void*) != 8 || sizeof remixapi_LightInfoUSDEXT == 184, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_LightInfoUSDEXT) == 184, "recheck Bridge member list here");
 // remixapi_LightInfoUSDEXT uses a pattern wherein optional members
 // are determined by whether a given pointer is NULL or not, therefore
 // we have defined some helpers in an anonymous namespace to operate on
@@ -1017,6 +1108,7 @@ static uint32_t calcSize__optionalPointer(const Types&... args) {
   return (sizeOf__optionalPointer(args) + ...);
 }
 }
+template<>
 uint32_t LightInfoUSD::_calcSize() const {
   return fold_helper::calcSize(LightInfoUSDVars)
        + calcSize__optionalPointer(LightInfoUSDOptionalVars);
@@ -1036,6 +1128,7 @@ static void fold_serialize__optionalPointer(void*& pSerialize, const Types&... a
   return (serialize__optionalPointer(args, pSerialize) , ...);
 }
 }
+template<>
 void LightInfoUSD::_serialize(void*& pSerialize) const {
   fold_helper::serialize(pSerialize, LightInfoUSDVars);
   fold_serialize__optionalPointer(pSerialize, LightInfoUSDOptionalVars);
@@ -1057,11 +1150,13 @@ static void fold_deserialize__optionalPointer(void*& pDeserialize, Types&... arg
   return (deserialize__optionalPointer(pDeserialize, args) , ...);
 }
 }
+template<>
 void LightInfoUSD::_deserialize(void*& pDeserialize) {
   pNext = nullptr;
   fold_helper::deserialize(pDeserialize, LightInfoUSDVars);
   fold_deserialize__optionalPointer(pDeserialize, LightInfoUSDOptionalVars);
 }
+template<>
 void LightInfoUSD::_dtor() {
   if (pRadius) delete pRadius;
   if (pWidth) delete pWidth;

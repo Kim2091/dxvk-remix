@@ -115,7 +115,7 @@ public:
   mutable std::mutex                 m_mutex;
 
   // Extra storage needed for data queue synchronization params
-  static constexpr size_t kReservedSpace = align<size_t>(sizeof(*serverDataPos) +
+  static constexpr size_t kReservedSpace = bridge_util::align<size_t>(sizeof(*serverDataPos) +
     sizeof(*clientDataExpectedPos) + sizeof(*serverResetPosRequired), 64);
 };
 using WriterChannel = IpcChannel<bridge_util::Accessor::Writer>;

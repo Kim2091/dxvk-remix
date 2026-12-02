@@ -45,9 +45,9 @@ namespace {
   DWORD get_default_timeout() {
     const auto timeout = GlobalOptions::getCommandTimeout();
     const auto retries = GlobalOptions::getCommandRetries();
-    const auto default = timeout * retries;
+    const auto total = timeout * retries;
     // Catch overflow and return infinite in that case
-    return ((timeout != 0) && (default / timeout != retries)) ? INFINITE : default;
+    return ((timeout != 0) && (total / timeout != retries)) ? INFINITE : total;
   }
 }
 

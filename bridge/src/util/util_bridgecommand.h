@@ -38,7 +38,7 @@
 #include "util_perfbridge.h"
 #include "util_scopedlock.h"
 #include "util_singleton.h"
-#include "../tracy/tracy.hpp"
+#include "../tracy/Tracy.hpp"
 
 extern bool gbBridgeRunning;
 
