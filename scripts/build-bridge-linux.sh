@@ -8,7 +8,7 @@
 #   -j  ninja job count, default the number of CPUs
 #   -c  wipe the build dirs first
 #   -o  where to collect the binaries, default bridge/_output/linux-<flavor>: d3d9.dll and NvRemixLauncher32.exe at
-#       the top, NvRemixBridge.exe under .trex/, as a game install lays them out
+#       the top, NvRemixBridge.exe and bridge.conf under .trex/, as a game install lays them out
 #
 # Environment:
 #   DXVK_XWIN_ROOT    an xwin splat with the x64 CRT and Windows SDK (the runtime's, see scripts/build-linux.sh)
@@ -63,6 +63,7 @@ done
 mkdir -p "${out}/.trex"
 cp -f "_Comp32Clang${flavor}/src/client/d3d9.dll" "_Comp32Clang${flavor}/src/launcher/NvRemixLauncher32.exe" "${out}/"
 cp -f "_Comp64Clang${flavor}/src/server/NvRemixBridge.exe" "${out}/.trex/"
-cp -f bridge.conf "${out}/" 2>/dev/null || true
+# The client reads its settings from .trex\bridge.conf.
+cp -f bridge.conf "${out}/.trex/" 2>/dev/null || true
 echo "=== Bridge build OK: ${out} ==="
 ls -l "${out}" "${out}/.trex"
