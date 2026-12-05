@@ -179,6 +179,11 @@ Bit 18 of render state 149 marks bits 24-31 as the material's metallic constant,
 - Options: none.
 - Commits: in this entry's commit.
 
+### First hit Auto traces on NVIDIA GPUs without measuring
+Auto no longer runs its raster measuring windows on NVIDIA GPUs, where it already started on Trace and Trace measured cheaper. One user's GPU hung inside the raster first hit draw at the start of a 5-minute re-measurement (device lost). The raster path still runs when `rtx.ptPerformance.firstHit` is set to Raster, and other vendors still measure. The prewarm half of the trunk change was already in this runtime (see "the raster first hit's shaders are part of the prewarm" above).
+- Options: the meaning of `rtx.ptPerformance.firstHit = 2` (Auto) changes on NVIDIA GPUs; no option added or flipped.
+- Commits: trunk `52f5045c`, without the prewarm part.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
