@@ -53,6 +53,9 @@ A host can ask for a small SDR copy of the latest ray traced frame, taken where 
 D3D9 point lights can carry the host's own identity in their unused spot fields, so a light that moves is matched to its previous frame's copy. Hit barycentrics are refined to full precision, which removes banded, stretched textures on large, densely tiled triangles. The `[D3d9Identity]` log and identity trace explain why D3D9 draws get new replacement instances.
 - Options: added `rtx.d3d9Identity.log`, `logTopN` and `traceFrames`.
 
+### Build: NUMOS shaders rebuild after any NUMOS shader change
+The `numos_shaders` build step depended only on NUMOS's committed pass table, so after a NUMOS update that changed only `.slang` files an incremental build kept the old SPIR-V. `scripts-common/numos_shaders.py` now writes a depfile listing every file under NUMOS's `shaders/` (and the directories, so added or removed files count), NUMOS's tools, the pass table and the compilers, and meson hands it to Ninja.
+
 ### Other additions
 - `rtx.resolveKeepsCoplanarSurfaces` (default off) keeps a surface that lies in the plane of a cut-out texel visible.
 - `rtx.retained.useV2` (default off) is a second implementation of Remix API retained instances whose per-frame cost follows what changed.
