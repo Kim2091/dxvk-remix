@@ -193,6 +193,11 @@ The FSR submodule moves from FidelityFX SDK 1.1.4 to AMD FSR SDK 2.4.0 (original
 - Options: added `rtx.fsr.forceNonMl` (default off), shown only on GPUs that offer the ML version. The `rtx.upscalerType` values are unchanged.
 - Commits: trunk `cdc7a2a`.
 
+### FSR or XeSS instead of TAA-U where DLSS is unsupported
+When DLSS is the selected upscaler (the default) but the GPU cannot run it, as on AMD and Intel GPUs, the runtime now picks FSR, then XeSS, then TAA-U, whichever runs first, instead of always falling back to TAA-U. An upscaler the player picked other than DLSS is left alone. The Auto graphics preset on non-NVIDIA GPUs sets the FSR and XeSS presets to Performance, which matches the 0.5 resolution scale it already sets for NIS and TAA-U. The log says once which upscaler replaced DLSS.
+- Options: none. The Auto preset on non-NVIDIA GPUs now also sets `rtx.fsr.preset` → 1 (Performance) and `rtx.xess.preset` → 1 (Performance).
+- Commits: the upscaler fallback part of trunk `df59b2d` (originally `faf0acf`), with the trunk's forward declaration of `fsrUpscalerAvailable`.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
