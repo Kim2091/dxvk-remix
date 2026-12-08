@@ -202,6 +202,8 @@ namespace dxvk {
     std::chrono::time_point<std::chrono::steady_clock> m_hudMessageStartTime;
     // The shader prewarm wait screen (rtx.shader.blockUntilPrewarmed) is up, and the game's input is held back.
     bool m_prewarmScreenActive = false;
+    // ESC closes the open menu this frame, because nothing in the menu was using ESC when the frame began.
+    bool m_escClosesMenu = false;
     bool m_reflexRangesInitialized = false;
     float m_currentGameToRenderDurationMin;
     float m_currentGameToRenderDurationMax;

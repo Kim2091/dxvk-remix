@@ -1041,6 +1041,8 @@ namespace dxvk {
       } else {
         switchMenu(RtxOptions::showUI() != UIType::None ? UIType::None : UIType::Basic);
       }
+    } else if (m_escClosesMenu && ImGui::IsKeyPressed(ImGui::GetKeyIndex(ImGuiKey_Escape), false)) {
+      switchMenu(UIType::None);
     }
 
     if (checkHotkeyState(RtxOptions::dxvkHudToggleKeyBinds())) {
@@ -5652,6 +5654,16 @@ namespace dxvk {
 
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float) surfaceSize.width, (float) surfaceSize.height);
+
+    // ImGui::NewFrame() spends ESC on the active text field, key binding or popup first, so the menu only closes
+    // when none of them was open before it ran. The Basic menu is itself a modal popup.
+    {
+      const ImGuiContext& g = *ImGui::GetCurrentContext();
+      const UIType showUI = RtxOptions::showUI();
+      const int menuPopupCount = showUI == UIType::Basic ? 1 : 0;
+      m_escClosesMenu = showUI != UIType::None && g.ActiveId == 0 && g.OpenPopupStack.Size <= menuPopupCount &&
+                        g.NavLayer == ImGuiNavLayer_Main;
+    }
 
     ImGui::NewFrame();
 
