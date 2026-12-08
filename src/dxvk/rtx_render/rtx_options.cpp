@@ -45,6 +45,7 @@
 #include "rtx_pt_performance.h"
 #include "rtx_fork_sccr_shell.h"
 #include "rtx_sparse_rendering.h"
+#include "rtx_numos_settings.h"
 #include "rtx_vram_budget.h"
 #include "rtx_xess.h"
 
@@ -52,6 +53,17 @@ namespace dxvk {
   // Declared in rtx_fork_hooks.h, which is too heavy to include here. Implemented in rtx_fork_fsr.cpp.
   namespace fork_hooks {
     bool fsrUpscalerAvailable();
+  }
+
+  namespace {
+    // Sets the sky's GPU cost level (rtx.atmosphere.qualityLevel): 0 is High, 1 Medium, 2 Low.
+    void setNumosQualityLevel(int32_t level) {
+      const NumosSettings::Entry* entry = NumosSettings::find("rtx.atmosphere.qualityLevel");
+      if (entry != nullptr && entry->intOption != nullptr) {
+        entry->intOption->setDeferred(level);
+        Logger::info(str::format("[RTX] Graphics preset sky quality level: ", level, "."));
+      }
+    }
   }
 
   RtxOptions* RtxOptions::s_instance = nullptr;
@@ -628,6 +640,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Ultra);
       setIndirectPreset(RtxSharc::QualityPreset::Ultra, NeuralRadianceCache::QualityPreset::Ultra);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::High);
+      setNumosQualityLevel(0);
       SparseRendering::Options::enableSparseRendering.setDeferred(false);
 
     } else if (graphicsPreset() == GraphicsPreset::High) {
@@ -653,6 +666,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Ultra);
       setIndirectPreset(RtxSharc::QualityPreset::High, NeuralRadianceCache::QualityPreset::Ultra);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::High);
+      setNumosQualityLevel(1);
       // Sparse rendering needs Ray Reconstruction to fill in the pixels it skips.
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
       SparseRendering::Options::samplingRate.setDeferred(0.6f);
@@ -669,6 +683,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Medium);
       setIndirectPreset(RtxSharc::QualityPreset::Medium, NeuralRadianceCache::QualityPreset::Medium);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::Medium);
+      setNumosQualityLevel(2);
       // Sparse rendering needs Ray Reconstruction to fill in the pixels it skips.
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
       SparseRendering::Options::samplingRate.setDeferred(0.5f);
@@ -687,6 +702,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Low);
       setIndirectPreset(RtxSharc::QualityPreset::Medium, NeuralRadianceCache::QualityPreset::Medium);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::Low);
+      setNumosQualityLevel(2);
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
       SparseRendering::Options::samplingRate.setDeferred(0.357f);
     }
