@@ -204,6 +204,11 @@ Night Gain scaled the stars, the Milky Way and the moons by one factor, and the 
 - NUMOS: `3c82892` on numos-sky `main` (was `b120cd7` on `feat/20261118-fnv-cloud-perf`). It holds the same cloud screen pass work as `b120cd7`, plus `7e6d70f`, `424cf08` and `6ba250d` (quality level, far-field idle refresh) and this change.
 - Commits: trunk `9bd6a05`.
 
+### Fix: weather preset Sunlight strength stuck at zero, and the sky panel note overlapping the first control
+In the weather preset editor, a colour-and-strength row such as Sunlight split its value into a colour and a strength, so a strength of 0 stored black and lost the colour, and no later strength could bring the light back. The row now keeps its last nonzero colour (white if it never had one), so raising the strength from 0 restores the light with its hue. While a weather preset was showing, the note that its settings are set by the preset was drawn inside the Sky section's tab bar and overlapped the first control of the open tab; the note and the shader load warning now sit above the tab bar.
+- Options: none.
+- Commits: the NUMOS part of trunk `0e9a743`.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
