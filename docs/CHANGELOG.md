@@ -221,6 +221,12 @@ NUMOS moves from `41842c6` to `758e6ce`, the head of numos-sky `main`. `82f50c7`
 - NUMOS: `758e6ce` on numos-sky `main`. The NUMOS LICENSE and NOTICE still ship in `.trex/numos/`.
 - Commits: in this entry's commit.
 
+### NUMOS: the sky continues below the horizon
+NUMOS moves from `758e6ce` to `799e3b7`, the head of numos-sky `main`. Below the horizon the sky used to show a lit ground seen through the air, which read as a black or flat dark lower half wherever a view ray passed the edge of the game's terrain (a map edge, a gap in distant terrain). `a9d1539` gives each direction below the horizon the sky just above it at the same azimuth, and `fee3f73` fades that over 0.2 rad below the horizon to the average horizon colour, so the sun's glow no longer hangs below the horizon as a vertical band at sunset. Rays that leave a surface downward (indirect light and reflection misses) also see the horizon colour now instead of the darker ground.
+- Options: only the `rtx.atmosphere.groundAlbedo` description changes; it no longer lights a ground below the horizon.
+- NUMOS: `799e3b7` on numos-sky `main` (`fee3f73` plus its regenerated pass table). The NUMOS LICENSE and NOTICE still ship in `.trex/numos/`.
+- Commits: in this entry's commit.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
