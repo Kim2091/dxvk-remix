@@ -588,6 +588,8 @@ namespace dxvk {
         setting("fogBaseHeightMeters", "Fog Base Height", 1.0f, -10000.0f, 10000.0f, "%.0f m");
         setting("fogHeightFalloffMeters", "Fog Height Falloff", 1.0f, 1.0f, 10000.0f, "%.0f m");
         setting("fogAlbedo", "Fog Albedo", 0.01f, 0.0f, 1.0f, "%.2f");
+        colour("fogTint", "Fog Tint");
+        setting("fogNightFloor", "Fog Night Floor", 0.0001f, 0.0f, 1.0f, "%.4f");
         setting("fogAnisotropy", "Fog Anisotropy", 0.01f, -0.95f, 0.95f, "%.2f");
         setting("fogNearFadeMeters", "Fog Near Clear Zone", 1.0f, 0.0f, 1000.0f, "%.0f m");
         ImGui::TreePop();
@@ -1193,6 +1195,8 @@ namespace dxvk {
           { "fogBaseHeightMeters", "Base height", RowKind::Number, 1.0f, -10000.0f, 10000.0f, "%.0f m", 0, 0, true },
           { "fogHeightFalloffMeters", "Height falloff", RowKind::Number, 1.0f, 1.0f, 10000.0f, "%.0f m", 0, 0 },
           { "fogAlbedo", "Albedo", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
+          { "fogTint", "Color", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
+          { "fogNightFloor", "Night floor", RowKind::Number, 0.0001f, 0.0f, 1.0f, "%.4f", 0, 0 },
         } },
       };
       return sections;

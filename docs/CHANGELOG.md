@@ -242,6 +242,13 @@ The DLSS fallback above picks FSR when its DLLs are found, but whether FSR start
 - Options: `rtx.atmosphere.qualityLevel` is now set by `rtx.graphicsPreset`.
 - Commits: the trunk's `setNumosQualityLevel` and menu rows.
 
+### NUMOS: a night floor for the height fog (`fogNightFloor`)
+NUMOS moves from `799e3b7` to `cad9723`. The height fog was lit only by the sun, the moon and the sky, so at night a coloured fog such as Dead Money's rust went near-black and grey, where the game's own fog keeps its colour day and night. `rtx.atmosphere.fogNightFloor` sets the least light the height fog gives off per unit of its opacity, in the colour of `fogTint`, as a share of a white surface's brightness under the full reference sun. The near fog and the far fog take the larger of their lit value and this floor, so a lit fog brighter than the floor is unchanged (in the NUMOS viewer at noon, 0.01 changes no pixel). Clouds seen through the fog get it too. It ignores scene shadowing, like the game's unlit fog colour, and does not cover the aerosol haze (`aerosolTint`). It is a weather field, so it blends between weather presets and any preset file can carry it. Suggested values are 0.0005 to 0.005.
+- Options: added `rtx.atmosphere.fogNightFloor` (0 to 1, default 0, off). The graphics presets do not set it: it is a per-weather look, not a cost.
+- Menus: Fog Night Floor and Fog Tint (which had no control in this runtime) in the Sky menu's Haze > Ground fog section, and Night floor and Color rows in the weather preset editor's Fog section.
+- NUMOS: `cad9723` on numos-sky `feat/20261208-fog-night-floor`, based on `main` `799e3b7`. It is not on NUMOS `main` yet; it moves there after the in-game test. The NUMOS LICENSE and NOTICE still ship in `.trex/numos/`.
+- Commits: in this entry's commit.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
