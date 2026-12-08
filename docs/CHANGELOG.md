@@ -28,6 +28,11 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-07
+
+### Bridge input hold follows the runtime's UI state
+The runtime sends the UI-active state to the bridge client from one place, once per frame and only when it changes, instead of from the menu switch, the shader prewarm wait screen and the input-blocking option separately. Closing the menu in the frame the wait screen closed could leave the game's input held, because the wait screen read the menu state before the close applied. The bridge client ignores a repeat of its current state, which also stops a repeated "inactive" message from moving the cursor.
+
 ## 2026-12-05
 
 ### Linux build: job count from available RAM

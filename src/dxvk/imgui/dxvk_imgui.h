@@ -24,6 +24,7 @@
 
 #include "imgui.h"
 
+#include <atomic>
 #include <chrono>
 #include <iterator>
 #define WIN32_LEAN_AND_MEAN
@@ -196,6 +197,9 @@ namespace dxvk {
     std::chrono::time_point<std::chrono::steady_clock> m_hudMessageStartTime;
     // The shader prewarm wait screen (rtx.shader.blockUntilPrewarmed) is up, and the game's input is held back.
     bool m_prewarmScreenActive = false;
+    // The UI-active state last sent to the bridge client.
+    // It is -1 when the state still has to be sent.
+    std::atomic<int> m_bridgeUIActiveSent { -1 };
     bool m_reflexRangesInitialized = false;
     float m_currentGameToRenderDurationMin;
     float m_currentGameToRenderDurationMax;
@@ -278,6 +282,7 @@ namespace dxvk {
 
     void showVsyncOptions(bool enableDLFGGuard);
     void processHotkeys();
+    void syncBridgeUIActive();
 
     struct VideoMemoryUsage {
       float usedMiB = 0.0f;

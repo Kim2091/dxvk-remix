@@ -31,7 +31,13 @@ uint64_t RemixState::m_state = 0;
 void RemixState::init(MessageChannelBase& msgChannel) {
   msgChannel.registerHandler(kUIActiveMsgName,
     [](uint32_t wParam, uint32_t lParam) {
-      if (wParam & 1) {
+      // The message carries the absolute state, so a repeat of the current state changes nothing.
+      const bool active = (wParam & 1) != 0;
+      if (active == isUIActive()) {
+        return true;
+      }
+
+      if (active) {
         DI::onRemixUIActivated();
         m_state |= RemixStateBits::UIActive;
         Logger::info("Remix UI activated.");
