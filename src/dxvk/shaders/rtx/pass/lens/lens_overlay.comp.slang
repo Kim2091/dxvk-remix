@@ -691,13 +691,10 @@ uint lensNightStatsIndex(uint frame, uint slot)
 }
 
 // Returns the night vision exposure average of the lens in the slot: the previous frame's measured average luminance,
-// blended into the average adapted so far.
-// Meters this pixel into the current frame's statistics when it is on the metering grid.
-float lensNightVisionAverage(uint slot, LensArgs lens, uint2 pixel, float luminance)
+// blended into the average adapted so far. Meters nothing.
+float lensNightVisionAdaptedAverage(uint slot, LensArgs lens)
 {
-  const uint currentIndex = lensNightStatsIndex(push.frameIdx, slot);
   const uint previousIndex = lensNightStatsIndex(push.frameIdx + kLensNightStatsFrames - 1u, slot);
-  const uint nextIndex = lensNightStatsIndex(push.frameIdx + 1u, slot);
 
   const uint previousSum = NightStats[previousIndex + 0];
   const uint previousCount = NightStats[previousIndex + 1];
@@ -714,6 +711,17 @@ float lensNightVisionAverage(uint slot, LensArgs lens, uint2 pixel, float lumina
   {
     adapted = hasHistory ? lerp(previousAdapted, measured, push.nightAdaptation) : measured;
   }
+
+  return adapted;
+}
+
+// Returns the night vision exposure average of the lens in the slot, as lensNightVisionAdaptedAverage does.
+// Meters this pixel into the current frame's statistics when it is on the metering grid.
+float lensNightVisionAverage(uint slot, LensArgs lens, uint2 pixel, float luminance)
+{
+  const uint currentIndex = lensNightStatsIndex(push.frameIdx, slot);
+  const uint nextIndex = lensNightStatsIndex(push.frameIdx + 1u, slot);
+  const float adapted = lensNightVisionAdaptedAverage(slot, lens);
 
   if (all((pixel % kLensNightStatsStride) == 0u))
   {
@@ -870,6 +878,180 @@ vec3 lensNightVision(uint slot, LensArgs lens, uint2 pixel, vec3 color, float ex
   return lens.nightTint * signal / exposure;
 }
 
+// Returns a telescopic lens' transmission along a camera ray in x, and the field stop's share of it in y.
+// tangentPerPixel is the size of an output pixel in tangent units.
+vec2 lensTelescopicTransmission(LensArgs lens, vec3 origin, vec3 direction, float edgePosition, float tangentPerPixel)
+{
+  const bool isRectangle = lens.aperture == lensApertureRectangle;
+  const float apertureAspect = isRectangle ? lens.apertureAspect : 1.0f;
+  const float axialDirection = max(dot(direction, lens.axis), 1e-6f);
+  const vec3 transverseDirection = direction - axialDirection * lens.axis;
+  const vec2 apparentTangent = vec2(dot(transverseDirection, lens.right), dot(transverseDirection, lens.up)) / axialDirection;
+
+  // Outside the field stop the eye sees the black tube wall. The field stop has the aperture's shape: a rectangle's
+  // edges are soft along each axis, a circle's and a binocular pair's across their outline.
+  const float softEdgeWidth = max(push.softEdgePixels, 1e-3f) * tangentPerPixel;
+  const float fieldStopTransmission = isRectangle
+    ? saturate((lens.tanFieldStop * apertureAspect - abs(apparentTangent.x)) / softEdgeWidth + 0.5f) *
+      saturate((lens.tanFieldStop - abs(apparentTangent.y)) / softEdgeWidth + 0.5f)
+    : saturate((1.0f - edgePosition) * lens.tanFieldStop / softEdgeWidth + 0.5f);
+
+  // The overlap of the eye's pupil with the exit pupil, where the camera ray crosses the exit pupil plane.
+  // An eye off to the side dims the whole image. An eye too close or too far dims one side first.
+  const vec3 exitPupilCenter = lens.eyepieceCenter - lens.axis * lens.eyeRelief;
+  const float exitPupilPlaneDistance = dot(exitPupilCenter - origin, lens.axis) / axialDirection;
+  const float exitPupilOffset = length(origin + direction * exitPupilPlaneDistance - exitPupilCenter);
+  const float eyePupilRadius = max(lens.eyePupilRadius, 1e-6f);
+  const float exitPupilTransmission =
+    smoothstep(0.0f, 1.0f, saturate((lens.exitPupilRadius + eyePupilRadius - exitPupilOffset) / (2.0f * eyePupilRadius)));
+
+  // A cos^4 falloff toward the field stop, where the field stop maps to 45 degrees.
+  const float fieldPosition = saturate(edgePosition);
+  const float edgeFalloff = pow(cos(fieldPosition * 0.25f * pi), 4.0f);
+  const float vignette = lerp(1.0f, edgeFalloff, saturate(lens.vignetteStrength));
+
+  // The field stop sits slightly out of focus and cuts into the eye's pupil, so the image fades out with a cos^2
+  // over the outer tenth of the field instead of ending at a hard edge.
+  const float kFieldStopShadowWidth = 0.1f;
+  const float shadowPosition = saturate((edgePosition - (1.0f - kFieldStopShadowWidth)) / kFieldStopShadowWidth);
+  const float fieldStopShadow = square(cos(0.5f * pi * shadowPosition));
+
+  return vec2(fieldStopTransmission * exitPupilTransmission * vignette * fieldStopShadow, fieldStopTransmission);
+}
+
+// Returns a lens pixel's color with the glass (glare and dirt) and the edge tint, shade and glow applied.
+// color already carries the lens' tint and transmission, and average is the night vision average the glare uses.
+vec3 lensGlassAndEdge(
+  LensArgs lens, vec3 origin, vec3 direction, uint2 pixel, vec2 apparentTangent, vec3 color, float average,
+  float fieldStopTransmission, float edgePosition, float edgeDistancePixels, float exposure)
+{
+  // Glare and dirt light the glass of a lens without a vision mode, inside its field stop.
+  if (lens.visionMode == lensVisionModeNone && (lens.glareStrength > 0.0f || lens.dirtStrength > 0.0f))
+  {
+    const vec3 glassColor = lensGlass(lens, origin, direction, pixel, apparentTangent / lens.tanFieldStop, color, average, exposure);
+    color = lerp(color, glassColor, fieldStopTransmission);
+  }
+
+  // The edge tint and shade grow toward the edge. The edge glow is a thin rim reflection just inside the edge, about a
+  // pixel and a half wide and at a third of its displayed strength.
+  const float kRimWidthPixels = 1.5f;
+  const float kRimStrength = 0.3f;
+  color *= lerp(vec3(1.0f), lens.edgeTint, smoothstep(0.3f, 1.0f, edgePosition));
+  color *= 1.0f - lens.edgeShade * smoothstep(0.5f, 1.0f, edgePosition);
+  const float rim = edgeDistancePixels >= 0.0f ? exp(-square(edgeDistancePixels / kRimWidthPixels)) : 0.0f;
+  color += lens.edgeGlowColor * (lens.edgeGlowStrength * kRimStrength * rim) / exposure;
+
+  return color;
+}
+
+// Returns the width of the rim band past a telescopic lens' window, in output pixels
+// (documentation/Lens.md, section Overlay).
+float lensRimBandPixels()
+{
+  // The upscaler spreads each lens sample over about a render pixel and a half of output pixels. The first output
+  // pixel past the window keeps the lens' shading in full, and the band fades out over the rest.
+  const float upscale = max(float(push.outputResolution.y) / float(max(push.renderResolution.y, 1u)), 1.0f);
+
+  return 1.0f + 1.5f * upscale;
+}
+
+// Returns the slot of the nearest telescopic lens whose rim band holds the output pixel, outside the lens' window, and
+// the pixel's distance from that window in output pixels.
+// Returns kLensSlotInvalid when the pixel is in no rim band.
+uint lensFindRimBandSlot(vec3 origin, vec3 direction, vec2 screenUV, float tangentPerPixel, out float distancePixels)
+{
+  const float rimPixels = lensRimBandPixels();
+  const vec2 pixelUV = 1.0f / vec2(push.outputResolution);
+  uint nearestSlot = kLensSlotInvalid;
+  uint mask = cb.lensMask;
+
+  distancePixels = rimPixels;
+
+  while (mask != 0u)
+  {
+    const uint slot = firstbitlow(mask);
+    mask &= mask - 1u;
+
+    const LensArgs lens = cb.lenses[slot];
+    const float planeDistance = lensEyepiecePlaneDistance(lens, origin, direction);
+
+    if ((lens.flags & lensFlagPassThrough) != 0u || lens.kind == lensKindReflex || planeDistance <= 0.0f)
+    {
+      continue;
+    }
+
+    // An output pixel turns the ray by at most tangentPerPixel, which moves its crossing of the eyepiece plane by at
+    // most sqrt(2) * planeDistance / axialDirection times that. That bounds the window position's change per pixel,
+    // so pixels past the band's outer bound skip the two extra rays below at any window size.
+    const float windowPosition = lensWindowPosition(lens, origin, direction);
+    const float apertureScale = lens.aperture == lensApertureRectangle ? min(lens.apertureAspect, 1.0f) : 1.0f;
+    const float maxWindowGradient =
+      1.415f * planeDistance * tangentPerPixel / max(dot(direction, lens.axis) * lens.eyepieceRadius * apertureScale, 1e-6f);
+
+    // Inside the window the pixel belongs to a nearer lens, which this lens does not shade.
+    if (windowPosition < 1.0f || windowPosition >= 1.0f + rimPixels * maxWindowGradient)
+    {
+      continue;
+    }
+
+    const vec3 directionRight = cameraScreenUVToDirection(cb.camera, screenUV + vec2(pixelUV.x, 0.0f), false).worldDirection;
+    const vec3 directionDown = cameraScreenUVToDirection(cb.camera, screenUV + vec2(0.0f, pixelUV.y), false).worldDirection;
+    const vec2 windowGradient = vec2(
+      lensWindowPosition(lens, origin, directionRight) - windowPosition,
+      lensWindowPosition(lens, origin, directionDown) - windowPosition);
+    const float windowDistancePixels = (windowPosition - 1.0f) / max(length(windowGradient), 1e-6f);
+
+    if (windowDistancePixels < distancePixels)
+    {
+      distancePixels = windowDistancePixels;
+      nearestSlot = slot;
+    }
+  }
+
+  return nearestSlot;
+}
+
+// Returns the color of an output pixel in the rim band of the telescopic lens in the slot: shaded as the lens' own
+// pixels are, without the vision modes, highlighting and reticle, and blended back to its color across the band
+// (documentation/Lens.md, section Overlay).
+vec3 lensShadeRimBand(
+  uint slot, float distancePixels, vec3 color, vec3 origin, vec3 direction, vec2 screenUV, uint2 pixel, float tangentPerPixel)
+{
+  const LensArgs lens = cb.lenses[slot];
+  const float edgePosition = lensEdgePosition(lens, origin, direction);
+  const vec2 transmission = lensTelescopicTransmission(lens, origin, direction, edgePosition, tangentPerPixel);
+  const float exposure = (push.flags & lensOverlayFlagAutoExposure) != 0u ? max(InExposure[0], 1e-6f) : 1.0f;
+
+  const float axialDirection = max(dot(direction, lens.axis), 1e-6f);
+  const vec3 transverseDirection = direction - axialDirection * lens.axis;
+  const vec2 apparentTangent = vec2(dot(transverseDirection, lens.right), dot(transverseDirection, lens.up)) / axialDirection;
+
+  // Only the edge glow needs the distance to the edge.
+  float edgeDistancePixels = 1e6f;
+
+  if (lens.edgeGlowStrength > 0.0f)
+  {
+    const vec2 pixelUV = 1.0f / vec2(push.outputResolution);
+    const vec3 directionRight = cameraScreenUVToDirection(cb.camera, screenUV + vec2(pixelUV.x, 0.0f), false).worldDirection;
+    const vec3 directionDown = cameraScreenUVToDirection(cb.camera, screenUV + vec2(0.0f, pixelUV.y), false).worldDirection;
+    const vec2 edgeGradient = vec2(
+      lensEdgePosition(lens, origin, directionRight) - edgePosition,
+      lensEdgePosition(lens, origin, directionDown) - edgePosition);
+
+    edgeDistancePixels = (1.0f - edgePosition) / max(length(edgeGradient), 1e-6f);
+  }
+
+  // The band reads the night vision average without metering, so the lens' statistics see only its own pixels.
+  const float average = (push.flags & lensOverlayFlagNightStats) != 0u && lens.glareStrength > 0.0f
+    ? lensNightVisionAdaptedAverage(slot, lens)
+    : 0.0f;
+  const vec3 shaded = lensGlassAndEdge(
+    lens, origin, direction, pixel, apparentTangent, color * lens.tint * transmission.x, average, transmission.y, edgePosition,
+    edgeDistancePixels, exposure);
+
+  return lerp(shaded, color, smoothstep(1.0f, lensRimBandPixels(), distancePixels));
+}
+
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void main(uint2 threadId : SV_DispatchThreadID)
@@ -886,17 +1068,41 @@ void main(uint2 threadId : SV_DispatchThreadID)
 
   const uint slot = lensFindSlotOfKind(origin, direction, false, true);
 
+  // The size of an output pixel in tangent units near the screen center.
+  const float tanHalfFovY = 1.0f / max(abs(cb.camera.viewToProjection[1][1]), 1e-6f);
+  const float tangentPerPixel = 2.0f * tanHalfFovY / float(push.outputResolution.y);
+
   if (slot == kLensSlotInvalid)
   {
     // Pixels outside the lenses are black behind the mask, or blend toward the blurred image.
+    // Pixels just outside a telescopic lens' window are shaded like its pixels, because the upscaler blends the lens
+    // image into them before the overlay darkens it.
     if ((push.flags & lensOverlayFlagOccludeOutside) != 0u)
     {
       InOutColor[threadId] = vec4(0.0f, 0.0f, 0.0f, 1.0f);
     }
-    else if ((push.flags & lensOverlayFlagPeripheralBlur) != 0u)
+    else
     {
-      const vec3 color = InOutColor[threadId].rgb;
-      InOutColor[threadId] = vec4(lerp(color, lensLoadPeripheralBlur(screenUV), push.peripheralBlur), 1.0f);
+      float rimDistancePixels;
+      const uint rimSlot = lensFindRimBandSlot(origin, direction, screenUV, tangentPerPixel, rimDistancePixels);
+      const bool peripheralBlur = (push.flags & lensOverlayFlagPeripheralBlur) != 0u;
+
+      if (peripheralBlur || rimSlot != kLensSlotInvalid)
+      {
+        vec3 color = InOutColor[threadId].rgb;
+
+        if (peripheralBlur)
+        {
+          color = lerp(color, lensLoadPeripheralBlur(screenUV), push.peripheralBlur);
+        }
+
+        if (rimSlot != kLensSlotInvalid)
+        {
+          color = lensShadeRimBand(rimSlot, rimDistancePixels, color, origin, direction, screenUV, threadId, tangentPerPixel);
+        }
+
+        InOutColor[threadId] = vec4(color, 1.0f);
+      }
     }
 
     if (push.debugView == lensDebugViewMask)
@@ -913,18 +1119,12 @@ void main(uint2 threadId : SV_DispatchThreadID)
 
   const LensArgs lens = cb.lenses[slot];
   const bool isReflex = lens.kind == lensKindReflex;
-  const bool isRectangle = lens.aperture == lensApertureRectangle;
-  const float apertureAspect = isRectangle ? lens.apertureAspect : 1.0f;
 
   // The apparent angle of the camera ray to the optical axis, as tangents along the reticle's right and up directions.
   const float axialDirection = max(dot(direction, lens.axis), 1e-6f);
   const vec3 transverseDirection = direction - axialDirection * lens.axis;
   const vec2 apparentTangent = vec2(dot(transverseDirection, lens.right), dot(transverseDirection, lens.up)) / axialDirection;
   const float apparentTangentLength = length(apparentTangent);
-
-  // The size of an output pixel in tangent units near the screen center.
-  const float tanHalfFovY = 1.0f / max(abs(cb.camera.viewToProjection[1][1]), 1e-6f);
-  const float tangentPerPixel = 2.0f * tanHalfFovY / float(push.outputResolution.y);
 
   // A reflex lens has no tube, exit pupil or vignette: the eye sees the window, which the slot test already clips to.
   float fieldStopTransmission = 1.0f;
@@ -954,35 +1154,9 @@ void main(uint2 threadId : SV_DispatchThreadID)
 
   if (!isReflex)
   {
-    // Outside the field stop the eye sees the black tube wall. The field stop has the aperture's shape: a rectangle's
-    // edges are soft along each axis, a circle's and a binocular pair's across their outline.
-    const float softEdgeWidth = max(push.softEdgePixels, 1e-3f) * tangentPerPixel;
-    fieldStopTransmission = isRectangle
-      ? saturate((lens.tanFieldStop * apertureAspect - abs(apparentTangent.x)) / softEdgeWidth + 0.5f) *
-        saturate((lens.tanFieldStop - abs(apparentTangent.y)) / softEdgeWidth + 0.5f)
-      : saturate((1.0f - edgePosition) * lens.tanFieldStop / softEdgeWidth + 0.5f);
-
-    // The overlap of the eye's pupil with the exit pupil, where the camera ray crosses the exit pupil plane.
-    // An eye off to the side dims the whole image. An eye too close or too far dims one side first.
-    const vec3 exitPupilCenter = lens.eyepieceCenter - lens.axis * lens.eyeRelief;
-    const float exitPupilPlaneDistance = dot(exitPupilCenter - origin, lens.axis) / axialDirection;
-    const float exitPupilOffset = length(origin + direction * exitPupilPlaneDistance - exitPupilCenter);
-    const float eyePupilRadius = max(lens.eyePupilRadius, 1e-6f);
-    const float exitPupilTransmission =
-      smoothstep(0.0f, 1.0f, saturate((lens.exitPupilRadius + eyePupilRadius - exitPupilOffset) / (2.0f * eyePupilRadius)));
-
-    // A cos^4 falloff toward the field stop, where the field stop maps to 45 degrees.
-    const float fieldPosition = saturate(edgePosition);
-    const float edgeFalloff = pow(cos(fieldPosition * 0.25f * pi), 4.0f);
-    const float vignette = lerp(1.0f, edgeFalloff, saturate(lens.vignetteStrength));
-
-    // The field stop sits slightly out of focus and cuts into the eye's pupil, so the image fades out with a cos^2
-    // over the outer tenth of the field instead of ending at a hard edge.
-    const float kFieldStopShadowWidth = 0.1f;
-    const float shadowPosition = saturate((edgePosition - (1.0f - kFieldStopShadowWidth)) / kFieldStopShadowWidth);
-    const float fieldStopShadow = square(cos(0.5f * pi * shadowPosition));
-
-    transmission = fieldStopTransmission * exitPupilTransmission * vignette * fieldStopShadow;
+    const vec2 telescopicTransmission = lensTelescopicTransmission(lens, origin, direction, edgePosition, tangentPerPixel);
+    transmission = telescopicTransmission.x;
+    fieldStopTransmission = telescopicTransmission.y;
   }
 
   // The exposure the tone mapper applies, so vision modes, outlines and reflex reticles can set displayed values.
@@ -1012,6 +1186,18 @@ void main(uint2 threadId : SV_DispatchThreadID)
     {
       color.r = max(color.r + lensLoadColorBilinear(pixelCenter - outward * fringe).r - center.r, 0.0f);
       color.b = max(color.b + lensLoadColorBilinear(pixelCenter + outward * fringe).b - center.b, 0.0f);
+    }
+  }
+
+  // A reflex or pass-through window can hold pixels just outside a telescopic lens' window, such as a magnifier's.
+  if (isReflex || (lens.flags & lensFlagPassThrough) != 0u)
+  {
+    float rimDistancePixels;
+    const uint rimSlot = lensFindRimBandSlot(origin, direction, screenUV, tangentPerPixel, rimDistancePixels);
+
+    if (rimSlot != kLensSlotInvalid)
+    {
+      color = lensShadeRimBand(rimSlot, rimDistancePixels, color, origin, direction, screenUV, threadId, tangentPerPixel);
     }
   }
 
@@ -1051,24 +1237,17 @@ void main(uint2 threadId : SV_DispatchThreadID)
   const vec3 tint = isReflex ? lerp(vec3(1.0f), lens.tint, kReflexTintStrength) : lens.tint;
   color *= tint * transmission;
 
-  // Glare and dirt light the glass of a lens without a vision mode, inside its field stop.
-  if (lens.visionMode == lensVisionModeNone && (lens.glareStrength > 0.0f || lens.dirtStrength > 0.0f))
+  // The glare meters this pixel for the lens' night vision average.
+  float average = 0.0f;
+
+  if (lens.visionMode == lensVisionModeNone && lens.glareStrength > 0.0f && (push.flags & lensOverlayFlagNightStats) != 0u)
   {
-    const float average = (push.flags & lensOverlayFlagNightStats) != 0u && lens.glareStrength > 0.0f
-      ? lensNightVisionAverage(slot, lens, threadId, calcBt709Luminance(lensLoadColor(ivec2(threadId))))
-      : 0.0f;
-    const vec3 glassColor = lensGlass(lens, origin, direction, threadId, apparentTangent / lens.tanFieldStop, color, average, exposure);
-    color = lerp(color, glassColor, fieldStopTransmission);
+    average = lensNightVisionAverage(slot, lens, threadId, calcBt709Luminance(lensLoadColor(ivec2(threadId))));
   }
 
-  // The edge tint and shade grow toward the edge. The edge glow is a thin rim reflection just inside the edge, about a
-  // pixel and a half wide and at a third of its displayed strength.
-  const float kRimWidthPixels = 1.5f;
-  const float kRimStrength = 0.3f;
-  color *= lerp(vec3(1.0f), lens.edgeTint, smoothstep(0.3f, 1.0f, edgePosition));
-  color *= 1.0f - lens.edgeShade * smoothstep(0.5f, 1.0f, edgePosition);
-  const float rim = edgeDistancePixels >= 0.0f ? exp(-square(edgeDistancePixels / kRimWidthPixels)) : 0.0f;
-  color += lens.edgeGlowColor * (lens.edgeGlowStrength * kRimStrength * rim) / exposure;
+  color = lensGlassAndEdge(
+    lens, origin, direction, threadId, apparentTangent, color, average, fieldStopTransmission, edgePosition, edgeDistancePixels,
+    exposure);
 
   // The reticle is at infinity along the axis: it depends only on the ray direction, so it stays on target as the eye
   // moves. A reflex reticle's radiance is a displayed value, and so is the accent's.

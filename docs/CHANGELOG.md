@@ -178,6 +178,11 @@ Frames without ray tracing, such as menus, aged the merged BLASes out of the poo
 Bit 18 of render state 149 marks bits 24-31 as the material's metallic constant, 0-255 for 0-1. A host can then send a surface whose base reflectivity is its albedo and that has no diffuse response, such as a black emitter behind thin glass. Without the bit the metallic constant stays 0, so existing hosts are unaffected.
 - Options: none.
 - Commits: in this entry's commit.
+### Fix: no bright rim around a dark scope lens
+The lens image reaches the upscaler at full brightness, and the overlay darkens it afterwards only in output pixels whose center is inside the eyepiece. The upscaler blends lens samples a pixel or two past the eyepiece's edge, so a scope seen from outside its eye box, black inside, had a thin bright outline in the colors of the magnified view. Output pixels in a band one output pixel plus a render pixel and a half wide past a telescopic lens' eyepiece are now shaded like the lens' own pixels (tint, transmission, glass and edge effects), in full for the first pixel and fading out across the rest of the band.
+- Options: none. Preset-independent: it is a correctness fix. The cost was not measured; it is a few plane tests per pixel while a lens is active, and nothing without one.
+- Commits: in this entry's commit.
+- Docs: [Lens.md](../documentation/Lens.md)
 
 ## 2026-10-28
 
