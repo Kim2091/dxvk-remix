@@ -200,7 +200,7 @@ When DLSS is the selected upscaler (the default) but the GPU cannot run it, as o
 
 ### NUMOS: separate star, moonlight and moon disc brightness
 Night Gain scaled the stars, the Milky Way and the moons by one factor, and the moons and stars were lit by the sun after Sun Intensity and a weather preset's sun illuminance, so raising the stars blew out the moon and a brighter weather sun brightened the night. The whole night sky is now lit by a fixed reference sun (the default sun), and three gains on top of Night Gain set the stars and Milky Way, the moonlight, and the visible moon discs apart. They fade in through twilight like Night Gain and leave daylight unchanged. Exposure follows the moonlight, not the discs. At default settings the look is unchanged, but a weather preset or config with a non-default Sun Intensity or sun illuminance gets a different night, so New Vegas's night presets need a retune with the new gains.
-- Options: added `rtx.atmosphere.starGainStops`, `rtx.atmosphere.moonlightGainStops`, `rtx.atmosphere.moonDiscGainStops` (stops, default 0), in the Sky > Night tab and the user menu's night page. The NUMOS pin also brings `rtx.atmosphere.qualityLevel` (0 High, the default and the old cost; 1 Medium; 2 Low): it scales the cost of the clouds and the haze for slower GPUs, and while the far-field sky is unused it is rebuilt only every 8th frame. No graphics preset sets it yet.
+- Options: added `rtx.atmosphere.starGainStops`, `rtx.atmosphere.moonlightGainStops`, `rtx.atmosphere.moonDiscGainStops` (stops, default 0), in the Sky > Night tab and the user menu's night page. The NUMOS pin also brings `rtx.atmosphere.qualityLevel` (0 High, the default and the old cost; 1 Medium; 2 Low): it scales the cost of the clouds and the haze for slower GPUs, and while the far-field sky is unused it is rebuilt only every 8th frame. The graphics presets set it (see "NUMOS: Sky Quality Level in the menu and the graphics presets" below).
 - NUMOS: `3c82892` on numos-sky `main` (was `b120cd7` on `feat/20261118-fnv-cloud-perf`). It holds the same cloud screen pass work as `b120cd7`, plus `7e6d70f`, `424cf08` and `6ba250d` (quality level, far-field idle refresh) and this change.
 - Commits: trunk `9bd6a05`.
 
@@ -226,6 +226,21 @@ NUMOS moves from `758e6ce` to `799e3b7`, the head of numos-sky `main`. Below the
 - Options: only the `rtx.atmosphere.groundAlbedo` description changes; it no longer lights a ground below the horizon.
 - NUMOS: `799e3b7` on numos-sky `main` (`fee3f73` plus its regenerated pass table). The NUMOS LICENSE and NOTICE still ship in `.trex/numos/`.
 - Commits: in this entry's commit.
+
+### FSR frame generation turns off when its prepare pass keeps failing, and no longer races device teardown at quit
+With the FSR SDK 2.4.0 order (configure before prepare), a failed prepare dispatch no longer counted as a present without inputs, so on a GPU or driver where the prepare failed every frame, frame generation stayed on and showed every real frame twice for the whole session. A failed prepare counts as a skip again, so frame generation is configured off after a few failures; after 30 failures in a row it stays off for the rest of the session, with one log line and an "off" status in the frame generation menu. The player's config is not changed. At quit, the device could be idled while the FFX proxy's present thread was still presenting (on the trunk about one quit in four logged `waitForIdle: Operation failed`): the swapchain now drains and releases the FSR presenter before it idles the device, every device idle waits for the proxy's queued presents, and frame generation waits for them before destroying its contexts.
+- Options: none.
+- Commits: the frame generation part of trunk `df59b2d`.
+
+### Fix: a fallback FSR that cannot start moves on to XeSS, then TAA-U
+The DLSS fallback above picks FSR when its DLLs are found, but whether FSR starts is known only once it has tried to create its context. Where that failed (for example on a GPU or driver that FFX rejects), the frame rendered at the output resolution with no upscaler, where 1.3.0 used TAA-U. The runtime now remembers that it, not the player, picked FSR; if FSR then cannot start, the upscaler moves on to XeSS, then TAA-U, with one log line. An FSR the player picked is left alone.
+- Options: none.
+- Commits: in this entry's commit. The trunk has the same gap.
+
+### NUMOS: Sky Quality Level in the menu and the graphics presets
+`rtx.atmosphere.qualityLevel` now has a "Sky Quality Level" choice (High, Medium, Low) in the developer menu's Sky > Clouds quality section and in the haze "Quality & scattering limits" section, and the graphics presets set it: Ultra sets High (0), High sets Medium (1), Medium, Low and Very Low set Low (2). A level the player sets overrides the preset's. This changes the default look and cost for players on the High and lower presets, including 1.3.0's `rtx.graphicsPreset = 2` (Medium), which now runs the sky at level Low.
+- Options: `rtx.atmosphere.qualityLevel` is now set by `rtx.graphicsPreset`.
+- Commits: the trunk's `setNumosQualityLevel` and menu rows.
 
 ## 2026-10-28
 
