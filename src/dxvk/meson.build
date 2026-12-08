@@ -630,8 +630,10 @@ rtx_shaders = custom_target(
 )
 
 # NV-DXVK start: NUMOS sky provider (submodules/numos): the CPU library, and its passes built with
-# this tree's slangc and checked against the library's pass table (passes.inc changes whenever a
-# submodule bump changes a shader, which re-runs the build).
+# this tree's slangc and checked against the library's pass table. numos_shaders.py writes a depfile
+# naming every file under NUMOS's shaders/ (the passes and their includes, plus the directories, for
+# added or removed files), so any NUMOS shader edit re-runs the build, not only one that also changes
+# passes.inc. Backends without depfiles (vs) still re-run it on a passes.inc change.
 
 # A release build also runs spirv-opt over the passes, which changes their hashes, so the library is
 # compiled against a pass table generated from the optimised SPIR-V. That needs a NUMOS library that
@@ -640,7 +642,8 @@ rtx_shaders = custom_target(
 numos_takes_pass_table = fs.read('../../submodules/numos/src/shaders.cpp').contains('NUMOS_PASS_TABLE_FILE')
 numos_optimize_passes = release_build and numos_takes_pass_table
 numos_shader_outputs = ['_numos_shaders.txt']
-numos_shader_command = [ python_interpreter, numos_shader_script, 'build', numos_root, slang_compiler.full_path(), numos_spirv_dir, '@OUTPUT0@' ]
+numos_shader_command = [ python_interpreter, numos_shader_script, 'build', numos_root, slang_compiler.full_path(), numos_spirv_dir, '@OUTPUT0@',
+                         '--depfile', '@DEPFILE@' ]
 numos_lib_args = dxvk_is_msvc ? ['/D_CRT_SECURE_NO_WARNINGS'] : []
 if numos_optimize_passes
   numos_shader_outputs += ['numos_passes_release.inc']
@@ -653,6 +656,7 @@ numos_shaders = custom_target(
   'numos_shaders',
   build_by_default: true,
   output: numos_shader_outputs,
+  depfile: 'numos_shaders.d',
   depend_files: files('../../submodules/numos/src/generated/passes.inc', '../../scripts-common/numos_shaders.py'),
   command: numos_shader_command
 )

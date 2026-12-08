@@ -2,6 +2,7 @@
 
   build:   numos_shaders.py build <numos dir> <slangc> <spirv out dir> <stamp file>
                             [--spirv-opt <spirv-opt> --spirv-val <spirv-val> --table <pass table out>]
+                            [--depfile <depfile out>]
   install: numos_shaders.py install <numos dir> <spirv dir> <destination dir>
 
 build compiles every NUMOS pass with Remix's slangc through NUMOS's own tools/build_shaders.py, then
@@ -14,6 +15,12 @@ as Remix's embedded shaders, which also strips the debug names. The optimised fi
 so a pass table is generated from them into --table, and the library is compiled against it
 (NUMOS_PASS_TABLE_FILE). That table must list the same passes and bindings as the committed one,
 differing only in the hashes and the stripped variable names.
+
+With --depfile, build also writes a Makefile-style depfile for the stamp file. It lists every file
+under NUMOS's shaders/ (the passes and everything they can include), the NUMOS tools, the committed
+pass table, this script and the compilers, plus the shader directories themselves so that an added
+or removed file also re-runs the build. Ninja then re-runs the build after any NUMOS shader edit,
+not only after one that also changes the committed pass table.
 
 install copies the SPIR-V to <destination>/numos/spirv and the night sky data to
 <destination>/numos/nightsky, where the runtime loads them from beside d3d9.dll.
@@ -67,7 +74,28 @@ def optimize(out, spirv_opt, spirv_val):
         tmp.replace(spv)
 
 
-def build(numos, slangc, out, stamp, spirv_opt=None, spirv_val=None, table=None):
+def depfile_path(path):
+    """One path for a depfile: forward slashes, and spaces, '#' and '$' escaped as Ninja reads them."""
+    return (pathlib.Path(path).absolute().as_posix()
+            .replace('$', '$$').replace(' ', '\\ ').replace('#', '\\#'))
+
+
+def write_depfile(depfile, stamp, numos, programs):
+    """Writes <stamp>: <inputs> for every file the NUMOS shader build reads."""
+    shaders = numos / 'shaders'
+    inputs = [p for p in sorted(shaders.rglob('*')) if '__pycache__' not in p.parts]
+    inputs.insert(0, shaders)
+    inputs += sorted((numos / 'tools').glob('*.py'))
+    inputs += [numos / 'src' / 'generated' / 'passes.inc', pathlib.Path(__file__)]
+    inputs += [p for p in programs if p]
+    # The target is the stamp exactly as the build system named it, so Ninja matches it to the output.
+    lines = [pathlib.PurePath(stamp).as_posix().replace(' ', '\\ ') + ': \\']
+    lines += ['  ' + depfile_path(p) + ' \\' for p in inputs if p.exists()]
+    lines[-1] = lines[-1][:-2]
+    pathlib.Path(depfile).write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def build(numos, slangc, out, stamp, spirv_opt=None, spirv_val=None, table=None, depfile=None):
     tools = numos / 'tools'
     committed = numos / 'src' / 'generated' / 'passes.inc'
     subprocess.run([sys.executable, str(tools / 'build_shaders.py'), '--slangc', str(slangc), '--out', str(out),
@@ -82,6 +110,8 @@ def build(numos, slangc, out, stamp, spirv_opt=None, spirv_val=None, table=None)
             sys.exit(f'spirv-opt changed the NUMOS pass layout: {table} differs from {committed} in more than '
                      'the hashes and variable names')
     pathlib.Path(stamp).write_text('\n'.join(sorted(p.name for p in out.glob('*.spv'))) + '\n')
+    if depfile:
+        write_depfile(depfile, stamp, numos, [slangc, spirv_opt, spirv_val])
 
 
 def install(numos, spirv, dest):
@@ -105,10 +135,11 @@ def main():
         ap.add_argument('--spirv-opt', type=pathlib.Path)
         ap.add_argument('--spirv-val', type=pathlib.Path)
         ap.add_argument('--table', type=pathlib.Path)
+        ap.add_argument('--depfile', type=pathlib.Path)
         a = ap.parse_args(sys.argv[3:])
         if a.spirv_opt and not (a.spirv_val and a.table):
             sys.exit('--spirv-opt needs --spirv-val and --table')
-        build(numos, a.slangc, a.out, a.stamp, a.spirv_opt, a.spirv_val, a.table)
+        build(numos, a.slangc, a.out, a.stamp, a.spirv_opt, a.spirv_val, a.table, a.depfile)
     elif mode == 'install':
         install(numos, pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]))
     else:
