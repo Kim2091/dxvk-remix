@@ -741,7 +741,28 @@ namespace dxvk {
   }
 
   void RtxOptions::replaceUnsupportedUpscaler(DxvkDevice* device) {
+    // True while FSR is the upscaler because this function picked it in place of DLSS, not because the user did.
+    // Only then is FSR replaced when its context cannot start.
+    static bool s_fsrChosenAsFallback = false;
+
     DxvkObjects* common = device->getCommon();
+
+    if (upscalerType() == UpscalerType::FSR) {
+      // The DLL check below cannot see whether FSR starts: that is known only after the FSR pass has tried to
+      // create its context. Until then canUpscale() is true.
+      if (s_fsrChosenAsFallback && !common->metaFSR().canUpscale()) {
+        s_fsrChosenAsFallback = false;
+        const bool useXeSS = common->metaXeSS().supportsXeSS();
+        Logger::info(str::format("[RTX] FSR, picked because DLSS is not supported, could not start on this device, so the upscaler is ",
+          useXeSS ? "XeSS" : "TAA-U", "."));
+        upscalerType.setDeferred(useXeSS ? UpscalerType::XeSS : UpscalerType::TAAU);
+      }
+      return;
+    }
+
+    // Any other upscaler, whoever set it, ends the fallback: a later FSR is the user's choice.
+    s_fsrChosenAsFallback = false;
+
     if (upscalerType() != UpscalerType::DLSS || common->metaDLSS().supportsDLSS()) {
       return;
     }
@@ -751,6 +772,7 @@ namespace dxvk {
     if (fork_hooks::fsrUpscalerAvailable() && common->metaFSR().canUpscale()) {
       replacement = UpscalerType::FSR;
       replacementName = "FSR";
+      s_fsrChosenAsFallback = true;
     } else if (common->metaXeSS().supportsXeSS()) {
       replacement = UpscalerType::XeSS;
       replacementName = "XeSS";

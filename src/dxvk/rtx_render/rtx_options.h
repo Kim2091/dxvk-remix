@@ -2151,6 +2151,7 @@ namespace dxvk {
     static void resetUpscaler();
 
     // Replaces DLSS when it is selected but unsupported, with FSR, then XeSS, then TAA-U, whichever the device supports first.
+    // When FSR was picked here and its context then fails to start, moves on to XeSS, then TAA-U. An FSR the user picked is left alone.
     static void replaceUnsupportedUpscaler(DxvkDevice* device);
 
     static void Create() {
