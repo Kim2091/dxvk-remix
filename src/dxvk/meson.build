@@ -648,8 +648,11 @@ numos_lib_args = dxvk_is_msvc ? ['/D_CRT_SECURE_NO_WARNINGS'] : []
 if numos_optimize_passes
   numos_shader_outputs += ['numos_passes_release.inc']
   numos_shader_command += [ '--spirv-opt', spirv_opt.full_path(), '--spirv-val', spirv_val.full_path(), '--table', '@OUTPUT1@' ]
-  numos_release_table = fs.as_posix(join_paths(meson.current_build_dir(), 'numos_passes_release.inc'))
-  numos_lib_args += [ '-DNUMOS_PASS_TABLE_FILE="' + numos_release_table + '"' ]
+  # The table is found through an include dir relative to the build root (where ninja runs the
+  # compiler), so the compiler reports it under the same relative path as this target's output. With
+  # an absolute path, clang-cl's /showIncludes named a different ninja node, and the library was only
+  # recompiled against a new table on the build after the one that regenerated it.
+  numos_lib_args += [ '-Isrc/dxvk', '-DNUMOS_PASS_TABLE_FILE="numos_passes_release.inc"' ]
 endif
 
 numos_shaders = custom_target(
