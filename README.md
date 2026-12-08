@@ -156,7 +156,7 @@ NVIDIA-only features (DLSS, Ray Reconstruction, DLSS-NR).
    - 32-bit games: the bridge's `d3d9.dll` and launcher go at the top, and the runtime goes in `.trex`.
    - 64-bit games: the runtime files go next to the executable.
 3. Start the game. On the first launch, a progress screen may appear while shaders compile.
-4. Press **Alt+X** to open the Remix menu.
+4. Press **Alt+X** to open the Remix menu, and **Alt+X** or **Esc** to close it.
 
 The runtime loads many DLLs that ship beside `d3d9.dll`, so a partial copy fails to load. Remix mods go in
 `rtx-remix/mods/`; see [`documentation/RemixModsForPlayers.md`](documentation/RemixModsForPlayers.md).
