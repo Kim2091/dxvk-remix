@@ -54,7 +54,7 @@ D3D9 point lights can carry the host's own identity in their unused spot fields,
 - Options: added `rtx.d3d9Identity.log`, `logTopN` and `traceFrames`.
 
 ### Build: NUMOS shaders rebuild after any NUMOS shader change
-The `numos_shaders` build step depended only on NUMOS's committed pass table, so after a NUMOS update that changed only `.slang` files an incremental build kept the old SPIR-V. `scripts-common/numos_shaders.py` now writes a depfile listing every file under NUMOS's `shaders/` (and the directories, so added or removed files count), NUMOS's tools, the pass table and the compilers, and meson hands it to Ninja.
+The `numos_shaders` build step depended only on NUMOS's committed pass table, so after a NUMOS update that changed only `.slang` files an incremental build kept the old SPIR-V. `scripts-common/numos_shaders.py` now writes a depfile listing every file under NUMOS's `shaders/` (and the directories, so added or removed files count), NUMOS's tools, the pass table and the compilers, and meson hands it to Ninja. A release build also recompiles the NUMOS library against its regenerated pass table in the same build, where it used to take a second build.
 
 ### Other additions
 - `rtx.resolveKeepsCoplanarSurfaces` (default off) keeps a surface that lies in the plane of a cut-out texel visible.
