@@ -14,6 +14,12 @@ the OS cursor is restored to that same echoed position — not wherever it was b
 so the game's first post-close delta is also zero, even if its recenter target moved while the menu
 was open (e.g. after a resolution change made from the menu itself).
 
+The runtime tells the client whether the UI is active with `UWM_REMIX_UIACTIVE_MSG`, which carries
+the absolute state (1 active, 0 inactive). The UI counts as active while a Remix menu is open with
+`rtx.blockInputToGameInUI` on, including the first-use guide, and while the shader prewarm wait
+screen is up. The runtime sends the state once per frame from `ImGUI::syncBridgeUIActive`, only
+when it changes, and the client ignores a message that repeats its current state.
+
 ## Supported input types
 
 - **Cursor recenter loop** (`GetCursorPos`/`SetCursorPos`) — echoes the game's own recenter target.

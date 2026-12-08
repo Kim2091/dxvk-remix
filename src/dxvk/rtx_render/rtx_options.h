@@ -742,6 +742,7 @@ namespace dxvk {
     
     RTX_OPTION_ARGS("rtx", bool, blockInputToGameInUI, true,
                     "If true, input will not be passed to the game when the UI is active.\n"
+                    "The shader prewarm wait screen holds the game's input whether or not this is set.\n"
                     "Can be toggled with Alt + Backspace", args.flags = RtxOptionFlags::NoSave);
 
     RTX_OPTION_ARGS("rtx", bool, restoreCursorPosition, false,
