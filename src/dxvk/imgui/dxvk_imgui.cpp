@@ -919,10 +919,24 @@ namespace dxvk {
       RtxOptions::showUI.setDeferred(type);
     }
 
-    // The shader prewarm wait screen keeps holding the game's input after the menu closes.
-    if (RtxOptions::blockInputToGameInUI()) {
-      BridgeMessageChannel::get().send("UWM_REMIX_UIACTIVE_MSG",
-                                       type != UIType::None || m_prewarmScreenActive ? 1 : 0, 0);
+    // A forced switch comes from a new bridge message channel, which needs the state sent again.
+    if (force) {
+      m_bridgeUIActiveSent = -1;
+    }
+  }
+
+  void ImGUI::syncBridgeUIActive() {
+    // The bridge client holds back the game's keyboard and mouse input while the UI is active.
+    // The menu counts when input blocking is on, and the shader prewarm wait screen always counts.
+    // The state is sent once per frame from here, after the deferred menu change has been applied,
+    // so the client always ends in the current state.
+    const bool menuBlocksInput = RtxOptions::blockInputToGameInUI() && RtxOptions::showUI() != UIType::None;
+    const int active = menuBlocksInput || m_prewarmScreenActive ? 1 : 0;
+    if (active == m_bridgeUIActiveSent) {
+      return;
+    }
+    if (BridgeMessageChannel::get().send("UWM_REMIX_UIACTIVE_MSG", active, 0)) {
+      m_bridgeUIActiveSent = active;
     }
   }
   
@@ -1107,6 +1121,7 @@ namespace dxvk {
   }
 
   void ImGUI::update(const Rc<DxvkContext>& ctx) {
+    syncBridgeUIActive();
     processHotkeys();
     updateQuickActions(ctx);
 
@@ -1627,11 +1642,6 @@ namespace dxvk {
       return;
     }
     m_prewarmScreenActive = active;
-
-    // The bridge client holds back the game's keyboard and mouse input while the UI is active. When the screen closes,
-    // the open menu decides again.
-    const bool menuBlocksInput = RtxOptions::blockInputToGameInUI() && RtxOptions::showUI() != UIType::None;
-    BridgeMessageChannel::get().send("UWM_REMIX_UIACTIVE_MSG", active || menuBlocksInput ? 1 : 0, 0);
 
     Logger::info(active ? "[ShaderPrewarm] wait screen shown, game input held until the shaders are ready"
                         : "[ShaderPrewarm] wait screen closed");
