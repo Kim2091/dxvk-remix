@@ -1042,6 +1042,10 @@ namespace dxvk {
         switchMenu(RtxOptions::showUI() != UIType::None ? UIType::None : UIType::Basic);
       }
     } else if (m_escClosesMenu && ImGui::IsKeyPressed(ImGui::GetKeyIndex(ImGuiKey_Escape), false)) {
+      // ESC on the first-use guide counts as "Never Show This Again".
+      if (RtxOptions::showUI() == UIType::FirstUseGuide) {
+        ImGuiFirstUseGuide::neverShowAgain();
+      }
       switchMenu(UIType::None);
     }
 
