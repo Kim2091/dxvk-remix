@@ -98,6 +98,27 @@ transmission. The overlay traces nothing. It tests the unjittered camera ray of 
 - The vignette is a cos^4 falloff that reaches 45 degrees at the field stop, scaled by `rtx.lens.vignetteStrength`.
 - The field stop sits slightly out of focus and cuts into the eye's pupil, so over the outer tenth of the field the
   image fades out with a cos^2 before the soft edge, like the shadow at the edge of the eye box.
+- The upscaler blends lens samples into output pixels just outside the eyepiece, before the overlay darkens them.
+  So output pixels just outside a telescopic lens' window, the rim band, are shaded like the lens' own pixels and then
+  blended back to their own color:
+  - The band is `1 + 1.5 * upscale` output pixels wide, where `upscale` is the output height over the render height
+    (at least 1). That is the first output pixel past the window plus a render pixel and a half.
+  - The distance to the window is measured in output pixels, from the window position's change per pixel.
+  - The pixel gets the lens' tint and its transmission along the pixel's own camera ray, then its glass (glare and
+    dirt) and its edge tint, shade and glow, as a lens pixel there would. The shading holds in full for the first
+    output pixel, then a smoothstep fades it out across the rest of the band, so a dark lens has no bright rim and a
+    grey, glare-lit lens has no dark line around it.
+  - The band leaves out the vision modes, highlighting, the reticle and markings, and the edge blur and color
+    fringe. It reads the night vision average for the glare but does not meter into it.
+  - With several lenses, the nearest window by that distance shades the pixel. A pixel inside a reflex or
+    pass-through window is in the band too, before that window's own shading. A pixel inside a telescopic window
+    belongs to that lens and gets no band.
+  - Pass-through and reflex lenses have no band, and neither does anything behind an `occludeOutside` mask, which is
+    black already.
+  - A pixel skips the band test, and its two extra rays, when its window position is beyond
+    `1 + width * maxGradient`, where `maxGradient` bounds the window position's change per output pixel from the
+    distance to the eyepiece plane and the angle per pixel. The cutoff grows as the eyepiece gets smaller on screen,
+    so small eyepieces keep the whole band.
 - Toward the field stop of a telescopic lens the image goes out of focus (field curvature): five bilinear taps
   across and along the edge, with a radius that grows from 0 at 85% of the field to `rtx.lens.edgeBlur` times three
   output pixels at the stop. Its colors split radially (lateral chromatic aberration): red is taken from further in
