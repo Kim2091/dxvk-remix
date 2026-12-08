@@ -215,6 +215,12 @@ NUMOS moves from `3c82892` to `41842c6` on numos-sky `main`. `d392bd3` is the lo
 - Menus: a Cirrus section under Clouds in the Sky menu, and a Cirrus section (enable, coverage, optical depth, height) in the weather preset editor, so a weather preset can turn cirrus on per weather. Randomize draws coverage and optical depth and leaves the height alone.
 - Commits: trunk `e3fdcbb` without its live sky settings and exposure bias from the game (`rtx.weather.gameSky`, `__sky.settings`, `__sky.exposureBias`), which this runtime does not take yet. The cloud screen pass controls of that commit were already in this runtime.
 
+### NUMOS: coloured height fog (`fogTint`) and far-field shadow carry
+NUMOS moves from `41842c6` to `758e6ce`, the head of numos-sky `main`. `82f50c7` adds `fogTint`, a per-channel tint of the height fog's albedo (default white, a weather field that blends between presets), so a dust storm, smog or tinted mist can colour the fog without changing how far one sees through it. It also adds the far-field shadow carry (off by default): the haze and fog beyond the froxel range keep the scene shadowing the near field found at its far end, which removes a hard horizontal line in shadowed or foggy views. `758e6ce` makes the carry read filtered, visible air at the range, and adds haze debug view 11 (Far Carry). With the carry off and `fogTint` white the image is unchanged.
+- Options: added `rtx.atmosphere.fogTint` (default 1, 1, 1) and `rtx.atmosphere.aerialPerspectiveFarCarryVisibility` (default off); `rtx.atmosphere.aerialPerspectiveDebugView` now goes to 11. The graphics presets do not set them.
+- NUMOS: `758e6ce` on numos-sky `main`. The NUMOS LICENSE and NOTICE still ship in `.trex/numos/`.
+- Commits: in this entry's commit.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
