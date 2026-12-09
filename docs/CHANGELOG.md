@@ -238,7 +238,7 @@ The DLSS fallback above picks FSR when its DLLs are found, but whether FSR start
 - Commits: in this entry's commit. The trunk has the same gap.
 
 ### NUMOS: Sky Quality Level in the menu and the graphics presets
-`rtx.atmosphere.qualityLevel` now has a "Sky Quality Level" choice (High, Medium, Low) in the developer menu's Sky > Clouds quality section and in the haze "Quality & scattering limits" section, and the graphics presets set it: Ultra sets High (0), High sets Medium (1), Medium, Low and Very Low set Low (2). A level the player sets overrides the preset's. This changes the default look and cost for players on the High and lower presets, including 1.3.0's `rtx.graphicsPreset = 2` (Medium), which now runs the sky at level Low.
+`rtx.atmosphere.qualityLevel` now has a "Sky Quality Level" choice (High, Medium, Low) in the developer menu's Sky > Clouds quality section and in the haze "Quality & scattering limits" section, and the graphics presets set it: Ultra and High set High (0), Medium sets Medium (1), Low and Very Low set Low (2). A level the player sets overrides the preset's. This changes the default look and cost for players on the Medium and lower presets, including 1.3.0's `rtx.graphicsPreset = 2` (Medium), which now runs the sky at level Medium. At 1080p DLSS-RR Balanced, Medium gave +12 fps (Cloudy) and +25 fps (Storm) over High, and Low matched Medium. The trunk maps High to Medium (1) and Medium to Low (2).
 - Options: `rtx.atmosphere.qualityLevel` is now set by `rtx.graphicsPreset`.
 - Commits: the trunk's `setNumosQualityLevel` and menu rows.
 
