@@ -60,6 +60,7 @@ vec3 opaqueSurfaceMaterialInteractionGetSampledBaseReflectivity(OpaqueSurfaceMat
 #if OPAQUE_MATERIAL_BSDF_LAYERS
 #include "rtx/utility/bsdf_coat_ramp.h"
 #include "rtx/utility/bsdf_fuzz.slangh"
+#include "rtx/utility/bsdf_thin_film.h"
 
 // True when the energy-conserving BSDF shades the material: opaqueSurfaceMaterialInteractionUsesEnergyConservingBsdf,
 // for the layer helpers below, which need it first.
@@ -576,11 +577,58 @@ bool opaqueSurfaceMaterialInteractionUsesEnergyConservingBsdf(OpaqueSurfaceMater
 #endif
 }
 
+#if OPAQUE_MATERIAL_BSDF_LAYERS && defined(OPAQUE_MATERIAL_USE_THIN_FILM)
+// The OpenPBR thin film (documentation/EnergyConservingBsdf.md, "Thin film"), used instead of the legacy thin film
+// wherever the energy-conserving BSDF shades a material with a film (thinFilmThickness > 0). The film IOR is
+// BSDF_THIN_FILM_DEFAULT_IOR; the base IOR comes per channel from its F0; under a coat the medium above the film is
+// the coat, blended by the coat weight (OpenPBR). cosine is v.h for the lobe and n.v for the energy terms.
+vec3 opaqueSurfaceMaterialInteractionEvalOpenPbrThinFilm(
+  OpaqueSurfaceMaterialInteraction material, vec3 baseReflectivity, float cosine)
+{
+  float outsideIor = materialIoRVacuum;
+
+  if ((material.flags & OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_HAS_LAYERS) != 0)
+  {
+    // The coat's weight and IOR bytes (coatData0 byte 0, coatData1 byte 1: (ior - 1) / 2).
+    const float coatWeight = float(material.coatData0 & 0xFFu) / 255.0f;
+    const float coatIor = 1.0f + 2.0f * float((material.coatData1 >> 8) & 0xFFu) / 255.0f;
+    outsideIor = mix(materialIoRVacuum, coatIor, coatWeight);
+  }
+
+  const float thicknessNm = material.thinFilmThickness * OPAQUE_SURFACE_MATERIAL_THIN_FILM_MAX_THICKNESS;
+  const float filmIor = BSDF_THIN_FILM_DEFAULT_IOR;
+
+  return vec3(
+    bsdfThinFilmReflectance(outsideIor, filmIor, bsdfThinFilmBaseIor(materialIoRVacuum, baseReflectivity.r), thicknessNm, 630.0f, cosine),
+    bsdfThinFilmReflectance(outsideIor, filmIor, bsdfThinFilmBaseIor(materialIoRVacuum, baseReflectivity.g), thicknessNm, 532.0f, cosine),
+    bsdfThinFilmReflectance(outsideIor, filmIor, bsdfThinFilmBaseIor(materialIoRVacuum, baseReflectivity.b), thicknessNm, 465.0f, cosine));
+}
+#endif
+
 // The specular energy of the energy-conserving BSDF for a view angle. baseReflectivity is the F0 of the path:
 // the sampled base reflectivity for sampled reflections, the full one for light evaluation.
 BsdfSpecularEnergy opaqueSurfaceMaterialInteractionCalcSpecularEnergy(
   OpaqueSurfaceMaterialInteraction material, vec3 baseReflectivity, float normalDotOutputDirection)
 {
+#if OPAQUE_MATERIAL_BSDF_LAYERS && defined(OPAQUE_MATERIAL_USE_THIN_FILM)
+  // With a film the lobe's Fresnel is the film's (opaqueSurfaceMaterialInteractionEvalOpenPbrThinFilm), so the energy
+  // terms use the film's reflectance at n.v as a constant Fresnel: the diffuse gets what the film does not reflect.
+  // (Before Stage 5 they used the Schlick F0 while the lobe used the film, and a white dielectric with a film
+  // reflected more than 1.)
+  if (material.thinFilmThickness > 0.0f)
+  {
+    const vec3 filmReflectance = opaqueSurfaceMaterialInteractionEvalOpenPbrThinFilm(material, baseReflectivity, saturate(normalDotOutputDirection));
+    const vec2 splitSum = bsdfEnergyTableLookup(saturate(normalDotOutputDirection), sqrt(material.isotropicRoughness));
+    const float whiteAlbedo = max(splitSum.x + splitSum.y, 1e-4f);
+
+    BsdfSpecularEnergy filmEnergy;
+    filmEnergy.multipleScatteringFactor = vec3(1.0f) + filmReflectance * ((1.0f - whiteAlbedo) / whiteAlbedo);
+    filmEnergy.albedo = saturate(filmReflectance * whiteAlbedo * filmEnergy.multipleScatteringFactor);
+
+    return filmEnergy;
+  }
+#endif
+
   return bsdfCalcSpecularEnergy(
     baseReflectivity, opaqueSurfaceMaterialInteractionGetFresnelGrazing(material),
     material.isotropicRoughness, saturate(normalDotOutputDirection));
@@ -2699,6 +2747,16 @@ SurfaceMaterialInteractionSample opaqueSurfaceMaterialInteractionCalcSpecularRef
   // surrounded by a vacuum (not true in all cases but good enough for this approximation).
   vec3 finalFresnel = fresnel;
 
+#if OPAQUE_MATERIAL_BSDF_LAYERS
+  // The OpenPBR thin film where the energy-conserving BSDF shades the material, the legacy one elsewhere.
+  if (opaqueSurfaceMaterialInteraction.thinFilmThickness > 0.0 &&
+      opaqueSurfaceMaterialInteractionUsesEnergyConservingBsdf(opaqueSurfaceMaterialInteraction))
+  {
+    finalFresnel = opaqueSurfaceMaterialInteractionEvalOpenPbrThinFilm(
+      opaqueSurfaceMaterialInteraction, opaqueSurfaceMaterialInteractionGetSampledBaseReflectivity(opaqueSurfaceMaterialInteraction), outputDirectionDotMicrofacetNormal);
+  }
+  else
+#endif
   if (opaqueSurfaceMaterialInteraction.thinFilmThickness > 0.0)
   {
     const float refractiveIndex = baseReflectivityToIoR(
@@ -3220,6 +3278,16 @@ SurfaceMaterialInteractionPSRSample opaqueSurfaceMaterialInteractionCalcPSRRefle
   // surrounded by a vacuum (not true in all cases but good enough for this approximation).
   vec3 finalFresnel = fresnel;
 
+#if OPAQUE_MATERIAL_BSDF_LAYERS
+  // The OpenPBR thin film where the energy-conserving BSDF shades the material, the legacy one elsewhere.
+  if (opaqueSurfaceMaterialInteraction.thinFilmThickness > 0.0 &&
+      opaqueSurfaceMaterialInteractionUsesEnergyConservingBsdf(opaqueSurfaceMaterialInteraction))
+  {
+    finalFresnel = opaqueSurfaceMaterialInteractionEvalOpenPbrThinFilm(
+      opaqueSurfaceMaterialInteraction, opaqueSurfaceMaterialInteractionGetSampledBaseReflectivity(opaqueSurfaceMaterialInteraction), outputDirectionDotMicrofacetNormal);
+  }
+  else
+#endif
   if (opaqueSurfaceMaterialInteraction.thinFilmThickness > 0.0)
   {
     const float refractiveIndex = baseReflectivityToIoR(
@@ -3659,6 +3727,16 @@ SurfaceMaterialInteractionSplitWeight opaqueSurfaceMaterialInteractionCalcProjec
   // surrounded by a vacuum (not true in all cases but good enough for this approximation).
   vec3 finalFresnel = fresnel;
 
+#if OPAQUE_MATERIAL_BSDF_LAYERS
+  // The OpenPBR thin film where the energy-conserving BSDF shades the material, the legacy one elsewhere.
+  if (opaqueSurfaceMaterialInteraction.thinFilmThickness > 0.0 &&
+      opaqueSurfaceMaterialInteractionUsesEnergyConservingBsdf(opaqueSurfaceMaterialInteraction))
+  {
+    finalFresnel = opaqueSurfaceMaterialInteractionEvalOpenPbrThinFilm(
+      opaqueSurfaceMaterialInteraction, opaqueSurfaceMaterialInteraction.baseReflectivity, outputDirectionDotMicrofacetNormal);
+  }
+  else
+#endif
   if (opaqueSurfaceMaterialInteraction.thinFilmThickness > 0.0)
   {
     const float refractiveIndex = baseReflectivityToIoR(

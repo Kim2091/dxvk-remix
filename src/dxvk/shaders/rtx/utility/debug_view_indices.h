@@ -325,6 +325,8 @@
 // The same with a white OpenPBR fuzz over every test material, and with both the coat and the fuzz (bsdf_furnace.slangh).
 #define DEBUG_VIEW_BSDF_FURNACE_FUZZ 919
 #define DEBUG_VIEW_BSDF_FURNACE_COAT_FUZZ 920
+// The same with an OpenPBR thin film on every test material, thickness by row (bsdf_furnace.slangh).
+#define DEBUG_VIEW_BSDF_FURNACE_THIN_FILM 922
 // The primary albedo guide as demodulation leaves it (with the OpenPBR fuzz's diffuse albedo guide written back), which
 // composite and DLSS-RR read; debug view 23 shows the G-buffer albedo before that. Shown by the layers kernels only.
 #define DEBUG_VIEW_PRIMARY_DEMODULATION_ALBEDO 921

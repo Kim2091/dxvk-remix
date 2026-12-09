@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-09
 
+### Energy-conserving BSDF: OpenPBR thin film, and its energy fix
+Where the energy-conserving BSDF shades a thin-film material, the film is now an Airy sum per colour channel (IOR 1.5, base IOR per channel from F0, interference fading with thickness like a spectral integral, the coat as the medium above it) instead of the legacy film, and the energy terms use the film's reflectance: before, they used the Schlick F0 while the lobe used the film, so a white dielectric with a film reflected more than 1. Legacy mode and non-OpenPBR materials in Opt-in keep the legacy film. The film is in the `layers` kernels only; a thin-film material selects them outside Legacy, so the default kernels stay identical. Debug view 922 (BSDF Furnace, thin film) checks the energy.
+- Commits: the commit that adds this entry.
+- Docs: [EnergyConservingBsdf.md](../documentation/EnergyConservingBsdf.md)
+
 ### Energy-conserving BSDF: OpenPBR fuzz
 Where the energy-conserving BSDF shades a material, it can now have OpenPBR's fuzz: a sheen layer of fibres over the coat and the base, for cloth, velvet and dust (Zeltner, Burley and Chiang 2022, with MaterialX's fits). Everything under the fuzz gets what it lets through, so a white fuzz over a white base still reflects 1. It is opt-in per material, like the coat; there is no global switch. Materials without a fuzz keep their keys, and the default kernels do not change.
 - USD inputs `fuzz_weight`, `fuzz_color`, `fuzz_roughness` on `AperturePBR_Opacity` (also declared in its MDL); hashed only when set. Under "All opaque materials" a fuzz alone makes a material OpenPBR.
