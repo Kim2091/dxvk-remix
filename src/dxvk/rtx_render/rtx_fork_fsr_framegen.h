@@ -32,8 +32,10 @@
 
 #include <vulkan/vulkan.h>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <string>
 
 namespace dxvk {
 
@@ -41,7 +43,10 @@ namespace dxvk {
   class DxvkContext;
 
   /**
-   * \brief FSR 3 frame generation through the FidelityFX Vulkan swapchain proxy.
+   * \brief AMD FSR frame generation through the FFX Vulkan swapchain proxy.
+   *
+   * The AMD FSR SDK picks the newest version the GPU supports. That is the ML version on AMD Radeon RX 9000 Series
+   * GPUs and later, and the analytical non-ML version everywhere else.
    *
    * The renderer queues each frame's inputs with DxvkDevice::setupFrameInterpolation, as for DLSS-G. The
    * presenter then records the prepare pass on the graphics queue, configures the frame and presents it through
@@ -71,14 +76,22 @@ namespace dxvk {
       bool asyncWorkloads = false;
       bool hdr = false;
       VkFormat backBufferFormat = VK_FORMAT_UNDEFINED;
+      bool contextFailed = false;       // The proxy or the frame generation context could not be created.
+      bool prepareFailed = false;       // The prepare dispatch kept failing, so frame generation is off for the session.
+      std::string versionName;          // The frame generation version FFX picked. Empty without a context.
     };
 
     explicit DxvkFSRFrameGen(DxvkDevice* device);
     virtual void onDestroy();
 
-    // True when the FidelityFX runtime is loadable and the adapter has the separate present and
+    // True when the AMD FSR DLLs are available and the adapter has the separate present and
     // image-acquire queues the FFX proxy needs.
     bool supportsFSRFrameGen() const;
+
+    // True after the prepare dispatch kept failing. Frame generation then stays off until the device is destroyed.
+    bool hasFailedForSession() const {
+      return m_prepareFailedForSession.load(std::memory_order_acquire);
+    }
 
     // CS thread. Copies the Remix output into this frame's HUD-less image in the back buffer format.
     // Returns null when the HUD is interpolated with the scene.
@@ -87,7 +100,7 @@ namespace dxvk {
     Stats getStats() const;
 
     RTX_OPTION_ENV("rtx.fsrfg", bool, enable, false, "RTX_FSRFG_ENABLE",
-      "Enables FSR 3 frame generation, which inserts interpolated frames to raise the frame rate. Set "
+      "Enables AMD FSR frame generation, which inserts interpolated frames to raise the frame rate. Set "
       "rtx.frameGenerationType instead of this option.");
     RTX_OPTION("rtx.fsrfg", bool, interpolateHud, false,
       "Interpolates the whole presented image, HUD included, instead of drawing the current HUD over the generated "
@@ -110,7 +123,8 @@ namespace dxvk {
 
     // Submission thread, right before the proxy present: prepares and configures this frame.
     void beginPresent(VkSwapchainKHR swapchain, const DxvkFrameInterpolationInfo& frame, bool enabled, const vk::PresenterInfo& info);
-    bool prepare(const DxvkFrameInterpolationInfo& frame, uint64_t frameId);
+    bool prepare(const DxvkFrameInterpolationInfo& frame, uint64_t frameId, bool reset);
+    void setContextFailed(bool failed);
     void logStats();
 
     // Runs inside the proxy's present call, on the submission thread.
@@ -131,12 +145,18 @@ namespace dxvk {
     PFN_vkQueuePresentKHR m_replacedQueuePresentKHR = nullptr;
     PFN_vkGetSwapchainImagesKHR m_replacedGetSwapchainImagesKHR = nullptr;
 
+    // The proxy swapchain outlives its context, so it is destroyed through this replacement function after the context.
+    void (*m_replacedDestroySwapchain)(VkDevice, VkSwapchainKHR, const VkAllocationCallbacks*, void*) = nullptr;
+    VkSwapchainKHR m_proxySwapchain = VK_NULL_HANDLE;
+
     // Submission thread state.
     uint64_t m_lastFrameId = 0;
     bool m_resetNext = true;
     bool m_configuredEnabled = false;
     bool m_presentingReset = false;
     uint32_t m_consecutiveSkips = 0;
+    uint32_t m_consecutivePrepareFailures = 0;
+    std::atomic<bool> m_prepareFailedForSession = { false };
     DxvkDLFGCommandListArray m_prepareCommandLists;
 
     // The dev menu reads the stats from another thread.
@@ -183,6 +203,9 @@ namespace dxvk {
       VkSetPresentConfigNV* presentMetering) override;
     VkResult recreateSwapChain(const vk::PresenterDesc& desc) override;
 
+    // Waits until the FFX proxy has finished every present it queued, including its generated frames.
+    void synchronize() override;
+
     // The FFX proxy reads its images in SHADER_READ_ONLY_OPTIMAL at present and leaves them in it.
     VkImageLayout presentLayout() const override {
       return m_proxyActive ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
@@ -196,6 +219,10 @@ namespace dxvk {
     bool m_proxyActive = false;
     bool m_disableForSession = false;
     vk::PresenterDesc m_cachedDesc = {};
+
+    // Keeps synchronize from waiting on the proxy while the submission thread presents through it.
+    // The submission thread takes it after the device queue lock, and nothing that holds it waits for that thread.
+    dxvk::mutex m_proxyMutex;
   };
 
 } // namespace dxvk

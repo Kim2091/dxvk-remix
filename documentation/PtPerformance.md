@@ -13,7 +13,7 @@ upscaler or the render resolution.
 
 | Part | Path tracing | Performance mode (default) |
 | :-- | :-- | :-- |
-| First hit | Traced camera rays | `firstHit` Auto (2): measures the traced and the rasterized first hit and keeps the cheaper |
+| First hit | Traced camera rays | `firstHit` Auto (2): traces on NVIDIA GPUs; on others it measures the traced and the rasterized first hit and keeps the cheaper |
 | Shaded pixels | Every pixel | With Ray Reconstruction, sparse rendering at `samplingRate` 0.228 at 2227x1238, scaled by `samplingRateResolutionExponent` 0.83. Without it, every pixel |
 | Indirect bounces | The preset's `rtx.pathMinBounces` and `rtx.pathMaxBounces` | `indirectBounces` 1 into the SHARC cache, one more on a cache miss (`cacheMissExtraBounce` on), no Russian roulette at the first bounce |
 | Indirect light source | Preset mode | SHARC on every GPU with its device features, as compute kernels off NVIDIA |
@@ -27,7 +27,7 @@ Option names in the table are `rtx.ptPerformance.*` unless they say otherwise.
 
 Per GPU:
 
-| GPU and denoiser | Shaded pixels | Indirect light | First hit Auto before a measurement decides |
+| GPU and denoiser | Shaded pixels | Indirect light | First hit Auto (NVIDIA: always; others: before a measurement decides) |
 | :-- | :-- | :-- | :-- |
 | NVIDIA, DLSS Ray Reconstruction | Sparse rendering | SHARC | Traced |
 | NVIDIA, NRD (DLSS-SR, FSR, XeSS, TAA-U or none) | Every pixel, one combined NRD instance | SHARC | Traced |
@@ -41,8 +41,8 @@ preset's settings. The Medium, Low and Very Low graphics presets turn it on (see
 the indirect path below, it runs:
 
 - sparse rendering at its own rate (`rtx.ptPerformance.samplingRate`, see "Sparse rendering" below);
-- the raster first hit (`rtx.ptPerformance.firstHit`, 0 Trace, 1 Raster, 2 Auto, the default, which measures both and
-  keeps the cheaper one; see "Auto" below);
+- the raster first hit (`rtx.ptPerformance.firstHit`, 0 Trace, 1 Raster, 2 Auto, the default, which traces on NVIDIA GPUs
+  and on other GPUs measures both and keeps the cheaper one; see "Auto" below);
 - the cheaper indirect rays, as three separate options (see "Cheaper indirect rays" below);
 - reduced direct light, reduced volumetrics and cheaper NRD (see "Direct light, volumetrics and denoising" below).
 
@@ -400,6 +400,10 @@ Whether rasterizing the first hit pays depends on the GPU: where camera rays thr
 the raster pass costs more than it saves in the G-buffer pass, and where they are expensive it wins by a wide margin.
 `rtx.ptPerformance.firstHit` = 2 (Auto) therefore measures both paths on the running game and keeps the cheaper one.
 
+On NVIDIA GPUs Auto traces without measuring: Trace measured cheaper there, and one user's GPU hung inside the raster
+first hit draw at the start of a five-minute re-measurement (device lost). The raster path still runs on NVIDIA when
+`firstHit` is set to 1 (Raster). The rest of this section applies to other vendors' GPUs.
+
 `RtxRasterFirstHit::onFrameBegin` runs at frame begin, before any pass reads `PtPerformance::firstHitRaster()`, and sets the
 path of the frame (`PtPerformance::s_autoPicksRaster`). Switching is the same predicate a manual change of the option flips,
 so the G-buffer kernel and the visibility buffer binding change together at a frame boundary.
@@ -418,7 +422,7 @@ render resolution changes and every five minutes. They measure the path in use l
 twice, and they switch only to a path at least 10% cheaper. Auto logs one `[PtPerformance] first hit Auto:` line with both
 times when it picks or switches. The developer menu shows the path in use and the two times under the First Hit combo.
 
-Until a measurement decides, Auto traces on NVIDIA GPUs and rasterizes on others: before the first evaluation ends,
+Until a measurement decides, Auto rasterizes: before the first evaluation ends,
 when both windows of the first evaluation count as unknown, and without GPU timestamps (`timestampComputeAndGraphics`).
 A later evaluation that measures neither path keeps the path in use.
 

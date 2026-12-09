@@ -1,6 +1,7 @@
 #include "rtx_numos_ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cfloat>
 #include <climits>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "imgui/imgui.h"
@@ -366,6 +368,11 @@ namespace dxvk {
 
     void showCloudQuality() {
       {
+        static const int values[] = { 0, 1, 2 };
+        static const char* names[] = { "High", "Medium", "Low" };
+        choice("qualityLevel", "Sky Quality Level", values, names, 3);
+      }
+      {
         static const int values[] = { 0, 1 };
         static const char* names[] = { "Quality", "Performance" };
         choice("cloudPerformancePreset", "Performance Preset", values, names, 2);
@@ -541,6 +548,20 @@ namespace dxvk {
         ImGui::TreePop();
       }
 
+      if (ImGui::TreeNode("Cirrus")) {
+        setting("cloudCirrusEnable", "Enable Cirrus");
+        ImGui::BeginDisabled(!boolValue("cloudCirrusEnable"));
+        setting("cloudCirrusBaseHeightMeters", "Cirrus Altitude", 50.0f, 0.0f, 20000.0f, "%.0f m");
+        setting("cloudCirrusCoverageMean", "Cirrus Coverage", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("cloudCirrusOpticalDepth", "Cirrus Optical Depth", 0.01f, 0.0f, 3.0f, "%.2f");
+        setting("cloudCirrusStreakDirection", "Streak Direction", 1.0f, 0.0f, 360.0f, "%.0f deg");
+        setting("cloudCirrusWindScale", "Cirrus Wind Scale", 0.05f, 0.0f, 10.0f, "%.2f");
+        setting("cloudCirrusHaloStrength", "22 Degree Halo", 0.05f, 0.0f, 4.0f, "%.2f");
+        setting("cloudCirrusNoiseSeed", "Cirrus Noise Seed", 1.0f, 0.0f, 100000.0f, "%.0f");
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+      }
+
       if (ImGui::TreeNode("Quality & performance")) {
         showCloudQuality();
         ImGui::TreePop();
@@ -590,6 +611,11 @@ namespace dxvk {
       }
 
       if (ImGui::TreeNode("Quality & scattering limits")) {
+        {
+          static const int values[] = { 0, 1, 2 };
+          static const char* names[] = { "High", "Medium", "Low" };
+          choice("qualityLevel", "Sky Quality Level", values, names, 3);
+        }
         setting("aerialPerspectiveFroxelRangeMeters", "Near Field Range", 10.0f, 10.0f, 50000.0f, "%.0f m");
         setting("aerialPerspectiveFroxelSizePixels", "Froxel Size (pixels)", 0.1f, 2.0f, 64.0f);
         setting("aerialPerspectiveFroxelDepthSlices", "Depth Slices", 1.0f, 16.0f, 256.0f);
@@ -635,10 +661,18 @@ namespace dxvk {
     }
 
     void showNightTab() {
-      ImGui::TextWrapped("The night is drawn at its physical brightness, times the Night Gain below. How bright it looks "
-                         "is otherwise the exposure's job (auto-exposure limits and compensation in the tonemapping settings).");
+      ImGui::TextWrapped("The night is drawn at its physical brightness, times the Night Gain and the star and moon gains "
+                         "below. How bright it looks is otherwise the exposure's job (auto-exposure limits and compensation "
+                         "in the tonemapping settings).");
       setting("nightGainStops", "Night Gain", 0.05f, 0.0f, 16.0f, "%.2f stops");
       ImGui::TextDisabled("In force: x%.3g (fades in through twilight)", g_numosOutputs ? double(g_numosOutputs->nightGain) : 1.0);
+      setting("starGainStops", "Star Gain", 0.05f, -16.0f, 16.0f, "%+.2f stops");
+      setting("moonlightGainStops", "Moonlight Gain", 0.05f, -16.0f, 16.0f, "%+.2f stops");
+      setting("moonDiscGainStops", "Moon Disc Gain", 0.05f, -16.0f, 16.0f, "%+.2f stops");
+      ImGui::TextDisabled("In force: stars x%.3g, moonlight x%.3g, moon discs x%.3g",
+                          g_numosOutputs ? double(g_numosOutputs->starGain) : 1.0,
+                          g_numosOutputs ? double(g_numosOutputs->moonlightGain) : 1.0,
+                          g_numosOutputs ? double(g_numosOutputs->moonDiscGain) : 1.0);
       if (ImGui::TreeNode("Stars")) {
         setting("nightSkyStars", "Stars and Milky Way");
         setting("starScintillation", "Twinkle", 0.01f, 0.0f, 4.0f, "%.2f");
@@ -831,7 +865,7 @@ namespace dxvk {
     }
   }
 
-  void showNumosTabs(DxvkContext* ctx) {
+  void showNumosNotes(DxvkContext* ctx) {
     beginPage(ctx);
     RtxNumos& numosObject = ctx->getCommonObjects()->metaNumos();
     if (!numosObject.gpu().shadersValid()) {
@@ -842,6 +876,10 @@ namespace dxvk {
                          "Presets window (Weather tab).",
                          g_weatherPreset->name.c_str());
     }
+  }
+
+  void showNumosTabs(DxvkContext* ctx) {
+    beginPage(ctx);
     if (ImGui::BeginTabItem("Sky")) {
       showSkyTab();
       ImGui::EndTabItem();
@@ -906,6 +944,18 @@ namespace dxvk {
                 "which looks darker on a screen than to your eyes at night. Each step of 1 doubles the brightness. "
                 "Sunlight, sunsets and your own lights are not changed.",
                 0.05f, 0.0f, 10.0f, "+%.1f");
+    userSetting("starGainStops", "Star Brightness",
+                "Brightens or dims the stars and the Milky Way on top of Night Brightness, without changing the moon. "
+                "Each step of 1 doubles the brightness. Daylight is not changed.",
+                0.05f, -8.0f, 8.0f, "%+.1f");
+    userSetting("moonlightGainStops", "Moonlight Brightness",
+                "Brightens or dims the moon's light on the world and the sky, on top of Night Brightness. Lower it if "
+                "the moon is too strong next to the stars. Daylight is not changed.",
+                0.05f, -8.0f, 8.0f, "%+.1f");
+    userSetting("moonDiscGainStops", "Moon Disc Brightness",
+                "Brightens or dims only the moon you see in the sky, not its light, so a blown-out moon can be tamed "
+                "without darkening the night.",
+                0.05f, -8.0f, 8.0f, "%+.1f");
   }
 
   void showNumosUserClouds(DxvkContext* ctx) {
@@ -1014,6 +1064,9 @@ namespace dxvk {
       std::string seedStatus;
       bool confirmDelete = false;
       bool confirmImport = false;
+
+      // The last nonzero color of each color-and-strength row, normalized to a largest channel of 1, by setting index.
+      std::unordered_map<size_t, std::array<float, 3>> rowColours;
     };
 
     PresetWindow& presetWindow() {
@@ -1111,6 +1164,12 @@ namespace dxvk {
           { "cloudLayer2TypeMean", "Cloud type", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
           { "cloudLayer2Albedo", "Albedo", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
         } },
+        { "Cirrus", false, {
+          { "cloudCirrusEnable", "Enabled", RowKind::Switch, 0, 0, 0, nullptr, 0, 0 },
+          { "cloudCirrusCoverageMean", "Coverage", RowKind::Number, 0.005f, 0.0f, 1.0f, "%.2f", 0, 0 },
+          { "cloudCirrusOpticalDepth", "Optical depth", RowKind::Number, 0.01f, 0.0f, 1.5f, "%.2f", 0, 0 },
+          { "cloudCirrusBaseHeightMeters", "Height", RowKind::Number, 50.0f, 6000.0f, 13000.0f, "%.0f m", 0, 0, true },
+        } },
         { "Wind", true, {
           { "cloudWindSpeed", "Wind speed", RowKind::SpeedMetersPerSecond, 0.5f, 0.0f, 1000.0f, "%.1f m/s", 0, 0 },
           { "cloudWindDirection", "Wind direction", RowKind::Number, 1.0f, 0.0f, 360.0f, "%.1f deg", 0, 0 },
@@ -1176,7 +1235,7 @@ namespace dxvk {
     // The override tick and the control of one setting. Unticked, the control shows the sky's value
     // read-only. A multiplier shows the value it gives over the user's setting, and an edit stores the
     // shown value as an absolute one.
-    void presetRow(NumosWeather& weather, NumosWeather::Preset& p, const PresetRow& row) {
+    void presetRow(NumosWeather& weather, NumosWeather::Preset& p, PresetWindow& window, const PresetRow& row) {
       const std::string key = std::string(kKeyPrefix) + row.name;
       const numos::SettingInfo* info = numos::findSetting(key);
       if (info == nullptr) {
@@ -1241,15 +1300,23 @@ namespace dxvk {
           v = numos::Vector3(c[0], c[1], c[2]);
         } else {
           // An HDR value split into a colour and a strength (its largest channel).
-          const float strength = std::max(std::max(v.x, v.y), std::max(v.z, 1e-4f));
-          float c[3] = { v.x / strength, v.y / strength, v.z / strength };
+          // A black value shows the row's last nonzero colour, or white, so a strength of zero keeps the hue.
+          auto& hue = window.rowColours.try_emplace(i, std::array<float, 3>{ 1.0f, 1.0f, 1.0f }).first->second;
+          const float strength = std::max(std::max(v.x, v.y), std::max(v.z, 0.0f));
+          if (strength > 0.0f) {
+            hue = { v.x / strength, v.y / strength, v.z / strength };
+          }
+          float c[3] = { hue[0], hue[1], hue[2] };
           float s = strength;
           edited = ImGui::ColorEdit3(row.label, c, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_NoInputs);
           ImGui::SameLine();
           ImGui::SetNextItemWidth(120.0f);
           edited |= ImGui::DragFloat("strength", &s, row.speed, row.mn, row.mx, row.format, kClamp);
-          const float cmax = std::max(std::max(c[0], c[1]), std::max(c[2], 1e-4f));
-          v = numos::Vector3(c[0] * s / cmax, c[1] * s / cmax, c[2] * s / cmax);
+          const float cmax = std::max(std::max(c[0], c[1]), c[2]);
+          if (cmax > 0.0f) {
+            hue = { c[0] / cmax, c[1] / cmax, c[2] / cmax };
+          }
+          v = numos::Vector3(hue[0] * s, hue[1] * s, hue[2] * s);
         }
         if (edited && own) {
           presetField<numos::Vector3>(*p.values, *info) = v;
@@ -1503,7 +1570,7 @@ namespace dxvk {
           if ((row.follow > 0 && !follows) || (row.follow < 0 && follows)) {
             continue;
           }
-          presetRow(weather, p, row);
+          presetRow(weather, p, window, row);
         }
       }
       if (ImGui::CollapsingHeader("Other settings")) {

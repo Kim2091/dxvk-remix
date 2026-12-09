@@ -33,6 +33,7 @@
 #include "rtx_composite.h"
 #include "rtx_demodulate.h"
 #include "rtx_dlfg.h"
+#include "rtx_fork_fsr.h"
 #include "rtx_neural_radiance_cache.h"
 #include "rtx_ray_reconstruction.h"
 #include "../util/util_global_time.h"
@@ -44,9 +45,27 @@
 #include "rtx_pt_performance.h"
 #include "rtx_fork_sccr_shell.h"
 #include "rtx_sparse_rendering.h"
+#include "rtx_numos_settings.h"
 #include "rtx_vram_budget.h"
+#include "rtx_xess.h"
 
 namespace dxvk {
+  // Declared in rtx_fork_hooks.h, which is too heavy to include here. Implemented in rtx_fork_fsr.cpp.
+  namespace fork_hooks {
+    bool fsrUpscalerAvailable();
+  }
+
+  namespace {
+    // Sets the sky's GPU cost level (rtx.atmosphere.qualityLevel): 0 is High, 1 Medium, 2 Low.
+    void setNumosQualityLevel(int32_t level) {
+      const NumosSettings::Entry* entry = NumosSettings::find("rtx.atmosphere.qualityLevel");
+      if (entry != nullptr && entry->intOption != nullptr) {
+        entry->intOption->setDeferred(level);
+        Logger::info(str::format("[RTX] Graphics preset sky quality level: ", level, "."));
+      }
+    }
+  }
+
   RtxOptions* RtxOptions::s_instance = nullptr;
   HashRule RtxOptions::s_geometryHashGenerationRule = 0;
   HashRule RtxOptions::s_geometryAssetHashRule = 0;
@@ -482,6 +501,9 @@ namespace dxvk {
         // updatePresetFromUpscaler just needs to be called in the right places).
         RtxOptions::nisPreset.setDeferred(NisPreset::Performance);
         RtxOptions::taauPreset.setDeferred(TaauPreset::Performance);
+        // Without DLSS, replaceUnsupportedUpscaler selects FSR or XeSS, so their presets match the resolution scale.
+        DxvkFSR::FSROptions::preset.setDeferred(FSRPreset::Performance);
+        DxvkXeSS::XessOptions::preset.setDeferred(XeSSPreset::Performance);
       }
 
       // figure out how much vidmem we have
@@ -618,6 +640,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Ultra);
       setIndirectPreset(RtxSharc::QualityPreset::Ultra, NeuralRadianceCache::QualityPreset::Ultra);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::High);
+      setNumosQualityLevel(0);
       SparseRendering::Options::enableSparseRendering.setDeferred(false);
 
     } else if (graphicsPreset() == GraphicsPreset::High) {
@@ -643,6 +666,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Ultra);
       setIndirectPreset(RtxSharc::QualityPreset::High, NeuralRadianceCache::QualityPreset::Ultra);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::High);
+      setNumosQualityLevel(0);
       // Sparse rendering needs Ray Reconstruction to fill in the pixels it skips.
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
       SparseRendering::Options::samplingRate.setDeferred(0.6f);
@@ -659,6 +683,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Medium);
       setIndirectPreset(RtxSharc::QualityPreset::Medium, NeuralRadianceCache::QualityPreset::Medium);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::Medium);
+      setNumosQualityLevel(1);
       // Sparse rendering needs Ray Reconstruction to fill in the pixels it skips.
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
       SparseRendering::Options::samplingRate.setDeferred(0.5f);
@@ -677,6 +702,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Low);
       setIndirectPreset(RtxSharc::QualityPreset::Medium, NeuralRadianceCache::QualityPreset::Medium);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::Low);
+      setNumosQualityLevel(2);
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
       SparseRendering::Options::samplingRate.setDeferred(0.357f);
     }
@@ -728,6 +754,48 @@ namespace dxvk {
     
     RtxOptions::upscalerType.setDeferred(UpscalerType::DLSS);
     reflexMode.setDeferred(ReflexMode::LowLatency);
+  }
+
+  void RtxOptions::replaceUnsupportedUpscaler(DxvkDevice* device) {
+    // True while FSR is the upscaler because this function picked it in place of DLSS, not because the user did.
+    // Only then is FSR replaced when its context cannot start.
+    static bool s_fsrChosenAsFallback = false;
+
+    DxvkObjects* common = device->getCommon();
+
+    if (upscalerType() == UpscalerType::FSR) {
+      // The DLL check below cannot see whether FSR starts: that is known only after the FSR pass has tried to
+      // create its context. Until then canUpscale() is true.
+      if (s_fsrChosenAsFallback && !common->metaFSR().canUpscale()) {
+        s_fsrChosenAsFallback = false;
+        const bool useXeSS = common->metaXeSS().supportsXeSS();
+        Logger::info(str::format("[RTX] FSR, picked because DLSS is not supported, could not start on this device, so the upscaler is ",
+          useXeSS ? "XeSS" : "TAA-U", "."));
+        upscalerType.setDeferred(useXeSS ? UpscalerType::XeSS : UpscalerType::TAAU);
+      }
+      return;
+    }
+
+    // Any other upscaler, whoever set it, ends the fallback: a later FSR is the user's choice.
+    s_fsrChosenAsFallback = false;
+
+    if (upscalerType() != UpscalerType::DLSS || common->metaDLSS().supportsDLSS()) {
+      return;
+    }
+
+    UpscalerType replacement = UpscalerType::TAAU;
+    const char* replacementName = "TAA-U";
+    if (fork_hooks::fsrUpscalerAvailable() && common->metaFSR().canUpscale()) {
+      replacement = UpscalerType::FSR;
+      replacementName = "FSR";
+      s_fsrChosenAsFallback = true;
+    } else if (common->metaXeSS().supportsXeSS()) {
+      replacement = UpscalerType::XeSS;
+      replacementName = "XeSS";
+    }
+
+    ONCE(Logger::info(str::format("[RTX] DLSS is not supported on this device, so the upscaler is ", replacementName, ".")));
+    upscalerType.setDeferred(replacement);
   }
 
   std::string RtxOptions::getCurrentDirectory() {

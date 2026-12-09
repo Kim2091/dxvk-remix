@@ -179,6 +179,69 @@ Bit 18 of render state 149 marks bits 24-31 as the material's metallic constant,
 - Options: none.
 - Commits: in this entry's commit.
 
+### First hit Auto traces on NVIDIA GPUs without measuring
+Auto no longer runs its raster measuring windows on NVIDIA GPUs, where it already started on Trace and Trace measured cheaper. One user's GPU hung inside the raster first hit draw at the start of a 5-minute re-measurement (device lost). The raster path still runs when `rtx.ptPerformance.firstHit` is set to Raster, and other vendors still measure. The prewarm half of the trunk change was already in this runtime (see "the raster first hit's shaders are part of the prewarm" above).
+- Options: the meaning of `rtx.ptPerformance.firstHit = 2` (Auto) changes on NVIDIA GPUs; no option added or flipped.
+- Commits: trunk `52f5045c`, without the prewarm part.
+
+### AMD FSR SDK 2.4.0: FSR 4 on Vulkan
+The FSR submodule moves from FidelityFX SDK 1.1.4 to AMD FSR SDK 2.4.0 (originally ported from `d8146a274` by KingVulpes), so the FSR upscaler (`rtx.upscalerType` 5) and FSR frame generation (`rtx.frameGenerationType` 2) run the newest version the GPU supports. AMD lists the ML upscaler (FSR 4) for RX 6000, 7000 and 9000 discrete GPUs and selected Ryzen processors, and ML frame generation for RX 9000 GPUs and later. NVIDIA, Intel and older AMD GPUs get the non-ML FSR 3.1.6 upscaler and frame generation. The ML path has not been run yet.
+- On AMD GPUs the device enables the features AMD's Vulkan sample enables for ML, and retries without them if device creation fails. Other vendors' devices are unchanged.
+- The menus and the log say which path runs and why it is not ML. If no version can start or the DLLs are missing, the frame renders at the output resolution without upscaling. A version that fails to start falls back to the non-ML version.
+- Frame generation now configures before its prepare dispatch, the order FSR Frame Generation requires.
+- Package: `amd_fidelityfx_vk.dll` is replaced by `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` and `amd_fidelityfx_framegeneration_vk.dll` (about 73 MB against 9 MB). The `.trex` folder needs all three, and the old DLL can be removed.
+- Options: added `rtx.fsr.forceNonMl` (default off), shown only on GPUs that offer the ML version. The `rtx.upscalerType` values are unchanged.
+- Commits: trunk `cdc7a2a`.
+
+### FSR or XeSS instead of TAA-U where DLSS is unsupported
+When DLSS is the selected upscaler (the default) but the GPU cannot run it, as on AMD and Intel GPUs, the runtime now picks FSR, then XeSS, then TAA-U, whichever runs first, instead of always falling back to TAA-U. An upscaler the player picked other than DLSS is left alone. The Auto graphics preset on non-NVIDIA GPUs sets the FSR and XeSS presets to Performance, which matches the 0.5 resolution scale it already sets for NIS and TAA-U. The log says once which upscaler replaced DLSS.
+- Options: none. The Auto preset on non-NVIDIA GPUs now also sets `rtx.fsr.preset` → 1 (Performance) and `rtx.xess.preset` → 1 (Performance).
+- Commits: the upscaler fallback part of trunk `df59b2d` (originally `faf0acf`), with the trunk's forward declaration of `fsrUpscalerAvailable`.
+
+### NUMOS: separate star, moonlight and moon disc brightness
+Night Gain scaled the stars, the Milky Way and the moons by one factor, and the moons and stars were lit by the sun after Sun Intensity and a weather preset's sun illuminance, so raising the stars blew out the moon and a brighter weather sun brightened the night. The whole night sky is now lit by a fixed reference sun (the default sun), and three gains on top of Night Gain set the stars and Milky Way, the moonlight, and the visible moon discs apart. They fade in through twilight like Night Gain and leave daylight unchanged. Exposure follows the moonlight, not the discs. At default settings the look is unchanged, but a weather preset or config with a non-default Sun Intensity or sun illuminance gets a different night, so New Vegas's night presets need a retune with the new gains.
+- Options: added `rtx.atmosphere.starGainStops`, `rtx.atmosphere.moonlightGainStops`, `rtx.atmosphere.moonDiscGainStops` (stops, default 0), in the Sky > Night tab and the user menu's night page. The NUMOS pin also brings `rtx.atmosphere.qualityLevel` (0 High, the default and the old cost; 1 Medium; 2 Low): it scales the cost of the clouds and the haze for slower GPUs, and while the far-field sky is unused it is rebuilt only every 8th frame. The graphics presets set it (see "NUMOS: Sky Quality Level in the menu and the graphics presets" below).
+- NUMOS: `3c82892` on numos-sky `main` (was `b120cd7` on `feat/20261118-fnv-cloud-perf`). It holds the same cloud screen pass work as `b120cd7`, plus `7e6d70f`, `424cf08` and `6ba250d` (quality level, far-field idle refresh) and this change.
+- Commits: trunk `9bd6a05`.
+
+### Fix: weather preset Sunlight strength stuck at zero, and the sky panel note overlapping the first control
+In the weather preset editor, a colour-and-strength row such as Sunlight split its value into a colour and a strength, so a strength of 0 stored black and lost the colour, and no later strength could bring the light back. The row now keeps its last nonzero colour (white if it never had one), so raising the strength from 0 restores the light with its hue. While a weather preset was showing, the note that its settings are set by the preset was drawn inside the Sky section's tab bar and overlapped the first control of the open tab; the note and the shader load warning now sit above the tab bar.
+- Options: none.
+- Commits: the NUMOS part of trunk `0e9a743`.
+
+### NUMOS: steadier haze in low light, steadier clouds, depth-aware haze upsample, cirrus
+NUMOS moves from `3c82892` to `41842c6` on numos-sky `main`. `d392bd3` is the low-light haze noise fix: steadier sky light in shaded air, steadier lamp shadows in the haze, a sky ray every frame while the sun is down, both visibility rays in penumbras, and a tile depth for a depth-aware upsample of the near-field haze, so the haze of a nearby wall no longer bleeds onto the sky beside it; froxels no surface can see are skipped. The runtime now binds that tile depth in the composite (`COMPOSITE_SKY_AP_TILE_DEPTH_INPUT`); without it the upsample falls back to the plain one. `0c58803` steadies the cloud history while moving and inside the cloud deck, softens the reset on weather jumps, removes the aureole on surfaces and clears stale fallback tile flags. `41842c6` adds cirrus (community pull request #1): a thin streaked ice-cloud sheet above the other layers, drawn from a baked map rather than marched, with a 22-degree halo, off by default; with it off the pass does not run. NUMOS also writes a `Cirrus` weather preset next to its other built-in presets.
+- Options: added `rtx.atmosphere.cloudCirrusEnable` (default off), `cloudCirrusBaseHeightMeters`, `cloudCirrusCoverageMean`, `cloudCirrusOpticalDepth`, `cloudCirrusStreakDirection`, `cloudCirrusWindScale`, `cloudCirrusNoiseSeed`, `cloudCirrusHaloStrength`; the haze tuning options `rtx.atmosphere.aerialPerspectiveSkyHistoryFrames`, `SkyEveryFrameWithoutSun`, `PenumbraEveryFrame`, `DisagreementWeight`, `EdgeHistoryMargin`, `RevealHistoryFrames`, `FastReveal`, `SilhouetteFix`, `SkipHiddenFroxels`, `UpsampleDepthTolerance`, `HashedTurnPhase`, `SkyFilterRadius`, `LocalLightFilterRadius`, `LocalLightTileMaxCount`; the cloud history options `rtx.atmosphere.cloudTemporalInCloudMinFrames`, `cloudTemporalSmoothLagGradient`, `cloudTemporalStableDepth`, `cloudWeatherJumpResetFrames`, `cloudFullRateInsideCloud`, `cloudCrossTileFillShortHistory`. The new behaviour is on by default; the graphics presets do not set them. See RtxOptions.md.
+- Menus: a Cirrus section under Clouds in the Sky menu, and a Cirrus section (enable, coverage, optical depth, height) in the weather preset editor, so a weather preset can turn cirrus on per weather. Randomize draws coverage and optical depth and leaves the height alone.
+- Commits: trunk `e3fdcbb` without its live sky settings and exposure bias from the game (`rtx.weather.gameSky`, `__sky.settings`, `__sky.exposureBias`), which this runtime does not take yet. The cloud screen pass controls of that commit were already in this runtime.
+
+### NUMOS: coloured height fog (`fogTint`) and far-field shadow carry
+NUMOS moves from `41842c6` to `758e6ce`, the head of numos-sky `main`. `82f50c7` adds `fogTint`, a per-channel tint of the height fog's albedo (default white, a weather field that blends between presets), so a dust storm, smog or tinted mist can colour the fog without changing how far one sees through it. It also adds the far-field shadow carry (off by default): the haze and fog beyond the froxel range keep the scene shadowing the near field found at its far end, which removes a hard horizontal line in shadowed or foggy views. `758e6ce` makes the carry read filtered, visible air at the range, and adds haze debug view 11 (Far Carry). With the carry off and `fogTint` white the image is unchanged.
+- Options: added `rtx.atmosphere.fogTint` (default 1, 1, 1) and `rtx.atmosphere.aerialPerspectiveFarCarryVisibility` (default off); `rtx.atmosphere.aerialPerspectiveDebugView` now goes to 11. The graphics presets do not set them.
+- NUMOS: `758e6ce` on numos-sky `main`. The NUMOS LICENSE and NOTICE still ship in `.trex/numos/`.
+- Commits: in this entry's commit.
+
+### NUMOS: the sky continues below the horizon
+NUMOS moves from `758e6ce` to `799e3b7`, the head of numos-sky `main`. Below the horizon the sky used to show a lit ground seen through the air, which read as a black or flat dark lower half wherever a view ray passed the edge of the game's terrain (a map edge, a gap in distant terrain). `a9d1539` gives each direction below the horizon the sky just above it at the same azimuth, and `fee3f73` fades that over 0.2 rad below the horizon to the average horizon colour, so the sun's glow no longer hangs below the horizon as a vertical band at sunset. Rays that leave a surface downward (indirect light and reflection misses) also see the horizon colour now instead of the darker ground.
+- Options: only the `rtx.atmosphere.groundAlbedo` description changes; it no longer lights a ground below the horizon.
+- NUMOS: `799e3b7` on numos-sky `main` (`fee3f73` plus its regenerated pass table). The NUMOS LICENSE and NOTICE still ship in `.trex/numos/`.
+- Commits: in this entry's commit.
+
+### FSR frame generation turns off when its prepare pass keeps failing, and no longer races device teardown at quit
+With the FSR SDK 2.4.0 order (configure before prepare), a failed prepare dispatch no longer counted as a present without inputs, so on a GPU or driver where the prepare failed every frame, frame generation stayed on and showed every real frame twice for the whole session. A failed prepare counts as a skip again, so frame generation is configured off after a few failures; after 30 failures in a row it stays off for the rest of the session, with one log line and an "off" status in the frame generation menu. The player's config is not changed. At quit, the device could be idled while the FFX proxy's present thread was still presenting (on the trunk about one quit in four logged `waitForIdle: Operation failed`): the swapchain now drains and releases the FSR presenter before it idles the device, every device idle waits for the proxy's queued presents, and frame generation waits for them before destroying its contexts.
+- Options: none.
+- Commits: the frame generation part of trunk `df59b2d`.
+
+### Fix: a fallback FSR that cannot start moves on to XeSS, then TAA-U
+The DLSS fallback above picks FSR when its DLLs are found, but whether FSR starts is known only once it has tried to create its context. Where that failed (for example on a GPU or driver that FFX rejects), the frame rendered at the output resolution with no upscaler, where 1.3.0 used TAA-U. The runtime now remembers that it, not the player, picked FSR; if FSR then cannot start, the upscaler moves on to XeSS, then TAA-U, with one log line. An FSR the player picked is left alone.
+- Options: none.
+- Commits: in this entry's commit. The trunk has the same gap.
+
+### NUMOS: Sky Quality Level in the menu and the graphics presets
+`rtx.atmosphere.qualityLevel` now has a "Sky Quality Level" choice (High, Medium, Low) in the developer menu's Sky > Clouds quality section and in the haze "Quality & scattering limits" section, and the graphics presets set it: Ultra and High set High (0), Medium sets Medium (1), Low and Very Low set Low (2). A level the player sets overrides the preset's. This changes the default look and cost for players on the Medium and lower presets, including 1.3.0's `rtx.graphicsPreset = 2` (Medium), which now runs the sky at level Medium. At 1080p DLSS-RR Balanced, Medium gave +12 fps (Cloudy) and +25 fps (Storm) over High, and Low matched Medium. The trunk maps High to Medium (1) and Medium to Low (2).
+- Options: `rtx.atmosphere.qualityLevel` is now set by `rtx.graphicsPreset`.
+- Commits: the trunk's `setNumosQualityLevel` and menu rows.
+
 ## 2026-10-28
 
 ### Developer menu: settings search
