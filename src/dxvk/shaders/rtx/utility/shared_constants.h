@@ -116,8 +116,9 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 #define SURFACE_MATERIAL_EXTENSION_FLAG_ALBEDO_TINT (1 << 0)
 // The entry exists only for the tint or the layers below, so subsurface reads treat it as absent.
 #define SURFACE_MATERIAL_EXTENSION_FLAG_NO_SUBSURFACE (1 << 1)
-// rtx.subsurface.transmittanceFollowsAlbedo makes the diffusion-profile transmittance texture the albedo texture.
-// TINT multiplies it by albedoTint like the albedo. SRGB means its view is sRGB, so the shader skips gammaToLinear.
+// rtx.subsurface.transmittanceFollowsAlbedo: the diffusion-profile transmittance texture, or the thin-opaque
+// single-scattering albedo texture, is the albedo texture. TINT multiplies it by albedoTint like the albedo.
+// SRGB means its view is sRGB, so the shader skips gammaToLinear.
 #define SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_TINT (1 << 2)
 #define SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_SRGB (1 << 3)
 // The entry carries a detail normal map read with the second texture coordinate set (SubsurfaceMaterial::detailNormal*).
