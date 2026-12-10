@@ -739,7 +739,7 @@ namespace dxvk {
     if (fork_hooks::anyFrameGenerationSupported(ctx, dlfgSupported)) {
       sectionHeader("Frame Generation Settings");
       // NV-DXVK start: frame-generation panel (DLSS-G / FSR-FG selector)
-      fork_hooks::showFrameGenerationOptions(ctx, dlfgSupported);
+      fork_hooks::showFrameGenerationOptions(ctx, dlfgSupported, false);
       // NV-DXVK end
     }
 

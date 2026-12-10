@@ -126,7 +126,8 @@ namespace dxvk {
           ". HDR: ", s.hdr ? "on" : "off", ". Format: ", static_cast<int>(s.backBufferFormat), ".").c_str());
       }
 
-      void showFrameGenerationStatus(const Rc<DxvkContext>& ctx) {
+      // developer adds the FSR frame generation counters.
+      void showFrameGenerationStatus(const Rc<DxvkContext>& ctx, bool developer) {
         const FrameGenerationStatus::Info status = ctx->getCommonObjects()->metaFrameGenerationStatus().update();
 
         ImVec4 color = kStatusFault;
@@ -154,13 +155,15 @@ namespace dxvk {
           if (ffxVersionMajor(stats.versionName) < kFfxFirstMlMajorVersion) {
             ImGui::TextWrapped("The ML version needs an AMD Radeon RX 9000 Series GPU or later.");
           }
-          showFsrFrameGenerationReadout(ctx);
+          if (developer) {
+            showFsrFrameGenerationReadout(ctx);
+          }
         }
       }
 
     } // namespace
 
-    void showFrameGenerationOptions(const Rc<DxvkContext>& ctx, bool isDlfgSupported) {
+    void showFrameGenerationOptions(const Rc<DxvkContext>& ctx, bool isDlfgSupported, bool developer) {
       if (isDlfgSupported) {
         g_frameGenTypeCombo.getKey(&RtxOptions::frameGenerationTypeObject());
       } else {
@@ -174,7 +177,7 @@ namespace dxvk {
         "Selecting a technology enables frame generation; selecting Off disables it. "
         "V-Sync is turned off automatically while frame generation is active.");
 
-      showFrameGenerationStatus(ctx);
+      showFrameGenerationStatus(ctx, developer);
 
       // Per-backend extras draw no enable toggle because the dropdown above is the enable control.
       if (RtxOptions::frameGenerationType() == FrameGenerationType::DLSS && isDlfgSupported) {
@@ -195,9 +198,11 @@ namespace dxvk {
         RemixGui::SetTooltipToLastRow(
           "Interpolates the HUD with the scene instead of drawing the current HUD over the generated frame. "
           "Turn this on when generated frames look like repeats of the real frame.");
-        RemixGui::Checkbox("Frame Generation Debug Overlay", &DxvkFSRFrameGen::debugOverlayObject());
-        RemixGui::SetTooltipToLastRow(
-          "Draws tear lines, pacing lines and a red bar on frames generated after a reset.");
+        if (developer) {
+          RemixGui::Checkbox("Frame Generation Debug Overlay", &DxvkFSRFrameGen::debugOverlayObject());
+          RemixGui::SetTooltipToLastRow(
+            "Draws tear lines, pacing lines and a red bar on frames generated after a reset.");
+        }
       }
     }
 

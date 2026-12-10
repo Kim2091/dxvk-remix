@@ -4573,7 +4573,7 @@ namespace dxvk {
       // NV-DXVK start: frame-generation panel (DLSS-G / FSR-FG selector)
       fork_hooks::showFrameGenerationOptions(ctx,
         ctx->getCommonObjects()->metaNGXContext().supportsDLFG() &&
-        !ctx->getCommonObjects()->metaDLFG().hasDLFGFailed());
+        !ctx->getCommonObjects()->metaDLFG().hasDLFGFailed(), true);
       // NV-DXVK end
 
       RemixGui::Separator();
