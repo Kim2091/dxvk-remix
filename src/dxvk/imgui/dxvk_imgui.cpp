@@ -4343,10 +4343,9 @@ namespace dxvk {
     if (RemixGui::CollapsingHeader("Live TLAS / Trace Readout", collapsingHeaderClosedFlags)) {
       ImGui::Indent();
       RemixGui::Checkbox("Enable Readout##livetrace", &RtxPerfLog::liveTraceReadoutObject());
-      static bool lastOn = false, lastMinimize = false, lastFastTrace = false;
-      static float lastCellSize = -1.f;
+      LiveTraceSettings& last = m_liveTraceLast;
       if (!RtxPerfLog::liveTraceReadout()) {
-        lastOn = false;
+        last.on = false;
       } else {
         SceneManager& scene = ctx->getCommonObjects()->getSceneManager();
         const uint32_t frameId = ctx->getDevice()->getCurrentFrameId();
@@ -4355,13 +4354,13 @@ namespace dxvk {
         const bool minimize = RtxOptions::minimizeBlasMerging();
         const bool fastTrace = RtxOptions::preferFastTraceForStaticMergedBlas();
         const float cellSize = RtxOptions::effectiveMergedBucketCellSize();
-        if (!lastOn || minimize != lastMinimize || fastTrace != lastFastTrace || cellSize != lastCellSize) {
+        if (!last.on || minimize != last.minimize || fastTrace != last.fastTrace || cellSize != last.cellSize) {
           RtxPerfLog::resetLiveTrace(frameId, kSettleFrames);
-          lastMinimize = minimize;
-          lastFastTrace = fastTrace;
-          lastCellSize = cellSize;
+          last.minimize = minimize;
+          last.fastTrace = fastTrace;
+          last.cellSize = cellSize;
         }
-        lastOn = true;
+        last.on = true;
 
         RemixGui::Checkbox("Minimize BLAS Merging##livetrace", &RtxOptions::minimizeBlasMergingObject());
         RemixGui::DragFloat("Merged BLAS World Cell Size (0 = auto)##livetrace", &RtxOptions::mergedBucketCellSizeObject(), 64.f, 0.f, 1000000.f, "%.0f");
