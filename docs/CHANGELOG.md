@@ -28,6 +28,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-10
+
+### Sky: a 3 degree sun disc by default, with shadows as sharp as before
+The real sun's 0.545 degree disc looked tiny in every game. The visible disc now defaults to 3 degrees, and the sun light's own radius (Shadow Softness) defaults to the real sun's 0.2725 degrees, so shadows and glossy highlights stay exactly as sharp as before and the sunlight on the scene does not change; only the disc is larger and dimmer per pixel. Sun Size is no longer greyed out while Shadow Softness is above 0: the two always apply, Sun Size to the visible disc and Shadow Softness to the shadows (0 makes the shadows follow Sun Size).
+- Options: default changed `rtx.atmosphere.sunSize` 0.545 → 3, `rtx.atmosphere.sunShadowSoftnessDeg` 0 → 0.2725. A config that sets Shadow Softness to 0 keeps shadows tied to Sun Size.
+- Commits: the commits of branch `fix/20261210-sun-size-default` and the NUMOS pin that carries `fix/20261210-numos-sun-size`.
+
 ## 2026-12-09
 
 ### Fix: the ray traced world no longer vanishes while the game window is inactive

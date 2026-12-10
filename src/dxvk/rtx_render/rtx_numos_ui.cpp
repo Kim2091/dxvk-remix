@@ -320,11 +320,14 @@ namespace dxvk {
         ImGui::TextDisabled("The day / night cycle below drives the sun.");
       }
 
+      // Sun Size is the visible disc; Shadow Softness is the sun light's radius, which sets the
+      // shadows and highlights on its own unless it is 0. Both always apply.
       if (ImGui::TreeNode("Sun size & shadows")) {
-        ImGui::BeginDisabled(floatValue("sunShadowSoftnessDeg") > 0.0f);
         setting("sunSize", "Sun Size", 0.01f, 0.0f, 10.0f, "%.3f deg");
-        ImGui::EndDisabled();
         setting("sunShadowSoftnessDeg", "Shadow Softness", 0.01f, 0.0f, 10.0f, "%.3f deg");
+        ImGui::TextDisabled(floatValue("sunShadowSoftnessDeg") > 0.0f
+                              ? "Sun Size sets the visible disc. Shadow Softness sets how sharp shadows are."
+                              : "Shadow Softness 0: shadows follow the Sun Size.");
         ImGui::TreePop();
       }
 
