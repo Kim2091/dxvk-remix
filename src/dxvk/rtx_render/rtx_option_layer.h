@@ -357,7 +357,7 @@ namespace dxvk {
 
     bool m_enabled;
     bool m_dirty;
-    bool m_blendStrengthDirty;
+    bool m_blendStrengthDirty = false;
     
     // Cache-related state (mutable because they are computed lazily from const methods)
     mutable bool m_hasValues = false;        // True if this layer has any option values

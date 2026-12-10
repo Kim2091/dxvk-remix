@@ -28,6 +28,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-10
+
+### Fix: option layers created at runtime no longer reset the strengths of their values
+A new option layer started with its blend-strength flag uninitialized. When the flag happened to be set, the next apply gave every value in the layer the layer's own strength, so Remix Logic option writes lost their per-writer strength: a fading value jumped to full strength, an int below the step threshold applied, and a weaker writer could take an option over. The flag now starts cleared. This made `test_option_write_components` fail in most MSVC runs.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-option-write-flake`.
+
 ## 2026-12-09
 
 ### Fix: the ray traced world no longer vanishes while the game window is inactive

@@ -132,6 +132,8 @@ namespace option_write_test {
   void test_valueLandsInLogicLayerOnly() {
     Node node;
     TEST_ASSERT(node.update(option_write::SocketKind::Number, "rtx.optionWriteTest.testFloat", x(3.0f)), "the write is applied");
+    TEST_ASSERT(logicLayer() != nullptr && !logicLayer()->isBlendStrengthDirty(),
+                "a new layer does not reset the per-value strengths on apply");
     apply();
     TEST_ASSERT_FLOAT_EQ(TestOptions::testFloat(), 3.0f, "the option resolves to the written value");
     const RtxOptionLayer* layer = logicLayer();
