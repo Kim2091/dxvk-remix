@@ -28,6 +28,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-10
+
+### Fix: GPU particle emitters with different particle materials on one draw no longer share a system
+Particle systems were keyed by the game draw's material and the particle description only, so USD replacement prims on one draw whose particle materials differ (for example a sky-lit and a plain emitter) shared one system and all rendered with the first emitter's material. The key now also includes the material the particles render with, mixed so that equal hashes cannot cancel, and the system stores the same key, so a spawn context whose emitter was destroyed finds its system again.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-usd-particle-system-key`.
+
 ## 2026-12-09
 
 ### Fix: the ray traced world no longer vanishes while the game window is inactive
