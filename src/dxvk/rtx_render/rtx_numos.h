@@ -67,9 +67,13 @@ namespace dxvk {
     // True while rtx.skyMode selects NUMOS and its shaders loaded.
     bool active() const;
 
-    // True while rtx.skyMode selects NUMOS and rtx.atmosphere.hazeMode selects its v3 haze or the haze
-    // reference. The haze then owns the air in front of every pixel: Remix's volumetrics are off (only the
-    // consumer cache stays, for particles and decals) and the depth-based fog is not applied. Render thread.
+    // True while NUMOS's v3 haze or its reference really renders: rtx.skyMode selects NUMOS, its shaders
+    // loaded and its core pipelines compiled, and the frame's settings (weather presets included) select a v3
+    // haze mode with the aerial perspective on and no host sky override. The haze then owns the air in front of
+    // every pixel: Remix's volumetrics are off (only the consumer cache stays, for particles and decals) and
+    // the depth-based fog is not applied. Whenever NUMOS cannot render its haze, the volumetrics and the fog
+    // stay on, so the air is never left empty. Set by beginFrame from the frame's NUMOS args; a caller earlier
+    // in beginFrame sees the previous frame's answer. Render thread.
     static bool hazeReplacesVolumetrics();
 
     // Registers every NUMOS pass the settings can dispatch for compilation while rtx.skyMode selects NUMOS
@@ -126,6 +130,7 @@ namespace dxvk {
     uint32_t m_lastWorldChangeCount = 0;  // rtx.skyProvider.worldChangeCount last seen
     std::string m_lastGameStrike;         // the last __sky.lightningStrike value seen
     bool m_hostSkyOverride = false;
+    static bool s_hazeReplacesVolumetrics;  // hazeReplacesVolumetrics(): the last beginFrame's v3 haze mode
     bool m_postDepthDone = false;  // dispatchPostDepth ran since this frame's beginFrame
     bool m_argsCleared = false;    // the args buffer was zeroed once (it is read even while NUMOS is off)
   };

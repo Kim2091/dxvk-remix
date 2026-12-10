@@ -167,8 +167,10 @@ namespace dxvk {
     return RtxOptions::skyMode() == SkyMode::Numos && m_impl->gpu.shadersValid();
   }
 
+  bool RtxNumos::s_hazeReplacesVolumetrics = false;
+
   bool RtxNumos::hazeReplacesVolumetrics() {
-    return RtxOptions::skyMode() == SkyMode::Numos && NumosSettings::resolved().hazeMode != 0;
+    return RtxOptions::skyMode() == SkyMode::Numos && s_hazeReplacesVolumetrics;
   }
 
   void RtxNumos::prewarmShaders() {
@@ -435,6 +437,7 @@ namespace dxvk {
         m_rendering = false;
         LightBvh::setSkyProviderRendering(false);
       }
+      s_hazeReplacesVolumetrics = false;
       m_impl->gpu.endFrame();
       return;
     }
@@ -557,6 +560,9 @@ namespace dxvk {
     ++m_frameIndex;
 
     const numos::FrameOutputs& out = m_impl->renderer.outputs();
+    // NUMOS sets the haze mode only while its aerial perspective renders (no host sky override), so this is
+    // the haze the frame really draws.
+    s_hazeReplacesVolumetrics = out.args.apHazeMode != 0u;
     // A partial write (the buffer has a tail pad): DXVK updates it in place in the command stream,
     // ordered before this frame's readers, instead of renaming it under bindings already taken.
     ctx.writeToBuffer(m_argsBuffer, 0, sizeof(numos::AtmosphereArgs), &out.args);

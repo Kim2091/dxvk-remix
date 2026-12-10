@@ -28,6 +28,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-10
+
+### NUMOS haze v3 is the default haze
+`rtx.atmosphere.hazeMode` now defaults to v3, which replaces the Legacy (v2) haze. Legacy's fog clear zone around the camera (`fogNearFadeMeters`) and its scene-shadowed near field against the unshadowed far field drew a fog sphere that followed the player in dark interiors and at night; v3 has neither, and it turns Remix's volumetrics and the depth fog off only while it really renders: NUMOS selected, its shaders loaded and compiled, the frame's settings (weather presets included) on a v3 mode, the aerial perspective on and no host sky override. Before, selecting v3 switched the volumetrics and the fog off even when NUMOS could not draw its haze, which left the air empty.
+- Options: default flipped `rtx.atmosphere.hazeMode` 0 (Legacy) → 1 (v3). Legacy stays selectable for comparison until it is removed.
+- Commits: NUMOS 13169a5 (numos-sky `feat/20261210-haze-v3-default`), and the commits of branch `feat/20261210-haze-v3-default`.
+
 ## 2026-12-09
 
 ### Fix: the ray traced world no longer vanishes while the game window is inactive
