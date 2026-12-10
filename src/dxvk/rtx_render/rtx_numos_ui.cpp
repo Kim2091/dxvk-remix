@@ -334,7 +334,10 @@ namespace dxvk {
       if (ImGui::TreeNode("Day / night cycle")) {
         setting("timeCycleEnable", "Enable Time Cycle");
         setting("timeOfDayHours", "Time Of Day", 0.01f, 0.0f, 24.0f, "%.2f h");
+        // Day Length only paces the running clock.
+        ImGui::BeginDisabled(!boolValue("timeCycleEnable"));
         setting("dayLengthMinutes", "Day Length", 0.1f, 0.01f, 600.0f, "%.2f min");
+        ImGui::EndDisabled();
         setting("northOffsetDegrees", "North Offset", 0.1f, -360.0f, 360.0f, "%.1f deg");
         if (ImGui::TreeNode("Season & location")) {
           setting("latitudeDegrees", "Latitude", 0.1f, -90.0f, 90.0f, "%.1f deg");
@@ -546,7 +549,11 @@ namespace dxvk {
       if (ImGui::TreeNode("Second cloud layer")) {
         setting("cloudLayer2Enable", "Enable Layer 2");
         ImGui::BeginDisabled(!boolValue("cloudLayer2Enable"));
+        // Altitude and Camera Offset place the base; Layer 2 Follows Camera picks which one applies.
+        const bool layer2FollowsCamera = boolValue("cloudLayer2FollowCamera");
+        ImGui::BeginDisabled(layer2FollowsCamera);
         setting("cloudLayer2BaseHeightMeters", "Layer 2 Altitude", 50.0f, 0.0f, 20000.0f, "%.0f m");
+        ImGui::EndDisabled();
         setting("cloudLayer2DepthMeters", "Layer 2 Depth", 10.0f, 10.0f, 6000.0f, "%.0f m");
         setting("cloudLayer2CoverageMean", "Layer 2 Coverage", 0.01f, 0.0f, 1.0f, "%.2f");
         setting("cloudLayer2TypeMean", "Layer 2 Cloud Type", 0.01f, 0.0f, 1.0f, "%.2f");
@@ -554,7 +561,9 @@ namespace dxvk {
         setting("cloudLayer2DensityScale", "Layer 2 Density", 0.01f, 0.0f, 2.0f, "%.2f");
         colour("cloudLayer2Albedo", "Layer 2 Albedo");
         setting("cloudLayer2FollowCamera", "Layer 2 Follows Camera");
+        ImGui::BeginDisabled(!layer2FollowsCamera);
         setting("cloudLayer2CameraOffsetMeters", "Layer 2 Camera Offset", 1.0f, -10000.0f, 10000.0f, "%.0f m");
+        ImGui::EndDisabled();
         setting("cloudLayer2NoiseSeed", "Layer 2 Noise Seed", 1.0f, 0.0f, 100000.0f, "%.0f");
         ImGui::EndDisabled();
         ImGui::TreePop();
@@ -660,6 +669,8 @@ namespace dxvk {
           choice("hazeReferenceLights", "Reference Lights", values, names, 3);
         }
         ImGui::EndDisabled();
+        // The test medium applies to the v3 and Reference haze only.
+        ImGui::BeginDisabled(intValue("hazeMode") == 0);
         {
           static const int values[] = { 0, 1, 2, 3 };
           static const char* names[] = { "Off", "Slab", "Dense Slab", "Emission Only" };
@@ -667,6 +678,7 @@ namespace dxvk {
         }
         ImGui::BeginDisabled(intValue("hazeTestMedium") != 3);
         setting("hazeTestEmission", "Test Emission", 0.001f, 0.0f, 100.0f, "%.4f");
+        ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::TreePop();
       }
@@ -685,7 +697,9 @@ namespace dxvk {
 
       if (ImGui::TreeNode("Sun shadows")) {
         setting("aerialPerspectiveSceneShadow", "Scene Shadows");
+        ImGui::BeginDisabled(!boolValue("aerialPerspectiveSceneShadow"));
         setting("aerialPerspectiveFarCarryVisibility", "Shadow Beyond Froxel Range");
+        ImGui::EndDisabled();
         ImGui::TreePop();
       }
 

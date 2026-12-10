@@ -35,6 +35,7 @@ Bug fixes from a review of the menus before v2.1.
 - Tooltips that a menu row adds after an option control now show over the whole row (label and control), with the option name and layer details under them. Before, about 60 rows showed them only over the reset dot, where they also hid "Reset to default". NUMOS rows no longer cover the reset dot with their description.
 - Sky > Clouds: the deprecated "Layer 2 Color" row is gone (it was not saved and snapped back; "Layer 2 Albedo" is the setting). "Cloud Detail LOD" offers Off / On instead of Off / Always.
 - Sky > Haze: "Reference Lights" is a choice of All / Sun Only / Sky Only instead of a number from 0 to 2.
+- Sky: rows that do nothing in the current state are greyed out: "Day Length" while the time cycle is off, "Layer 2 Altitude" or "Layer 2 Camera Offset" (whichever "Layer 2 Follows Camera" does not use), "Test Medium" and "Test Emission" in Legacy haze, and "Shadow Beyond Froxel Range" without "Scene Shadows".
 - Commits: the commits of branch `fix/20261211-imgui-bugs`.
 
 ### Sky: a 3 degree sun disc by default, with shadows as sharp as before
