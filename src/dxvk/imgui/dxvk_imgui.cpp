@@ -2539,10 +2539,9 @@ namespace dxvk {
       }
 
       RemixGui::Checkbox("Problem Notice", &FaultNotice::enableObject());
-      ImGui::BeginDisabled(!FaultNotice::enable());
+      // Not greyed out with the notice off: the player menu's Help section uses them either way.
       RemixGui::InputText("Problem Notice Report Channel", &FaultNotice::supportChannelObject());
       RemixGui::InputText("Problem Notice Help Link", &FaultNotice::supportUrlObject());
-      ImGui::EndDisabled();
 
       {
         constexpr float indent = 60.0f;
