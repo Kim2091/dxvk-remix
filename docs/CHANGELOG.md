@@ -28,6 +28,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-10
+
+### Fix: the sun disc no longer shows as a white ring around a sky-coloured centre
+The composite capped the sun and moon disks only at the fp16 limit, and the sun's disc sits there on every pixel inside its rim, about 1e5 times the sky. The passes after the composite (the upscaler, temporal filters) overflowed on those pixels and returned the sky's level, so only the anti-aliased rim stayed white. The disks are now capped at 4096 (pre-exposed), 16 times below the fp16 limit and still far above what tone maps to white.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-sun-disc-headroom`.
+
 ## 2026-12-09
 
 ### Fix: the ray traced world no longer vanishes while the game window is inactive

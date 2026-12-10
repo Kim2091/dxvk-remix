@@ -874,6 +874,11 @@ PsrReflectedHaze psrReflectedHaze(vec3 surfacePosition, vec3 reflectedDirection,
 // way out (radianceThroughput: alpha-blended cards, decals, the attenuation it stored), in Remix's
 // radiance units (NUMOS's carry its pre-exposure, cb.skyRadianceScale), and added before the cloud
 // composite so the screen clouds cover them by their own transmittance.
+// The most a disk adds to a pixel, pre-exposed. The sun's disc is about 1e5 times the sky beside it.
+// The passes after the composite (the upscaler, temporal filters) sum neighbouring pixels in 16 bits,
+// so a disc at float16Max overflows them. 4096 leaves 16 times headroom and still tone maps to white.
+static const float kSkyDiskMaxPreExposed = 4096.0f;
+
 void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec3 radianceThroughput,
                    inout vec3 radianceOutput)
 {
@@ -882,7 +887,8 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
   {
     return;
   }
-  radianceOutput += numosSkyDisks(directionWorld, skyArgs, skyArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
+  const vec3 disks = numosSkyDisks(directionWorld, skyArgs, skyArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
+  radianceOutput += min(disks, vec3(kSkyDiskMaxPreExposed));
 #endif
 }
 
