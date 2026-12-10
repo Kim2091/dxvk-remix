@@ -189,6 +189,10 @@ exe = executable('test_particle_system_schema', files('test_particle_system_sche
 test('test_particle_system_schema', exe, env: test_env, args: remix_particle_system_plugin.full_path(), depends: remix_particle_system_plugin)
 tests += exe
 
+exe = executable('test_pre_exposure', files('test_pre_exposure.cpp'), include_directories : test_include_path, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_pre_exposure', exe, env: test_env)
+tests += exe
+
 exe = executable('test_particle_drag', files('test_particle_drag.cpp'), include_directories : test_include_path, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_particle_drag', exe, env: test_env)
 tests += exe

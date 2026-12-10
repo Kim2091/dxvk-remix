@@ -86,6 +86,7 @@ namespace dxvk {
     AccumulationArgs& args) {
 
     args.enableAccumulation = m_enableAccumulation;
+    args.previousColorScale = 1.0f;
 
     // If accumulation is disabled, return early
     if (!isActive()) {

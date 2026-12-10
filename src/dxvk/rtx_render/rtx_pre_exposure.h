@@ -5,13 +5,14 @@
 // Radiance is stored and transported multiplied by P, a power of two that follows the exposure the tonemapper
 // applies (the auto-exposure of a few frames ago times 2^exposureBias), so it sits near display range whatever
 // the scene's physical level, and a physical night does not underflow fp16. Every radiance source multiplies by P,
-// every meter / tonemapper / upscaler divides it out, and every temporal history is rescaled by historyRatio()
-// (or reset) on the rare frames P steps.
+// every meter / tonemapper / upscaler divides it out, and every temporal history is rescaled or kept in a space
+// of its own when P steps, never reset (documentation/PreExposure.md lists them).
 //
 // P is decided once per frame by beginFrame(), before anything encodes radiance, and stays fixed for the frame.
 
 #include "dxvk_include.h"
 #include "rtx_option.h"
+#include "rtx_pre_exposure_math.h"
 #include "rtx_resources.h"
 
 namespace dxvk {
@@ -30,8 +31,8 @@ namespace dxvk {
                     "to compare with pre-exposure off. Not saved.");
     RTX_OPTION("rtx.preExposure", float, hysteresisStops, 1.0f,
                "Pre-exposure: how far, in stops beyond half a stop, the exposure must move from the current "
-               "pre-exposure before it steps to the nearest power of two. Each step rescales or resets temporal "
-               "history, so steps should be rare.");
+               "pre-exposure before it steps to the nearest power of two. A step does not change the image or restart "
+               "temporal history. A larger value makes steps rarer.");
     RTX_OPTION("rtx.preExposure", int32_t, minLog2, -16,
                "Pre-exposure: the lowest allowed pre-exposure, as a power of two.");
     RTX_OPTION("rtx.preExposure", int32_t, maxLog2, 20,
@@ -45,6 +46,8 @@ namespace dxvk {
     // This frame's pre-exposure, its inverse, and P / P of the previous frame (exactly 1 except on a step).
     static float get();
     static float inverse();
+    // This frame's pre-exposure as a power of two: P = 2^log2().
+    static int32_t log2();
     static float historyRatio();
     static bool stepped() { return historyRatio() != 1.0f; }
     // NRD has no pre-exposure input, so its history stays at a pre-exposure of its own, which follows P only on a
@@ -52,6 +55,9 @@ namespace dxvk {
     static float frameToDenoiser();
     // True on the frame the denoiser pre-exposure moved. NRD history restarts on that frame.
     static bool denoiserSpaceChanged();
+    // Moves the denoiser pre-exposure to this frame's P. Called on frames whose history restarts anyway, so the drift
+    // that would restart it later starts from zero.
+    static void rebaseDenoiserSpace();
     // The physical exposure (auto exposure x 2^bias) P was last derived from.
     static float trackedExposure();
 

@@ -28,7 +28,9 @@
 
 #include "rtx/pass/common_binding_indices.h"
 #include "rtx/pass/volumetrics/volume_integrate_binding_indices.h"
+#include "rtx/pass/volumetrics/volume_history_rescale.h"
 
+#include <rtx_shaders/volume_history_rescale.h>
 #include <rtx_shaders/volume_integrate_rayquery.h>
 #include <rtx_shaders/volume_restir_initial.h>
 #include <rtx_shaders/volume_restir_visibility.h>
@@ -44,6 +46,19 @@ namespace dxvk {
 
   // Defined within an unnamed namespace to ensure unique definition across binary
   namespace {
+    class VolumeHistoryRescaleShader : public ManagedShader {
+      SHADER_SOURCE(VolumeHistoryRescaleShader, VK_SHADER_STAGE_COMPUTE_BIT, volume_history_rescale)
+
+      PUSH_CONSTANTS(VolumeHistoryRescaleArgs)
+
+      BEGIN_PARAMETER()
+        RW_TEXTURE3D(VOLUME_HISTORY_RESCALE_Y)
+        RW_TEXTURE3D(VOLUME_HISTORY_RESCALE_CO_CG)
+      END_PARAMETER()
+    };
+
+    PREWARM_SHADER_PIPELINE(VolumeHistoryRescaleShader);
+
     class VolumeRestirShaderInitial : public ManagedShader {
       SHADER_SOURCE(VolumeRestirShaderInitial, VK_SHADER_STAGE_COMPUTE_BIT, volume_restir_initial)
 
@@ -754,9 +769,8 @@ namespace dxvk {
     }
 
     // Note: We need to invalidate the volumetric history buffers (radiance and age buffers) when detecting camera cut to avoid accumulating the history from different scenes
-    // The froxel radiance history is read inside the RTXDI submodule (volume_integrator.slangh), where it cannot
-    // be rescaled: restart it on a pre-exposure step (rtx_pre_exposure.h).
-    volumeArgs.resetHistory = isViewHistoryInvalidated || PreExposure::stepped();
+    // A pre-exposure step keeps the history: dispatch rescales it.
+    volumeArgs.resetHistory = isViewHistoryInvalidated;
 
     // Froxel cache gate. On a frame that skips the cache passes, the surface consumers (evalVolumetricConsumerNEE,
     // which multiplies by this gain) must read zero instead of a frozen cache. The first frame the cache runs
@@ -772,12 +786,39 @@ namespace dxvk {
     return volumeArgs;
   }
 
+  void RtxGlobalVolumetrics::rescaleRadianceHistory(RtxContext* ctx) {
+    // The froxel radiance history is read inside the RTXDI submodule (volume_integrator.slangh), so it is rescaled in place
+    // before the passes read it. This runs before the passes bind their resources, which the rescale's bindings overlap.
+    const float scale = m_radianceHistoryPreExposure.advance(PreExposure::log2());
+    const Resources::Resource& radianceY = getPreviousVolumeAccumulatedRadianceY();
+    const Resources::Resource& radianceCoCg = getPreviousVolumeAccumulatedRadianceCoCg();
+    if (scale == 1.0f || radianceY.image == nullptr || radianceCoCg.image == nullptr) {
+      return;
+    }
+
+    ScopedGpuProfileZone(ctx, "Volume Radiance History Rescale");
+
+    const VkExtent3D extent = radianceY.image->info().extent;
+    VolumeHistoryRescaleArgs pushArgs = {};
+    pushArgs.extent = uvec3 { extent.width, extent.height, extent.depth };
+    pushArgs.scale = scale;
+    ctx->pushConstants(0, sizeof(pushArgs), &pushArgs);
+
+    ctx->bindResourceView(VOLUME_HISTORY_RESCALE_Y, radianceY.view, nullptr);
+    ctx->bindResourceView(VOLUME_HISTORY_RESCALE_CO_CG, radianceCoCg.view, nullptr);
+    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, VolumeHistoryRescaleShader::getShader());
+    const VkExtent3D workgroups = util::computeBlockCount(extent, VkExtent3D { 8, 8, 1 });
+    ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
+  }
+
   void RtxGlobalVolumetrics::dispatch(RtxContext* ctx, const Resources::RaytracingOutput& rtOutput, uint32_t numActiveFroxelVolumes) {
     // isEnabled() is always true, so this is the only gate on the froxel passes.
     // getVolumeArgs zeroes the consumer gain on frames that skip them.
     if (!m_froxelCacheActive) {
       return;
     }
+
+    rescaleRadianceHistory(ctx);
 
     // Bind resources
 

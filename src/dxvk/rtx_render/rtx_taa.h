@@ -29,6 +29,7 @@
 #include "../spirv/spirv_code_buffer.h"
 #include "../util/util_matrix.h"
 #include "rtx_options.h"
+#include "rtx_pre_exposure_math.h"
 
 namespace dxvk {
 
@@ -63,6 +64,8 @@ namespace dxvk {
     Rc<vk::DeviceFn> m_vkd;
 
     Resources::Resource m_taaFeedbackTexture[2];
+    // The pre-exposure the feedback history was written at.
+    PreExposureStamp m_historyPreExposure;
 
     RTX_OPTION_ARGS("rtx.temporalAA", float, maximumRadiance, 10000.0f,
                "The maximum value to use in TAA-U's perceptual quantizer color transformation, measured in cd/m^2.\n"

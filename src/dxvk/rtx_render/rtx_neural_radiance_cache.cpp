@@ -502,7 +502,7 @@ namespace dxvk {
         static_cast<float>(trainingPixelInnerBounds.y)};
     }
 
-    nrcArgs.trainingLuminanceClamp = NrcOptions::luminanceClampMultiplier() * NrcOptions::maxExpectedAverageRadianceValue();
+    nrcArgs.trainingLuminanceClamp = NrcOptions::luminanceClampMultiplier() * NrcOptions::maxExpectedAverageRadianceValue() * m_networkToFrame;
 
     nrcArgs.boostEmissives = NrcOptions::boostEmissives();
   }
@@ -645,8 +645,15 @@ namespace dxvk {
       return;
     }
 
-    // The network learned radiance at the previous pre-exposure (rtx_pre_exposure.h): retrain on a step.
-    m_resetHistory = m_resetHistory || NrcOptions::resetHistory() || frameBeginCtx.resetHistory || PreExposure::stepped();
+    m_resetHistory = m_resetHistory || NrcOptions::resetHistory() || frameBeginCtx.resetHistory;
+
+    // The network keeps the pre-exposure of its last reset (rtx_pre_exposure.h). NRC divides radiance by the expected
+    // average radiance it is given, so scaling that by P over the network's pre-exposure keeps the radiance the network
+    // sees the same across a step of P.
+    if (m_resetHistory) {
+      m_networkLog2P = PreExposure::log2();
+    }
+    m_networkToFrame = preExposureRatio(m_networkLog2P, PreExposure::log2());
 
     // Set up NRC context settings
     {
@@ -730,7 +737,7 @@ namespace dxvk {
     // Settings expected to change frequently that do not require instance reset
     nrc::FrameSettings nrcFrameSettings;
     {
-      nrcFrameSettings.maxExpectedAverageRadianceValue = NrcOptions::maxExpectedAverageRadianceValue();
+      nrcFrameSettings.maxExpectedAverageRadianceValue = NrcOptions::maxExpectedAverageRadianceValue() * m_networkToFrame;
       
       nrcFrameSettings.skipDeltaVertices = NrcOptions::skipDeltaVertices();
       nrcFrameSettings.terminationHeuristicThreshold = NrcOptions::terminationHeuristicThreshold();

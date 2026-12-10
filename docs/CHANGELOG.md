@@ -28,6 +28,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-10
+
+### Fix: a pre-exposure step no longer changes the image or restarts history
+A step of the pre-exposure (when the exposure moves far, as from a dark interior into daylight) restarted DLSS Ray Reconstruction, the froxel radiance and NRC, and left the RTXDI gradients, the NEE cache samples and the reference accumulation at the old scale, so the image jumped in brightness and reconverged. Every history now follows the step: Ray Reconstruction is given the pre-exposure like DLSS-SR, the froxel radiance, TAA and the reference accumulation are rescaled by the ratio since they were written, NRC keeps a pre-exposure space of its own, and NRD moves its space on frames that restart anyway. Force P = 1 stays a debug option.
+- Options: none. The `rtx.preExposure.hysteresisStops` description is updated.
+- Commits: the commit that adds this entry.
+- Docs: [PreExposure.md](../documentation/PreExposure.md)
+
 ## 2026-12-09
 
 ### Fix: the ray traced world no longer vanishes while the game window is inactive

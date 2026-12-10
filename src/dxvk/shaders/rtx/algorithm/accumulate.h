@@ -47,6 +47,8 @@ struct AccumulationArgs {
   AccumulationBlendMode accumulationBlendMode;
   float accumulationWeight;
 
-  vec3 pad;
+  // The factor that converts the accumulated colour to this frame's scale, for an accumulated pre-exposed radiance.
+  float previousColorScale;
+  vec2 pad;
   uint enableFp16Accumulation;
 };

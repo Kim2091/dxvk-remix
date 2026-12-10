@@ -67,22 +67,11 @@ namespace dxvk {
     const float autoExposure = DxvkAutoExposure::enabled() ? s.exposure : 1.0f;
     s.tracked = autoExposure * std::exp2(DxvkToneMapping::effectiveExposureBias());
 
-    const int32_t lo = std::min(minLog2(), maxLog2());
-    const int32_t hi = std::max(minLog2(), maxLog2());
-    int32_t k = s.log2P;
-    if (!enable() || forceUnity()) {
-      k = 0;
-    } else if (std::isfinite(s.tracked) && s.tracked > 0.0f) {
-      const float target = std::log2(s.tracked);
-      if (std::fabs(target - float(k)) > 0.5f + std::max(hysteresisStops(), 0.0f)) {
-        k = int32_t(std::lround(target));
-      }
-      k = std::clamp(k, lo, hi);
-    }
-    const float previous = s.p;
+    const int32_t k = preExposureNextLog2(s.log2P, s.tracked, hysteresisStops(), minLog2(), maxLog2(),
+                                          enable() && !forceUnity());
+    s.ratio = preExposureRatio(s.log2P, k);
     s.log2P = k;
     s.p = std::ldexp(1.0f, k);
-    s.ratio = s.p / previous;  // a power of two: exact
 
     s.denoiserSpaceChanged = std::abs(k - s.denoiserLog2P) > kDenoiserExposureStops;
     if (s.denoiserSpaceChanged) {
@@ -129,6 +118,10 @@ namespace dxvk {
     return 1.0f / state().p;
   }
 
+  int32_t PreExposure::log2() {
+    return state().log2P;
+  }
+
   float PreExposure::historyRatio() {
     return state().ratio;
   }
@@ -140,6 +133,14 @@ namespace dxvk {
 
   bool PreExposure::denoiserSpaceChanged() {
     return state().denoiserSpaceChanged;
+  }
+
+  void PreExposure::rebaseDenoiserSpace() {
+    State& s = state();
+    if (s.denoiserLog2P != s.log2P) {
+      s.denoiserLog2P = s.log2P;
+      s.denoiserSpaceChanged = true;
+    }
   }
 
   float PreExposure::trackedExposure() {

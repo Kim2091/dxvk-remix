@@ -976,7 +976,8 @@ float RAB_GetSurfaceIlluminance(int2 pixelPos, bool previousFrame)
 #ifdef RAB_GRADIENTS_PASS
   if (previousFrame)
   {
-    return PreviousRtxdiIlluminance[pixelPos];
+    // The previous illuminance is at the previous frame's pre-exposure (rtx_pre_exposure.h).
+    return PreviousRtxdiIlluminance[pixelPos] * cb.preExposureHistoryRatio;
   }
   else
   {

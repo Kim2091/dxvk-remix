@@ -82,10 +82,12 @@ vec4 accumulate(
         break;
       case AccumulationMode::CarryOverPreviousOutput:
         value = AccumulationBuffer[threadId];
+        value.rgb *= args.previousColorScale;
         break;
       case AccumulationMode::BlendNewAndPreviousOutputs:
       {
-        const vec4 previousValue = AccumulationBuffer[threadId];
+        vec4 previousValue = AccumulationBuffer[threadId];
+        previousValue.rgb *= args.previousColorScale;
 
         value = blendNewAndPreviousValue(previousValue, value, args);
       

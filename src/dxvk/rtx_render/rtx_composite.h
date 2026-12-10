@@ -27,6 +27,7 @@
 #include "../dxvk_include.h"
 #include "rtx_options.h"
 #include "rtx_accumulation.h"
+#include "rtx_pre_exposure_math.h"
 
 struct RaytraceArgs;
 struct CompositeArgs;
@@ -83,6 +84,8 @@ namespace dxvk {
     Rc<vk::DeviceFn> m_vkd;
 
     RtxAccumulation m_accumulation;
+    // The pre-exposure the accumulated final output was written at.
+    PreExposureStamp m_accumulationPreExposure;
     bool m_enableAccumulation = false;
 
     // Note: we need a separate resource for the accumulated output since last final output resource is aliased.

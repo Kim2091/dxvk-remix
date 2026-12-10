@@ -318,12 +318,11 @@ namespace dxvk {
         : &rtOutput.m_primaryDisocclusionThresholdMix;
 
       NGXRayReconstructionContext::NGXSettings settings;
-      // DLSS-RR takes no exposure input, so it reads the colour at the scale it is given. The colour stays
-      // pre-exposed (rtx_pre_exposure.h), which keeps it near display range whatever the scene's physical level,
-      // and NGX is not told about P. Its history is reset on the rare frames P steps.
-      settings.resetAccumulation = resetHistory || PreExposure::stepped();
+      // The input is pre-exposed by P (rtx_pre_exposure.h). NGX divides the input by the pre-exposure it is given
+      // and applies it to the output, so its history sees a continuous scale across a step of P and is kept.
+      settings.resetAccumulation = resetHistory;
       settings.antiGhost = m_biasCurrentColorEnabled || device()->getCommon()->metaNumos().writesUpscalerBiasMask();
-      settings.preExposure = mPreExposure;
+      settings.preExposure = mPreExposure * PreExposure::get();
       settings.jitterOffset[0] = jitterOffset[0];
       settings.jitterOffset[1] = jitterOffset[1];
       settings.motionVectorScale[0] = motionVectorScale[0];

@@ -367,6 +367,8 @@ namespace dxvk {
       m_accumulation.initAccumulationArgs(
         RtxOptions::Accumulation::blendMode(),
         compositeArgs.accumulationArgs);
+      // The accumulated final output is pre-exposed radiance (rtx_pre_exposure.h).
+      compositeArgs.accumulationArgs.previousColorScale = m_accumulationPreExposure.advance(PreExposure::log2());
     }
 
     // Inputs

@@ -278,6 +278,9 @@ namespace dxvk {
     bool                   m_initSceneBounds = true;
 
     bool                   m_resetHistory = false;
+    // The pre-exposure of the network's last reset, as a power of two, and P over it.
+    int32_t                m_networkLog2P = 0;
+    float                  m_networkToFrame = 1.0f;
     VkDeviceSize           m_nrcVideoMemoryUsage = 0;
 
     float                  m_trainingLoss = 0.f;

@@ -449,6 +449,11 @@ namespace dxvk {
       m_resetHistory = true;
     }
 
+    // A frame that restarts history anyway is free to move the denoiser pre-exposure to P.
+    if (m_resetHistory) {
+      PreExposure::rebaseDenoiserSpace();
+    }
+
     // Release resources when switching upscalers
     m_currentUpscaler = getCurrentFrameUpscaler();
     if (m_currentUpscaler != m_previousUpscaler) {

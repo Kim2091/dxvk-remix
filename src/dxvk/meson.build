@@ -196,6 +196,7 @@ dxvk_src = files([
   'rtx_render/rtx_asset_resolver.h',
   'rtx_render/rtx_auto_exposure.cpp',
   'rtx_render/rtx_pre_exposure.cpp',
+  'rtx_render/rtx_pre_exposure_math.h',
   'rtx_render/rtx_photometer.cpp',
   'rtx_render/rtx_auto_exposure.h',
   'rtx_render/rtx_bindless_buffer_mirror.h',

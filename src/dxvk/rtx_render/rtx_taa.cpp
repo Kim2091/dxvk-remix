@@ -100,7 +100,8 @@ namespace dxvk {
     temporalAaArgs.invMaximumRadiance = 1.0f / maximumRadiance();
     temporalAaArgs.colorClampingFactor = colorClampingFactor();
     temporalAaArgs.newFrameWeight = newFrameWeight();
-    temporalAaArgs.historyRatio = PreExposure::historyRatio();
+    // The history is at the pre-exposure of the last frame TAA ran, which need not be the previous frame.
+    temporalAaArgs.historyRatio = m_historyPreExposure.advance(PreExposure::log2());
 
     ctx->pushConstants(0, sizeof(temporalAaArgs), &temporalAaArgs);
 

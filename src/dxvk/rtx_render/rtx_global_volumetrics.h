@@ -26,6 +26,7 @@
 #include "rtx/utility/shader_types.h"
 #include "rtx_resources.h"
 #include "rtx_camera_manager.h"
+#include "rtx_pre_exposure_math.h"
 
 namespace dxvk {
 
@@ -289,6 +290,8 @@ enum class FroxelConsumerCacheQuality : int {
     static bool enabledThisFrame();
 
     void dispatch(class RtxContext* ctx, const Resources::RaytracingOutput& rtOutput, uint32_t numActiveFroxelVolumes);
+    // Rescales the froxel radiance history to this frame's pre-exposure.
+    void rescaleRadianceHistory(class RtxContext* ctx);
 
     // Whether the froxel radiance cache is built this frame (latched in onFrameBegin).
     bool isFroxelCacheActive() const { return m_froxelCacheActive; }
@@ -333,6 +336,8 @@ enum class FroxelConsumerCacheQuality : int {
     Resources::Resource m_volumeAccumulatedRadianceCoCg[2];
     Resources::Resource m_volumeAccumulatedRadianceAge[2];
     bool m_swapTextures = false;
+    // The pre-exposure the froxel radiance history was written at.
+    PreExposureStamp m_radianceHistoryPreExposure;
     bool m_rebuildFroxels = false;
     // Whether the froxel cache passes run this frame, latched in onFrameBegin.
     // m_froxelCacheHistoryStale makes the first frame after a skip or a size change drop its history like a camera cut.
