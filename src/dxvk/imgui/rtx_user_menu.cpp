@@ -272,9 +272,11 @@ namespace dxvk {
       }
 
       // Indents the rows that refine the row above them, and keeps their controls in line with the others.
-      void beginSubItems() {
+      // depth is the nesting level of the new sub-items (2 inside another beginSubItems), so their controls
+      // stay lined up with the rows above.
+      void beginSubItems(int depth = 1) {
         ImGui::Indent(ImGui::GetFontSize());
-        RemixGui::PushLabelColumnFixedWidth(m_labelWidth - ImGui::GetFontSize());
+        RemixGui::PushLabelColumnFixedWidth(m_labelWidth - ImGui::GetFontSize() * float(depth));
       }
 
       void endSubItems() {
@@ -876,7 +878,11 @@ namespace dxvk {
         RemixGui::Checkbox("Enable Motion Blur", &postFx.enableMotionBlurObject());
         // NV-DXVK start: depth-of-field quick setting
         RemixGui::Checkbox("Enable Depth of Field", &postFx.dofEnableObject());
+        columns.beginSubItems(2);
+        ImGui::BeginDisabled(!postFx.dofEnable());
         RemixGui::Checkbox("DoF Auto Focus", &postFx.autoFocusEnableObject());
+        ImGui::EndDisabled();
+        columns.endSubItems();
         // NV-DXVK end
         RemixGui::Checkbox("Enable Chromatic Aberration", &postFx.enableChromaticAberrationObject());
         RemixGui::Checkbox("Enable Vignette", &postFx.enableVignetteObject());
