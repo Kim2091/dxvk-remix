@@ -421,7 +421,7 @@ namespace dxvk {
       }
       {
         static const int values[] = { 0, 2 };
-        static const char* names[] = { "Off", "Always" };
+        static const char* names[] = { "Off", "On" };
         choice("cloudDetailLodMode", "Cloud Detail LOD", values, names, 2);
       }
       setting("cloudDetailLodBias", "Detail LOD Bias", 0.05f, -3.0f, 3.0f, "%.2f");
@@ -552,7 +552,6 @@ namespace dxvk {
         setting("cloudLayer2TypeMean", "Layer 2 Cloud Type", 0.01f, 0.0f, 1.0f, "%.2f");
         setting("cloudLayer2TypeSpread", "Layer 2 Type Spread", 0.01f, 0.0f, 1.0f, "%.2f");
         setting("cloudLayer2DensityScale", "Layer 2 Density", 0.01f, 0.0f, 2.0f, "%.2f");
-        colour("cloudLayer2Color", "Layer 2 Color");
         colour("cloudLayer2Albedo", "Layer 2 Albedo");
         setting("cloudLayer2FollowCamera", "Layer 2 Follows Camera");
         setting("cloudLayer2CameraOffsetMeters", "Layer 2 Camera Offset", 1.0f, -10000.0f, 10000.0f, "%.0f m");
@@ -655,7 +654,11 @@ namespace dxvk {
         setting("hazeReferenceShadows", "Reference Shadow Rays");
         setting("hazeReferenceMaxBounces", "Reference Max Bounces", 1.0f, 1.0f, 64.0f);
         setting("hazeReferenceSteps", "Reference March Steps", 1.0f, 4.0f, 256.0f);
-        setting("hazeReferenceLights", "Reference Lights", 1.0f, 0.0f, 2.0f);
+        {
+          static const int values[] = { 0, 1, 2 };
+          static const char* names[] = { "All", "Sun Only", "Sky Only" };
+          choice("hazeReferenceLights", "Reference Lights", values, names, 3);
+        }
         ImGui::EndDisabled();
         {
           static const int values[] = { 0, 1, 2, 3 };
