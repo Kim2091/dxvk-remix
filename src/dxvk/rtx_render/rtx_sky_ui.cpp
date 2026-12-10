@@ -69,7 +69,7 @@ namespace dxvk {
 
     ImGui::PushID("SkySettings");
     skyModeCombo.getKey(&RtxOptions::skyModeObject());
-    RemixGui::SetTooltipToLastWidgetOnHover("Original game sky uses the game's skybox. Numos creates a sky with atmosphere, clouds, and weather.");
+    RemixGui::SetTooltipToLastRow("Original game sky uses the game's skybox. Numos creates a sky with atmosphere, clouds, and weather.");
 
     if (skyProvider) {
       showNumosNotes(ctx);
@@ -86,7 +86,7 @@ namespace dxvk {
           ImGui::TextWrapped("Set the game's orientation and scale once. Cloud height and size are under Clouds > Placement & scale.");
         }
         RemixGui::Checkbox("Z is up", &RtxOptions::zUpObject());
-        RemixGui::SetTooltipToLastWidgetOnHover("Global game orientation. Enable for Z-up games; disable for Y-up games. This also affects other Remix systems.");
+        RemixGui::SetTooltipToLastRow("Global game orientation. Enable for Z-up games; disable for Y-up games. This also affects other Remix systems.");
         if (skyProvider) {
           showNumosSetup(ctx);
         }

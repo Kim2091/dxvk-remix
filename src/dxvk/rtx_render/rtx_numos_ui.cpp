@@ -77,6 +77,8 @@ namespace dxvk {
       return *reinterpret_cast<const T*>(reinterpret_cast<const char*>(g_shownSettings) + e.info->offset);
     }
 
+    // For rows a weather preset holds, which draw plain ImGui widgets. Other rows go through RtxOptionUxWrapper,
+    // whose row tooltip already shows this description; here it would only cover the reset button's tooltip.
     void descriptionTooltip(const NumosSettings::Entry& e) {
       if (e.info->description && e.info->description[0]) {
         RemixGui::SetTooltipToLastWidgetOnHover(e.info->description);
@@ -187,9 +189,7 @@ namespace dxvk {
 
       if (weather) {
         ImGui::EndDisabled();
-      }
-      descriptionTooltip(e);
-      if (weather) {
+        descriptionTooltip(e);
         weatherTag();
       }
     }
@@ -238,8 +238,8 @@ namespace dxvk {
         }
       }
       ImGui::EndDisabled();
-      descriptionTooltip(*e);
       if (weather) {
+        descriptionTooltip(*e);
         weatherTag();
       }
     }
@@ -497,8 +497,8 @@ namespace dxvk {
         setting("cloudSkyAmbientCloudOcclusionStrength", "Sky Ambient Occlusion", 0.01f, 0.0f, 1.0f, "%.2f");
         setting("cloudDiskAureole", "Sun / Moon Aureole");
         setting("cloudDropletDiameter", "Droplet Diameter", 0.1f, 5.0f, 50.0f, "%.1f um");
-        RemixGui::SetTooltipToLastWidgetOnHover("The glow around the sun and moons behind thin cloud (droplet diffraction): "
-                                                "smaller droplets give a wider corona.");
+        RemixGui::SetTooltipToLastRow("The glow around the sun and moons behind thin cloud (droplet diffraction): "
+                                      "smaller droplets give a wider corona.");
         if (ImGui::TreeNode("Sun shadow octaves")) {
           setting("cloudSunOctaveCount", "Octave Count", 0.1f, 1.0f, 8.0f);
           setting("cloudSunOctaveA", "Octave A", 0.01f, 0.0f, 1.0f, "%.2f");
@@ -531,14 +531,14 @@ namespace dxvk {
 
       if (ImGui::TreeNode("Motion vectors")) {
         RemixGui::Checkbox("Cloud Motion Vectors###rtx.numos.cloudMotionVectors", &RtxNumos::cloudMotionVectorsObject());
-        RemixGui::SetTooltipToLastWidgetOnHover("Pixels the clouds hide get the clouds' depth and motion vectors, so upscaling, "
-                                                "ray reconstruction and frame generation move the clouds with the clouds rather "
-                                                "than with the ground under them.");
+        RemixGui::SetTooltipToLastRow("Pixels the clouds hide get the clouds' depth and motion vectors, so upscaling, "
+                                      "ray reconstruction and frame generation move the clouds with the clouds rather "
+                                      "than with the ground under them.");
         ImGui::BeginDisabled(!RtxNumos::cloudMotionVectors());
         RemixGui::DragFloat("Coverage Threshold###rtx.numos.cloudMotionVectorCoverage", &RtxNumos::cloudMotionVectorCoverageObject(),
                             0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-        RemixGui::SetTooltipToLastWidgetOnHover("The cloud opacity from which a pixel takes the clouds' motion vectors and depth. "
-                                                "The debug view \"Cloud Motion Vector Mask\" shows where they apply.");
+        RemixGui::SetTooltipToLastRow("The cloud opacity from which a pixel takes the clouds' motion vectors and depth. "
+                                      "The debug view \"Cloud Motion Vector Mask\" shows where they apply.");
         ImGui::EndDisabled();
         ImGui::TreePop();
       }
@@ -915,8 +915,8 @@ namespace dxvk {
         Photometer::showImguiSettings(g_numosOutputs ? g_numosOutputs->luxPerUnit : 0.0f);
         RemixGui::Separator();
         RemixGui::Checkbox("Args Probe###rtx.skyProvider.argsProbe", &RtxNumos::argsProbeObject());
-        RemixGui::SetTooltipToLastWidgetOnHover("Diagnostic (not saved): every sky miss turns green when the ray tracing passes read "
-                                                "this frame's NUMOS arguments from their constant buffer, red when they read anything else.");
+        RemixGui::SetTooltipToLastRow("Diagnostic (not saved): every sky miss turns green when the ray tracing passes read "
+                                      "this frame's NUMOS arguments from their constant buffer, red when they read anything else.");
         if (ImGui::Button("Signal World Change")) {
           RtxNumos::worldChangeCountObject().setDeferred(RtxNumos::worldChangeCount() + 1u);
         }
@@ -2237,10 +2237,10 @@ namespace dxvk {
       if (RemixGui::InputText("Preset folder", &NumosWeather::presetDirectoryObject())) {
         window.status = "Folder changed: press Reload to load it.";
       }
-      RemixGui::SetTooltipToLastWidgetOnHover("Folder of the preset files, relative to the game's folder unless absolute.");
+      RemixGui::SetTooltipToLastRow("Folder of the preset files, relative to the game's folder unless absolute.");
       RemixGui::InputText("Older preset file", &NumosWeather::legacyPresetFileObject());
-      RemixGui::SetTooltipToLastWidgetOnHover("A preset file in the older single-file format, usually named by the game integration. "
-                                              "Each of its presets is converted into the folder once.");
+      RemixGui::SetTooltipToLastRow("A preset file in the older single-file format, usually named by the game integration. "
+                                    "Each of its presets is converted into the folder once.");
       ImGui::BeginDisabled(NumosWeather::legacyPresetFile().empty() || weather.tuning());
       if (!window.confirmImport) {
         if (ImGui::Button("Import again")) {
