@@ -41,6 +41,7 @@ Bug fixes from a review of the menus before v2.1.
 - Dev Settings: "Problem Notice Report Channel" and "Problem Notice Help Link" stay editable with "Problem Notice" off, since the player menu's Help section uses them either way.
 - Player menu: "DoF Auto Focus" is a sub-row of "Enable Depth of Field" and greyed out while depth of field is off, as in the developer menu.
 - Player menu: the "Frame Rate Limit" box follows changes made elsewhere (developer menu, a preset, a config reload, "Delete All User Settings") instead of keeping the first value it showed, which "Set" then wrote back.
+- Player menu: "Haze World Scale" is no longer on the Graphics tab. It is a calibration value that the mod author sets, and a player edit was saved to user.conf over it. It stays in the developer menu (Sky > Haze and Setup).
 - Commits: the commits of branch `fix/20261211-imgui-bugs`.
 
 ### Sky: a 3 degree sun disc by default, with shadows as sharp as before

@@ -1015,10 +1015,6 @@ namespace dxvk {
                 "How much dust and haze is in the air. 1 is typical. Higher values give a hazier, whiter sky, thicker "
                 "haze over distant land and a larger glow around the sun.",
                 0.01f, 0.0f, 10.0f, "%.2f");
-    userSetting("hazeWorldScale", "Haze World Scale",
-                "How far away the haze treats the world as being. 1 is real size. Lower values thin the haze, as if "
-                "the land were closer, and higher values thicken it, as if the land were farther away.",
-                0.005f, 0.01f, 10.0f, "%.3f");
     userSetting("fogVisibilityMeters", "Ground Fog Visibility",
                 "How far you can see through low-lying fog, in meters. Lower values give thicker fog: 50 is thick fog, "
                 "1000 mist and 10000 light haze. 0 turns the ground fog off.",
