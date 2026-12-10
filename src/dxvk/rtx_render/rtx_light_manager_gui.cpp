@@ -1092,7 +1092,7 @@ namespace dxvk {
       context.drawList = drawList;
 
       cFrustum frustum;
-      frustum.Setup(NDC_D3D, *reinterpret_cast<const float4x4*>(&context.worldToProj));
+      frustum.Setup(NDC_D3D, toFloat4x4(context.worldToProj));
 
       // Gather the positional lights that pass the filters, nearest first when there are more than the cap.
 

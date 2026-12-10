@@ -28,6 +28,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-10
+
+### Fix: crash on loading a cell with light anti-culling on
+The camera, light anti-culling, light debug view and terrain baker code read Remix's 4-byte-aligned matrices as MathLib's 16-byte-aligned `float4x4` through a pointer cast, and MathLib loads those with aligned SSE instructions. When the compiler placed such a matrix at an address that is not a multiple of 16, the runtime crashed with an access violation; New Vegas with `rtx.antiCulling.light.enable` hit it on its first cell load and the game then waited on the dead runtime forever. The matrices are now copied into a real `float4x4` instead.
+- Options: none.
+- Commits: the commits of branch `fix/20261210-float4x4-alignment`.
+
 ## 2026-12-09
 
 ### Fix: the ray traced world no longer vanishes while the game window is inactive
