@@ -40,6 +40,7 @@ Bug fixes from a review of the menus before v2.1.
 - FSR: the preset list has a "Custom" entry, as XeSS does, so the FSR "Resolution Scale" slider can be reached from the menu.
 - Dev Settings: "Problem Notice Report Channel" and "Problem Notice Help Link" stay editable with "Problem Notice" off, since the player menu's Help section uses them either way.
 - Player menu: "DoF Auto Focus" is a sub-row of "Enable Depth of Field" and greyed out while depth of field is off, as in the developer menu.
+- Player menu: the "Frame Rate Limit" box follows changes made elsewhere (developer menu, a preset, a config reload, "Delete All User Settings") instead of keeping the first value it showed, which "Set" then wrote back.
 - Commits: the commits of branch `fix/20261211-imgui-bugs`.
 
 ### Sky: a 3 degree sun disc by default, with shadows as sharp as before
