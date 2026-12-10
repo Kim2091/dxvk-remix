@@ -52,6 +52,7 @@ namespace dxvk {
           { FSRPreset::Balanced,         "Balanced" },
           { FSRPreset::Quality,          "Quality" },
           { FSRPreset::NativeAA,         "Native Anti-Aliasing" },
+          { FSRPreset::Custom,           "Custom" },
       } }
     };
 
