@@ -41,6 +41,11 @@ Turning enhanced assets, meshes, materials or lights off or on (`rtx.enableRepla
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### Surfaces under water keep their sky light
+A surface seen through water, such as the bed of a puddle or a shoreline, was not marked as inside the water. Its indirect rays could then never leave the water, so it kept only direct light and went black at night. It is marked now, also when the camera is under water.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Option changes take effect in frames that are not ray traced
 With an API host, option changes were only applied in ray traced frames. At a main menu the Remix menu's hotkey therefore seemed dead, and the menu opened by itself in the next world. Frames without ray tracing apply them now, too.
 - Options: none.
