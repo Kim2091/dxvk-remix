@@ -56,6 +56,11 @@ Meshes refreshed every frame with `remixapi_MeshInfoRefreshGeometryEXT` (game pa
 - Commits: this PR.
 - Docs: [RemixApi-Performance.md](RemixApi-Performance.md)
 
+### Fix: surfaces under water keep their sky light
+A surface seen through thick translucency (a lake or puddle bed, a shoreline, anything behind thick glass with a medium) was integrated with that medium but not marked as inside it, so its indirect rays were culled at the medium's surface from below and every sky miss was attenuated to 0. Such surfaces got direct light only and went black at night, in every game with thick translucent materials. The G-buffer now marks the integrated surface as inside its medium, for transmission PSR and for primary surfaces with the camera in a medium; thin-walled translucency (glass panes) sets no medium and does not change.
+- Options: none.
+- Commits: ported from the Fallout 4 line (62a2bb7d650).
+
 ### Per-material water waves, flow and look (Remix API 1.16)
 Every animated water surface in a scene shared one normal strength, one flow and one second-layer scale, and path-traced water only absorbed, reflected with full Fresnel and cut a hard line at every step of the bed. A host can now chain `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` (revision 2) on a translucent material to give it its own normal intensity, normal motions and second-layer scale (each replacing its global option while its flag is set), and an in-scatter colour lit by the sky straight up, a reflection scale and a shore fade depth (one short probe ray per visible pixel of that material). Without the struct, or with flags 0, the picture and the material keys are unchanged.
 - Options: none added. The per-material values replace `rtx.translucentMaterial.normalIntensity`, `animatedWaterPrimaryNormalMotion`, `animatedWaterSecondaryNormalMotion` and `animatedWaterSecondaryNormalScale` for materials that set them.

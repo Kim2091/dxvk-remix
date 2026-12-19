@@ -3585,8 +3585,9 @@ void geometryResolver(ivec2 pixelCoordinate) {
   geometryFlags.isViewModel = geometryResolverState.isViewModelSurface;
   geometryFlags.portalSpace = geometryResolverState.portalSpace;
   geometryFlags.objectMask = primaryRayMaskToObjectMask(geometryResolverState.rayMask, geometryResolverState.isViewModelSurface);
-  // Note: Set by direct lighting integrator later, hardcoded to false here.
-  geometryFlags.insideMedium = false;
+  // The primary surface is in the camera's medium, the one geometryResolverOutputSurface stores for it.
+  // The direct integrator updates the flag when its sampled direction enters or leaves a medium.
+  geometryFlags.insideMedium = cb.startInMediumMaterialIndex != SURFACE_INDEX_INVALID;
   geometryFlags.firstSampledLobeIsSpecular = false;
   geometryFlags.performPSTR = geometryResolverState.performPSTR;
   geometryFlags.performPSRR = geometryResolverState.performPSRR;
@@ -4506,6 +4507,9 @@ void geometryPSRResolverPass(ivec2 pixelCoordinate) {
     geometryFlags.portalSpace = geometryPSRResolverState.portalSpace;
     geometryFlags.pomOpaqueSurfaceEncountered = geometryPSRResolverState.pomOpaqueSurfaceEncountered;
     geometryFlags.objectMask = primaryRayMaskToObjectMask(geometryPSRResolverState.rayMask, geometryPSRResolverState.isViewModelSurface);
+    // A surface seen through thick translucency (a bed under water) lies inside that medium. Its indirect rays must
+    // start inside it, so they hit the medium's surface from below and leave it, instead of being culled and attenuated to 0.
+    geometryFlags.insideMedium = geometryPSRResolverState.mediumMaterialIndex != SURFACE_INDEX_INVALID;
 
     geometryFlagsWriteToGBuffer(geometryFlags, pixelCoordinate, SharedFlags);
   }
