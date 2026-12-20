@@ -15,6 +15,7 @@ X("__precip.scale", "number", "Multiplies the rain and snow amounts (0..1); 0 in
 X("__precip.wind", "text", "Wind velocity added to the fall of rain and snow: \"<x> <y> <z>\" in render-space axes, metres per second.", "Raster particles", "rtx.rasterParticles.enable")
 X("__precip.timeScale", "number", "Speed of the rain and snow simulation: 0 while the game is paused.", "Raster particles", "rtx.rasterParticles.enable")
 X("__precip.amount", "text", "Rain and snow amounts that replace the weather presets': \"<rain> <snow>\", each 0..1.", "Raster particles", "rtx.rasterParticles.enable")
+X("__precip.wetness", "number", "The game's own surface wetness (0..1), the target of the surface wetness instead of the rain amount.", "Surface wetness", "rtx.wetness.enable")
 X("__mcrtx.world_origin.x", "number", "X of the render origin the host submits the scene relative to.", "Camera origin", "rtx.worldOrigin.enable")
 X("__mcrtx.world_origin.y", "number", "Y of the render origin the host submits the scene relative to.", "Camera origin", "rtx.worldOrigin.enable")
 X("__mcrtx.world_origin.z", "number", "Z of the render origin the host submits the scene relative to.", "Camera origin", "rtx.worldOrigin.enable")

@@ -24,6 +24,7 @@
 #include "opaque_surface_material_blending.slangh"
 #include "rtx/algorithm/specular_occlusion.slangh"
 #include "rtx/utility/bsdf_energy.slangh"
+#include "rtx/algorithm/wetness.slangh"
 
 // Opaque Surface Material Interaction Constants
 
@@ -2191,6 +2192,12 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
         extensionMaterial, opaqueSurfaceMaterial.samplerIndex, surface, surfaceInteraction, layerVertexColor, worldToTangent,
         materialLodBias, normal, albedo, roughness, metallic);
     }
+  }
+
+  // Rain on the surface (documentation/Wetness.md), on the final albedo and roughness. Particle billboards stay dry.
+  if (!surface.isParticle)
+  {
+    wetnessApply(wetnessAt(surfaceInteraction.position, surfaceInteraction.geometryNormal), metallic, albedo, roughness);
   }
 
   // Transform to desired Opaque Material Interaction values

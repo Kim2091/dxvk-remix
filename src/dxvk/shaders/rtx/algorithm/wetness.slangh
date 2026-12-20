@@ -1,0 +1,56 @@
+#pragma once
+
+// Surface wetness (documentation/Wetness.md): how wet a surface point is, from the weather's wetness, the cover map
+// (is the point the highest surface of its spot, open to the sky) and which way the surface faces.
+
+#include "rtx/pass/wetness/wetness_cover_map.h"
+
+// Returns the wetness (0..1) of a surface point with the given geometric normal.
+float wetnessAt(vec3 position, vec3 normal)
+{
+  if (cb.wetnessAmount <= 0.0f)
+  {
+    return 0.0f;
+  }
+
+  // Facing: full for upward surfaces, verticalShare for vertical ones, none for downward ones.
+  const float upness = dot(normal, cb.wetnessUp);
+  if (upness < -0.2f)
+  {
+    return 0.0f;
+  }
+  const float facing = lerp(cb.wetnessVerticalShare, 1.0f, saturate(upness));
+
+  // Open sky: bilinear over the four nearest cells of the cover map, each a soft test of the point's height against
+  // the highest surface of the cell. A cell the map does not hold yet counts as covered.
+  const float u = dot(position, cb.wetnessAxisU) / cb.wetnessCellSize - 0.5f;
+  const float v = dot(position, cb.wetnessAxisV) / cb.wetnessCellSize - 0.5f;
+  const float height = dot(position, cb.wetnessUp);
+  const int2 base = int2(floor(vec2(u, v)));
+  const vec2 f = vec2(u, v) - vec2(base);
+  float open = 0.0f;
+  for (uint i = 0; i < 4; ++i)
+  {
+    const int2 cell = base + int2(i & 1, i >> 1);
+    const uint2 texel = uint2(cell) & (WETNESS_MAP_SIZE - 1);
+    const uint2 stored = WetnessMap[texel];
+    const uint key = (uint(cell.x) & 0xffffu) | ((uint(cell.y) & 0xffffu) << 16);
+    const float cellOpen = stored.y == key ? saturate((height - asfloat(stored.x) + cb.wetnessBias) / cb.wetnessBias) : 0.0f;
+    const vec2 w = lerp(1.0f - f, f, vec2(i & 1, i >> 1));
+    open += cellOpen * w.x * w.y;
+  }
+
+  return cb.wetnessAmount * facing * open;
+}
+
+// Makes a surface wet: porous (rough, non-metal) surfaces darken, every surface tends to the water film's roughness.
+void wetnessApply(float wetness, float metallic, inout vec3 albedo, inout float perceptualRoughness)
+{
+  if (wetness <= 0.0f)
+  {
+    return;
+  }
+  const float porosity = saturate((perceptualRoughness - 0.1f) / 0.5f) * (1.0f - metallic);
+  albedo *= lerp(1.0f, cb.wetnessDarkening, wetness * porosity);
+  perceptualRoughness = lerp(perceptualRoughness, min(perceptualRoughness, cb.wetnessRoughness), wetness);
+}

@@ -67,7 +67,9 @@
 #define BINDING_NIGHT_SKY_MILKY_WAY              211
 #define BINDING_NIGHT_SKY_STARLIGHT_LOW          212
 #define BINDING_NIGHT_SKY_MOON                   213
-// 214-217: free.
+// The surface wetness cover map (rtx/algorithm/wetness.slangh), Texture2D<uint2>. Null while rtx.wetness.enable is off.
+#define BINDING_WETNESS_MAP                      214
+// 215-217: free.
 #define BINDING_ATMOSPHERE_MIN                   200
 #define BINDING_ATMOSPHERE_MAX                   217
 
@@ -137,6 +139,7 @@
   STRUCTURED_BUFFER(BINDING_NIGHT_SKY_STARS)                        \
   STRUCTURED_BUFFER(BINDING_NIGHT_SKY_MILKY_WAY)                    \
   TEXTURE2D(BINDING_NIGHT_SKY_STARLIGHT_LOW)                        \
-  TEXTURE2D(BINDING_NIGHT_SKY_MOON)
+  TEXTURE2D(BINDING_NIGHT_SKY_MOON)                                 \
+  TEXTURE2D(BINDING_WETNESS_MAP)
 
 #endif

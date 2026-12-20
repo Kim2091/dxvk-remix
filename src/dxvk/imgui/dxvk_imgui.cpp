@@ -5267,6 +5267,8 @@ namespace dxvk {
 
       common->metaRasterParticles().showImguiSettings();
 
+      common->metaWetness().showImguiSettings();
+
       ImGui::Unindent();
     }
 

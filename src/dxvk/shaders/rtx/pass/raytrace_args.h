@@ -643,6 +643,19 @@ struct RaytraceArgs {
   // walks, 1 to 128 (resolveVertexUnordered). 128, the camera rays' limit, keeps the old behaviour.
   uint psrUnorderedResolveMaxSteps;
 
+  // Surface wetness (rtx_wetness.h, rtx/algorithm/wetness.slangh). wetnessAmount 0 = off. The cover map's axes are
+  // world space, its cell size and bias world units.
+  float wetnessAmount;
+  float wetnessDarkening;
+  float wetnessRoughness;
+  float wetnessVerticalShare;
+  vec3 wetnessAxisU;
+  float wetnessCellSize;
+  vec3 wetnessAxisV;
+  float wetnessBias;
+  vec3 wetnessUp;
+  uint wetnessPad;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };

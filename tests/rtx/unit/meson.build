@@ -398,4 +398,10 @@ exe = executable('test_remix_api_slots', files('test_remix_api_slots.cpp'),
 test('test_remix_api_slots', exe, env: test_env)
 tests += exe
 
+# Surface wetness: wetting and drying over time, option defaults and the layouts shared with the shaders.
+exe = executable('test_wetness', files('test_wetness.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_wetness', exe, env: test_env)
+tests += exe
+
 alias_target('unit_tests', tests)

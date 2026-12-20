@@ -492,6 +492,8 @@ dxvk_src = files([
   'rtx_render/rtx_types.h',
   'rtx_render/rtx_upscaler_fallback.h',
   'rtx_render/rtx_utils.h',
+  'rtx_render/rtx_wetness.cpp',
+  'rtx_render/rtx_wetness.h',
   'rtx_render/rtx_xess.cpp',
   'rtx_render/rtx_xess.h',
 

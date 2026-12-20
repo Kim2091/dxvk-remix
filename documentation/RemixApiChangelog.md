@@ -68,6 +68,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   particles' rain and snow while `rtx.rasterParticles.enable` is on. Weather
   preset files take `weather.rain` and `weather.snow` (0..1). See
   `documentation/RemixPrecipAPI.md`.
+- 2026-12-19: `SetGameValue` key `__precip.wetness` (0..1), no struct or slot
+  changes. It sets the target of the surface wetness (`rtx.wetness`) instead of
+  the rain amount. The surface wetness also reads `__precip.amount`,
+  `__precip.scale` and `__precip.timeScale` while `rtx.wetness.enable` is on,
+  whether or not the raster particles are. See `documentation/RemixPrecipAPI.md`
+  and `documentation/Wetness.md`.
 - 2026-12-13: version 1.13.0, hex tiling. New category bit
   `REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING` (`1 << 30`): hides the visible
   repetition of the instance's tiled textures, like the texture list

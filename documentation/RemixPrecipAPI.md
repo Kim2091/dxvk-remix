@@ -7,8 +7,10 @@ The same strings cross the 32-bit bridge unchanged.
 
 ## Switch
 
-`rtx.rasterParticles.enable` (default off). While it is off the `__precip.*` values are stored but ignored. A
-game's `rtx.conf` turns it on for an integration that hides the game's own rain.
+`rtx.rasterParticles.enable` (default off). A game's `rtx.conf` turns it on for an integration that hides the game's
+own rain. The surface wetness ([`Wetness.md`](Wetness.md), `rtx.wetness.enable`, default off) reads the same amounts,
+`__precip.scale`, `__precip.timeScale` and `__precip.wetness`, whether or not the particles are on. While both are off
+the `__precip.*` values are stored but ignored.
 
 ## Amounts
 
@@ -30,6 +32,7 @@ thread.
 | `__precip.wind` | `x y z` | `0 0 0` | wind velocity in render-space axes, in metres per second. It is added to the fall velocity. |
 | `__precip.timeScale` | `>= 0` | `1` | simulation speed: 0 while the game is paused, the game's slow-motion factor otherwise. |
 | `__precip.amount` | `rain snow` | absent | two amounts (0..1) that replace the weather presets', for a game without preset bindings. |
+| `__precip.wetness` | `0..1` | absent | the game's own surface wetness, the target of the surface wetness (`rtx.wetness`) instead of the rain amount. |
 
 `rtx.rasterParticles.rain` and `.snow` add to the amounts, for testing and for games without weather.
 

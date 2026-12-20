@@ -919,6 +919,12 @@ namespace dxvk {
         m_common->metaRasterParticles().dispatch(*this, m_state, rtOutput);
         recordGpuStageTiming("RasterParticles");
 
+        // The wetness cover map, against this frame's TLAS, for the next frame's surfaces.
+        if (RtxWetness::enable()) {
+          m_common->metaWetness().dispatchCoverMap(*this, rtOutput);
+          recordGpuStageTiming("WetnessCoverMap");
+        }
+
         // Final output pass converts the linear post-tonemap LDR image to sRGB and applies
         // dithering as the very last step. SRGB conversion is suppressed for screenshot
         // captures (WAR for TREX-553: NVTT implicitly applies sRGB during dds->png conversion
@@ -2090,6 +2096,13 @@ namespace dxvk {
       }
     }
 
+    // Surface wetness (rtx_wetness.h): advanced once per frame here, before the constants are written.
+    {
+      RtxWetness& wetness = m_common->metaWetness();
+      wetness.update(*this);
+      wetness.fillConstants(constants);
+    }
+
     constants.skyMode = static_cast<uint32_t>(RtxOptions::skyMode());
     // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE.
     constants.particleSkyAmbientScale = RtxParticleSystemManager::skyAmbientScale();
@@ -2250,6 +2263,8 @@ namespace dxvk {
 
     // Sky provider (NUMOS) outputs, slots 200-213.
     getCommonObjects()->metaNumos().bindCommonResources(*this);
+    // The surface wetness cover map, slot 214.
+    getCommonObjects()->metaWetness().bind(*this);
   }
 
   void RtxContext::bindResourceView(const uint32_t slot, const Rc<DxvkImageView>& imageView, const Rc<DxvkBufferView>& bufferView)
