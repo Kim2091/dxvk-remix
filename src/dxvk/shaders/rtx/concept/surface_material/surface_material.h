@@ -171,8 +171,28 @@ struct TranslucentSurfaceMaterial
   // 17
   uint16_t samplerFeedbackStamp;
 
+  // 18-24: per-material normal and animated-water values (remixapi_MaterialInfoTranslucentAnimatedNormalEXT). Each is
+  // read only while its TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set in animatedNormalFlags, and is 0 otherwise.
+  // The core material record keeps only bytes 0-35, so these are read only from the full record.
+  // Scalars, not f16vec2: word 19 is not 4-byte aligned, and a vector there would make Slang insert padding.
+  float16_t animatedNormalIntensity;
+  float16_t animatedPrimaryNormalMotionU;
+  float16_t animatedPrimaryNormalMotionV;
+  float16_t animatedSecondaryNormalMotionU;
+  float16_t animatedSecondaryNormalMotionV;
+  float16_t animatedSecondaryNormalScale;
+  uint16_t animatedNormalFlags;
+
+  // 25-29: the medium's look (revision 2), each read only while its TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set in
+  // animatedNormalFlags, and 0 otherwise: in-scatter colour (25-27), reflection scale (28), shore fade depth (29).
+  float16_t inScatterColorR;
+  float16_t inScatterColorG;
+  float16_t inScatterColorB;
+  float16_t reflectionScale;
+  float16_t shoreFadeDepth;
+
   // padding (to keep size matching with MemoryPolymorphicSurfaceMaterial)
-  uint16_t data[14];
+  uint16_t data[2];
 };
 
 struct RayPortalSurfaceMaterial
@@ -319,6 +339,9 @@ struct TranslucentSurfaceMaterialInteraction
   float normalDetail; // 1.0 - dot(shadingNormal, interpolatedNormal)
 
   float baseReflectivity;
+  // Multiplies the Fresnel reflectance seen from outside the medium (TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE,
+  // times the shore fade). 1 for a material without it.
+  float reflectionScale;
   float refractiveIndex;
   vec3 transmittanceColor;
   vec3 emissiveRadiance;

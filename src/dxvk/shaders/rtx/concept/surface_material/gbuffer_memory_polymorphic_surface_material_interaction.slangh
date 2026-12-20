@@ -94,7 +94,12 @@ GBufferMemoryPolymorphicSurfaceMaterialInteraction gBufferMemoryPolymorphicSurfa
   gBufferMemoryPolymorphicSurfaceMaterialInteraction.albedo = surfaceMaterialInteractionSerializationDataFallbackAlbedo;
   // Note: Not completely equatable as the translucent material only uses a single component base reflectivity, but we include it just
   // for completeness (the actual deserialization will not read from this value, but it could if it wanted to).
-  gBufferMemoryPolymorphicSurfaceMaterialInteraction.baseReflectivity = f16vec3(translucentSurfaceMaterialInteraction.baseReflectivity);
+  // .y carries the reflection scale as baseReflectivity x reflectionScale (decoded as .y / .x). With a scale of 1, every
+  // material without one, the three components are the same as before.
+  gBufferMemoryPolymorphicSurfaceMaterialInteraction.baseReflectivity = f16vec3(vec3(
+    translucentSurfaceMaterialInteraction.baseReflectivity,
+    translucentSurfaceMaterialInteraction.baseReflectivity * translucentSurfaceMaterialInteraction.reflectionScale,
+    translucentSurfaceMaterialInteraction.baseReflectivity));
 
   // Diffuse albedo and transmittance color textures are mutually exclusive; if the diffuse layer is enabled, then
   // trasmittanceColor is always read from the material buffer directly, and we only encode one of them here.

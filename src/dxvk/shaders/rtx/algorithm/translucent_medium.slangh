@@ -1,0 +1,147 @@
+/*
+* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+*
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in
+* all copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+* DEALINGS IN THE SOFTWARE.
+*/
+#pragma once
+
+// The look of a thick translucent medium (water), remixapi_MaterialInfoTranslucentAnimatedNormalEXT revision 2:
+// in-scatter (TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER) and the shore fade (TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE).
+// The reflection scale lives in translucent_surface_material_interaction.slangh.
+//
+// Every function here returns exactly what the caller computed before when the material's flags are clear: the
+// transmittance comes from the same translucentSurfaceMaterialEval*VolumeTransmittance call with the same distance,
+// and no in-scatter is reported (the callers add nothing then).
+//
+// The including file binds the common ray tracing resources and includes sky_provider.slangh.
+
+// True when the material's medium scatters sky light (its in-scatter flag is set).
+bool translucentMediumHasInScatter(TranslucentSurfaceMaterial translucentSurfaceMaterial)
+{
+  return (translucentSurfaceMaterial.animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER) != 0;
+}
+
+// Returns the material's shore fade depth in world units, 0 when it has none.
+float translucentMediumShoreFadeDepth(TranslucentSurfaceMaterial translucentSurfaceMaterial)
+{
+  return (translucentSurfaceMaterial.animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE) != 0
+    ? float(translucentSurfaceMaterial.shoreFadeDepth)
+    : 0.0f;
+}
+
+// Returns the shore fade weight for a distance to the bed: 0 at the bed, 1 from shoreFadeDepth on.
+float translucentMediumShoreWeight(float shoreFadeDepth, float distance)
+{
+  return smoothstep(0.0f, shoreFadeDepth, distance);
+}
+
+// Returns the sky light that lights the in-scatter: the radiance of the sky straight up, from the same source the
+// scene's sky comes from (dome light, sky provider with its clouds, or the rasterized sky probe). It follows time of day
+// and weather, and it is dark wherever the scene's sky is dark.
+vec3 translucentMediumSkyLight()
+{
+  const vec3 up = cb.isZUp != 0 ? vec3(0.0f, 0.0f, 1.0f) : vec3(0.0f, 1.0f, 0.0f);
+  if (cb.domeLightArgs.active)
+  {
+    return cb.domeLightArgs.radiance * sampleDomeLightTexture(LinearWrapSampler, up, cb.domeLightArgs.textureIndex, cb.domeLightArgs.worldToLightTransform);
+  }
+  else if (skyProviderActive())
+  {
+    return skyProviderAmbient(up);
+  }
+  return cb.skyBrightness * SkyProbe.SampleLevel(up, 0).rgb;
+}
+
+// Evaluates one segment of a ray inside the material's medium. Returns the segment's transmittance and writes into
+// inScatter the light the medium scatters toward the segment's start over it, before the throughput in front of the
+// segment. Returns false in hasInScatter when the medium adds none, and then the caller adds nothing.
+// hasHit: the segment ends at a surface (distance is its length); otherwise it runs to infinity.
+// applyShoreFade: the segment starts at a camera-visible surface of the medium (a PSR transmission), where the shore
+// fade weakens absorption and in-scatter over its first shoreFadeDepth units. The weight uses the segment's own length,
+// so no extra ray is needed; it is never weaker than the surface's fade, which uses the (shorter or equal) depth.
+vec3 translucentMediumEvalSegment(
+  TranslucentSurfaceMaterial translucentSurfaceMaterial, bool hasHit, float distance, bool applyShoreFade,
+  out bool hasInScatter, out vec3 inScatter)
+{
+  hasInScatter = false;
+  inScatter = vec3(0.0f);
+
+  vec3 volumeTransmittance;
+  if (hasHit)
+  {
+    const float shoreFadeDepth = applyShoreFade ? translucentMediumShoreFadeDepth(translucentSurfaceMaterial) : 0.0f;
+    // Scaling the distance by the weight scales the absorption coefficient by it: T^w.
+    const float segmentDistance = shoreFadeDepth > 0.0f
+      ? distance * translucentMediumShoreWeight(shoreFadeDepth, distance)
+      : distance;
+    volumeTransmittance = translucentSurfaceMaterialEvalVolumeTransmittance(translucentSurfaceMaterial, segmentDistance);
+  }
+  else
+  {
+    volumeTransmittance = translucentSurfaceMaterialEvalInfiniteVolumeTransmittance(translucentSurfaceMaterial);
+  }
+
+  if (translucentMediumHasInScatter(translucentSurfaceMaterial))
+  {
+    const vec3 inScatterColor = vec3(
+      float(translucentSurfaceMaterial.inScatterColorR),
+      float(translucentSurfaceMaterial.inScatterColorG),
+      float(translucentSurfaceMaterial.inScatterColorB));
+    // Single scattering with the colour as the albedo: what the segment absorbs from what lies behind it is replaced by
+    // the sky light it scatters. Deep or long segments tend to inScatterColor x sky light.
+    inScatter = inScatterColor * translucentMediumSkyLight() * (vec3(1.0f) - volumeTransmittance);
+    hasInScatter = true;
+  }
+
+  return volumeTransmittance;
+}
+
+// Returns the shore fade weight of a camera-visible surface point of the material: 1 when the material has no shore
+// fade (no ray is traced then), else smoothstep(0, shoreFadeDepth, d), d being the distance to the first opaque
+// surface behind the point along the inward geometry normal (straight down for water), shoreFadeDepth when none is
+// that close.
+// Why the normal and not the view ray: the game-side shore fades (Fallout 4's water shader, for one) measure the bed's
+// depth below the plane, not the view path, so the band keeps its width at every view angle; along the view ray the
+// band would shrink to nothing at grazing angles and move with the camera.
+float translucentMediumSurfaceShoreWeight(
+  TranslucentSurfaceMaterial translucentSurfaceMaterial, vec3 position, vec3 inwardNormal)
+{
+  const float shoreFadeDepth = translucentMediumShoreFadeDepth(translucentSurfaceMaterial);
+  if (!(shoreFadeDepth > 0.0f))
+  {
+    return 1.0f;
+  }
+
+  RayDesc rayDesc;
+  rayDesc.Origin = position;
+  rayDesc.Direction = inwardNormal;
+  rayDesc.TMin = 0.0f;
+  rayDesc.TMax = shoreFadeDepth;
+
+  // Opaque geometry only, alpha-tested cutouts counted as solid: the bed, rocks, banks. The medium's own surface and
+  // other translucent or blended geometry are outside the mask.
+  RayQuery<RAY_FLAG_FORCE_OPAQUE> rayQuery = RayQuery<RAY_FLAG_FORCE_OPAQUE>();
+  rayQuery.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_OPAQUE, OBJECT_MASK_OPAQUE, rayDesc);
+  while (rayQuery.Proceed())
+  {
+  }
+
+  const float distance = rayQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? rayQuery.CommittedRayT() : shoreFadeDepth;
+  return translucentMediumShoreWeight(shoreFadeDepth, distance);
+}

@@ -956,7 +956,17 @@ namespace {
           src.getTextureScrollAngle(),
           src.getTextureScale(),
           src.getTextureOffset(),
-          src.getTextureRotation()
+          src.getTextureRotation(),
+          src.getAnimatedNormalFlags(),
+          src.getAnimatedNormalIntensity(),
+          src.getAnimatedNormalPrimaryMotionU(),
+          src.getAnimatedNormalPrimaryMotionV(),
+          src.getAnimatedNormalSecondaryMotionU(),
+          src.getAnimatedNormalSecondaryMotionV(),
+          src.getAnimatedNormalSecondaryScale(),
+          src.getInScatterColor(),
+          src.getReflectionScale(),
+          src.getShoreFadeDepth()
         } };
       }
       case MaterialDataType::RayPortal:
@@ -1016,6 +1026,67 @@ namespace {
       }
       layers.sanitize();
       return layers;
+    }
+
+    // The per-material values of remixapi_MaterialInfoTranslucentAnimatedNormalEXT as the material keeps them.
+    // A value whose flag is clear, or which is not finite, keeps its default and its flag stays clear, so the material
+    // and its key are the same as without the struct.
+    struct TranslucentAnimatedNormal {
+      uint8_t flags = 0;
+      float intensity = 1.f;
+      float primaryMotion[2] = { 0.f, 0.f };
+      float secondaryMotion[2] = { 0.f, 0.f };
+      float secondaryScale = 1.f;
+      // Revision 2.
+      dxvk::Vector3 inScatterColor = dxvk::Vector3(0.f);
+      float reflectionScale = 1.f;
+      float shoreFadeDepth = 0.f;
+    };
+
+    TranslucentAnimatedNormal toTranslucentAnimatedNormal(const remixapi_MaterialInfo& info) {
+      TranslucentAnimatedNormal out;
+      const remixapi_MaterialInfoTranslucentAnimatedNormalEXT* ext =
+        dxvk::remix_material::findTranslucentAnimatedNormal(info.pNext);
+      if (ext == nullptr) {
+        return out;
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY) != 0 && std::isfinite(ext->normalIntensity)) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY;
+        out.intensity = ext->normalIntensity;
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION) != 0 &&
+          std::isfinite(ext->primaryNormalMotion[0]) && std::isfinite(ext->primaryNormalMotion[1]) &&
+          std::isfinite(ext->secondaryNormalMotion[0]) && std::isfinite(ext->secondaryNormalMotion[1])) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION;
+        out.primaryMotion[0] = ext->primaryNormalMotion[0];
+        out.primaryMotion[1] = ext->primaryNormalMotion[1];
+        out.secondaryMotion[0] = ext->secondaryNormalMotion[0];
+        out.secondaryMotion[1] = ext->secondaryNormalMotion[1];
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE) != 0 && std::isfinite(ext->secondaryNormalScale)) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE;
+        out.secondaryScale = ext->secondaryNormalScale;
+      }
+      // The revision 2 fields exist only in a revision 2 body; a revision 1 body ends before them.
+      if (!dxvk::remix_material::translucentAnimatedNormalHasRevision2(*ext)) {
+        return out;
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER) != 0 &&
+          std::isfinite(ext->inScatterColor[0]) && std::isfinite(ext->inScatterColor[1]) && std::isfinite(ext->inScatterColor[2])) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER;
+        out.inScatterColor = dxvk::Vector3(ext->inScatterColor[0], ext->inScatterColor[1], ext->inScatterColor[2]);
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE) != 0 && std::isfinite(ext->reflectionScale)) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE;
+        out.reflectionScale = ext->reflectionScale;
+      }
+      // A depth of 0 fades nothing, so the flag stays clear and the shader traces no ray.
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE) != 0 && std::isfinite(ext->shoreFadeDepth) &&
+          ext->shoreFadeDepth > 0.f) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE;
+        out.shoreFadeDepth = ext->shoreFadeDepth;
+      }
+      return out;
     }
 
     // mappingTint: the albedo tint of a material description (remixapi_MaterialInfoMappingEXT), which multiplies the
@@ -1160,6 +1231,7 @@ namespace {
         return MaterialData { opaque };
       }
       if (auto extTranslucent = pnext::find<remixapi_MaterialInfoTranslucentEXT>(&info)) {
+        const TranslucentAnimatedNormal animatedNormal = toTranslucentAnimatedNormal(info);
         return MaterialData { TranslucentMaterialData {
           {},
           {},
@@ -1185,6 +1257,16 @@ namespace {
           textureScale,
           textureOffset,
           textureRotation,
+          animatedNormal.flags,
+          animatedNormal.intensity,
+          animatedNormal.primaryMotion[0],
+          animatedNormal.primaryMotion[1],
+          animatedNormal.secondaryMotion[0],
+          animatedNormal.secondaryMotion[1],
+          animatedNormal.secondaryScale,
+          animatedNormal.inScatterColor,
+          animatedNormal.reflectionScale,
+          animatedNormal.shoreFadeDepth,
         } };
       }
       if (auto extPortal = pnext::find<remixapi_MaterialInfoPortalEXT>(&info)) {
@@ -1921,6 +2003,13 @@ namespace {
     if (const remixapi_MaterialInfoOpenPbrEXT* openPbr = dxvk::remix_material::findOpenPbr(info.pNext)) {
       pod(openPbr->sType);
       bytes(&openPbr->bodySize, sizeof(*openPbr) - offsetof(remixapi_MaterialInfoOpenPbrEXT, bodySize));
+    }
+
+    if (const remixapi_MaterialInfoTranslucentAnimatedNormalEXT* animatedNormal =
+          dxvk::remix_material::findTranslucentAnimatedNormal(info.pNext)) {
+      pod(animatedNormal->sType);
+      // Only the body the caller passed: a 40-byte revision 1 body has no revision 2 fields.
+      bytes(&animatedNormal->bodySize, dxvk::remix_material::translucentAnimatedNormalKnownBodySize(*animatedNormal));
     }
 
     if (const remixapi_AssetKeyEXT* assetKey = findAssetKey(info.pNext)) {

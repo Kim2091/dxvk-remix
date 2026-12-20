@@ -199,7 +199,22 @@
   X(FilterMode,                       filter_mode,                        uint8_t,  lss::Mdl::Filter::Nearest,  lss::Mdl::Filter::Linear,  lss::Mdl::Filter::Linear)  \
   X(WrapModeU,                        wrap_mode_u,                        uint8_t,  lss::Mdl::WrapMode::Clamp,  lss::Mdl::WrapMode::Clip,  lss::Mdl::WrapMode::Repeat) \
   X(WrapModeV,                        wrap_mode_v,                        uint8_t,  lss::Mdl::WrapMode::Clamp,  lss::Mdl::WrapMode::Clip,  lss::Mdl::WrapMode::Repeat) \
-  LIST_TEXTURE_TRANSFORM_CONSTANTS(X)
+  LIST_TEXTURE_TRANSFORM_CONSTANTS(X) \
+  /* Per-material normal and animated-water values (remixapi_MaterialInfoTranslucentAnimatedNormalEXT). Each applies  */ \
+  /* only while its TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set in AnimatedNormalFlags, and replaces the global       */ \
+  /* rtx.translucentMaterial setting. With no bit set (the default) the material uses the global settings.            */ \
+  X(AnimatedNormalFlags,              animated_normal_flags,              uint8_t,  0,                          63,                        0) \
+  X(AnimatedNormalIntensity,          animated_normal_intensity,          float,    0.f,                        16.f,                      1.f) \
+  X(AnimatedNormalPrimaryMotionU,     animated_normal_primary_motion_u,   float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalPrimaryMotionV,     animated_normal_primary_motion_v,   float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryMotionU,   animated_normal_secondary_motion_u, float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryMotionV,   animated_normal_secondary_motion_v, float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryScale,     animated_normal_secondary_scale,    float,    1.f / 64.f,                 64.f,                      1.f) \
+  /* Revision 2: the thick medium's look, each only while its AnimatedNormalFlags bit is set (IN_SCATTER,              */ \
+  /* REFLECTION_SCALE, SHORE_FADE). No global setting is replaced; with the bit clear the material looks as before.    */ \
+  X(InScatterColor,                   in_scatter_color,                   Vector3,  Vector3(0.f),               Vector3(64.f),             Vector3(0.f)) \
+  X(ReflectionScale,                  reflection_scale,                   float,    0.f,                        1.f,                       1.f) \
+  X(ShoreFadeDepth,                   shore_fade_depth,                   float,    0.f,                        65504.0f,                  0.f)
 
 #define LIST_TRANSLUCENT_MATERIAL_PARAMS(X)\
   LIST_TRANSLUCENT_MATERIAL_TEXTURES(X) \
@@ -241,7 +256,11 @@ constexpr bool isHashedOnlyWhenSet(std::string_view name) {
          name == "BsdfModel" || name == "SpecularWeight" || name == "SpecularColor" || name == "SpecularIor" ||
          name == "DiffuseRoughness" || name == "CoatColor" || name == "CoatIor" || name == "CoatDarkening" ||
          name == "CoatWeightTextureChannel" || name == "CoatRoughnessRampMin" || name == "CoatRoughnessRampMax" ||
-         name == "FuzzWeight" || name == "FuzzColor" || name == "FuzzRoughness" || name == "ThinFilmIor";
+         name == "FuzzWeight" || name == "FuzzColor" || name == "FuzzRoughness" || name == "ThinFilmIor" ||
+         name == "AnimatedNormalFlags" || name == "AnimatedNormalIntensity" || name == "AnimatedNormalPrimaryMotionU" ||
+         name == "AnimatedNormalPrimaryMotionV" || name == "AnimatedNormalSecondaryMotionU" ||
+         name == "AnimatedNormalSecondaryMotionV" || name == "AnimatedNormalSecondaryScale" ||
+         name == "InScatterColor" || name == "ReflectionScale" || name == "ShoreFadeDepth";
 }
 
 #define WRITE_CTOR_ARGS(name, usd_attr, type, minVal, maxVal, defaultVal) \

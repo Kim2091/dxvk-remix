@@ -39,6 +39,12 @@ the API, see [`docs/RemixApi.md`](docs/RemixApi.md).
 | `REMIXAPI_OPEN_PBR_FLAG_SPECULAR` | `2u  // specularWeight, specularColor and specularIor are set` |
 | `REMIXAPI_OPEN_PBR_FLAG_COAT` | `4u  // the coat fields are set` |
 | `REMIXAPI_OPEN_PBR_FLAG_FUZZ` | `8u  // the fuzz fields are set` |
+| `REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY` | `0x1u` |
+| `REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION` | `0x2u` |
+| `REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE` | `0x4u` |
+| `REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER` | `0x8u` |
+| `REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE` | `0x10u` |
+| `REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE` | `0x20u` |
 | `REMIXAPI_CAMERA_FRAME_EVENT_CAMERA_CUT` | `0x1u` |
 | `REMIXAPI_CAMERA_FRAME_EVENT_HISTORY_INVALID` | `0x2u` |
 | `REMIXAPI_CAMERA_FRAME_EVENT_ORIGIN_SHIFT` | `0x8u` |
@@ -242,7 +248,8 @@ the API, see [`docs/RemixApi.md`](docs/RemixApi.md).
 | `REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT` | `0x4E561008` | Added in 1.10. |
 | `REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_SPECULAR_OCCLUSION_EXT` | `0x4E561009` | Added in 1.11. |
 | `REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPEN_PBR_EXT` | `0x4E56100A` | Added in 1.12. |
-| `REMIXAPI_STRUCT_TYPE_PARTICLE_BATCH_INFO` | `0x4E560020` | 0x4E56100B (instance wind, 1.15) and 0x4E56100C (translucent animated normals, 1.16) are taken on the Fallout 4 alpha line, which shares this numbering; never give them to another struct here. See docs/RemixApi.md "Version numbers shared with the Fallout 4 line". Added in 1.17. It holds a pointer and does not cross the bridge. |
+| `REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT` | `0x4E56100C` | Added in 1.16. |
+| `REMIXAPI_STRUCT_TYPE_PARTICLE_BATCH_INFO` | `0x4E560020` | 0x4E56100B (instance wind, 1.15) is taken on the Fallout 4 alpha line, which shares this numbering; never give it to another struct here. See docs/RemixApi.md, "Version numbers shared with the Fallout 4 line". Added in 1.17. It holds a pointer and does not cross the bridge. |
 | `REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_RAY_VISIBILITY_EXT` | `0x4E56100D` | Added in 1.17. A flat struct. |
 
 ### `remixapi_ErrorCode`
@@ -748,6 +755,38 @@ later; other runtimes ignore it. A flat struct (docs/api-vnext-design.md, sectio
 | `remixapi_Bool` | `thinWallThickness_hasvalue` |  |
 | `float` | `thinWallThickness_value` |  |
 | `remixapi_Bool` | `useDiffuseLayer` |  |
+
+### `remixapi_MaterialInfoTranslucentAnimatedNormalEXT`
+
+Valid only if remixapi_MaterialInfo contains remixapi_MaterialInfoTranslucentEXT in its pNext chain. Per-material
+values for the translucent material's normal map and its animated-water layers, so that water bodies of one scene
+can have their own wave strength, flow and layer scale. Each value applies only while its flag is set; a field
+whose flag is clear is ignored and the material uses the global setting, so a zero-initialised struct has no effect.
+The motion and the secondary scale apply only where the animated-water path runs: the surface is in the
+AnimatedWater category and rtx.translucentMaterial.animatedWaterEnable is on. normalIntensity applies to every
+normal-mapped surface of the material. Revision 2 adds the medium's look (in-scatter, reflection scale, shore fade),
+for thick translucent materials such as water; each again only while its flag is set. The values reach the GPU as
+16-bit floats. Read by a runtime whose QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...) reports revision 1
+or later; a revision 1 runtime reads the revision 1 fields of a revision 2 body and ignores the rest, and other
+runtimes ignore the struct. A revision 2 runtime reads a revision 1 body (bodySize 40) as before.
+A flat struct (docs/api-vnext-design.md, section 3.5). Added in 1.16, revision 2 in 1.16.
+
+| Type | Field | Notes |
+| :-- | :-- | :-- |
+| `remixapi_StructType` | `sType` | REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT |
+| `void*` | `pNext` |  |
+| `uint32_t` | `bodySize` | 40 for revision 1, 64 for revision 2 |
+| `uint32_t` | `revision` | 1 or 2 |
+| `uint32_t` | `flags` | REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_* |
+| `float` | `normalIntensity` | [0, 16], the strength of the decoded normal (1 = as stored) |
+| `float` | `primaryNormalMotion[2]` | [-16, 16], UV per second of the first normal sample |
+| `float` | `secondaryNormalMotion[2]` | [-16, 16], UV per second of the second normal sample |
+| `float` | `secondaryNormalScale` | [1/64, 64], UV scale of the second sample relative to the first |
+| `uint32_t` | `reserved` | 0 |
+| `float` | `inScatterColor[3]` | revision 2: [0, 64] per channel, linear, multiplies the zenith sky light |
+| `float` | `reflectionScale` | revision 2: [0, 1], multiplies the Fresnel reflectance seen from outside |
+| `float` | `shoreFadeDepth` | revision 2: [0, 65504] world units, 0 = no fade |
+| `uint32_t` | `reserved2` | revision 2: 0 |
 
 ### `remixapi_MaterialInfoPortalEXT`
 

@@ -202,4 +202,18 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 // If set, then the texture bound to transmittanceOrDiffuseTextureIndex is an albedo map for the diffuse layer
 #define TRANSLUCENT_SURFACE_MATERIAL_FLAG_USE_DIFFUSE_LAYER (1 << COMMON_MATERIAL_FLAG_TYPE_OFFSET(0))
 
+// Bits of TranslucentSurfaceMaterial::animatedNormalFlags (remixapi_MaterialInfoTranslucentAnimatedNormalEXT, the same
+// values as REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_*). A set bit makes the material's own value replace the global
+// rtx.translucentMaterial setting. With no bit set the material uses the global settings.
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY (1 << 0)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION (1 << 1)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE (1 << 2)
+// Revision 2: the medium's look. No global setting is replaced; with the bit clear the shader does what it did before.
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER (1 << 3)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE (1 << 4)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE (1 << 5)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_1 (TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY | TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION | TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_2 (TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER | TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE | TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_ALL (TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_1 | TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_2)
+
 #endif // ifndef SHARED_CONSTANTS_H

@@ -363,6 +363,7 @@ is the base; attach exactly one of the type-specific extensions:
 | `remixapi_MaterialInfoOpaqueEXT` | Standard PBR opaque (albedo / roughness / metallic / normal / height / emissive). |
 | `remixapi_MaterialInfoOpaqueSubsurfaceEXT` | Foliage / skin — chains *after* `OpaqueEXT`. See [`FoliageSystem.md`](../documentation/FoliageSystem.md). |
 | `remixapi_MaterialInfoTranslucentEXT` | Glass, water, refractive media. |
+| `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` (1.16) | Per-material normal strength, animated-water flow and second-layer scale for a translucent material; revision 2 adds the medium's in-scatter, a reflection scale and a shore fade. Chains next to `TranslucentEXT`. See "Translucent animated normals (1.16)". |
 | `remixapi_MaterialInfoPortalEXT` | Ray portals. |
 
 `info->hash` is the material's handle: a repeated create with the same hash
@@ -761,6 +762,94 @@ typedef struct remixapi_MaterialInfoOpenPbrEXT {
 - `rtx.apiRecord` does not record it.
 - Setup, every input with its USD name, and a C example:
   [EnergyConservingBsdfGuide.md](../documentation/EnergyConservingBsdfGuide.md).
+
+### Translucent animated normals (1.16)
+
+```c
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY 0x1u
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION           0x2u
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE  0x4u
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER       0x8u   // revision 2
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE 0x10u  // revision 2
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE       0x20u  // revision 2
+
+typedef struct remixapi_MaterialInfoTranslucentAnimatedNormalEXT {
+  remixapi_StructType sType;                    // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT (0x4E56100C)
+  void*               pNext;
+  uint32_t            bodySize;                 // 40 (revision 1) or 64 (revision 2)
+  uint32_t            revision;                 // 1 or 2
+  uint32_t            flags;                    // REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_*
+  float               normalIntensity;          // [0, 16]
+  float               primaryNormalMotion[2];   // [-16, 16], UV per second
+  float               secondaryNormalMotion[2]; // [-16, 16], UV per second
+  float               secondaryNormalScale;     // [1/64, 64]
+  uint32_t            reserved;                 // 0
+  // Revision 2.
+  float               inScatterColor[3];        // [0, 64] per channel, linear
+  float               reflectionScale;          // [0, 1]
+  float               shoreFadeDepth;           // [0, 65504] world units
+  uint32_t            reserved2;                // 0
+} remixapi_MaterialInfoTranslucentAnimatedNormalEXT;
+```
+
+- Chained to a translucent material (`remixapi_MaterialInfoTranslucentEXT`).
+  It gives the material its own values for settings that are otherwise global,
+  so the water bodies of one scene (a puddle, a creek, the sea) can differ in
+  wave strength, flow and layer scale.
+- Each set flag makes the material use its value instead of the global option:
+
+  | Flag | Fields | Replaces |
+  | :-- | :-- | :-- |
+  | `NORMAL_INTENSITY` | `normalIntensity` | `rtx.translucentMaterial.normalIntensity` |
+  | `MOTION` | `primaryNormalMotion`, `secondaryNormalMotion` | `rtx.translucentMaterial.animatedWaterPrimaryNormalMotion`, `rtx.translucentMaterial.animatedWaterSecondaryNormalMotion` |
+  | `SECONDARY_SCALE` | `secondaryNormalScale` | `rtx.translucentMaterial.animatedWaterSecondaryNormalScale` |
+
+  The value replaces the option; it is not multiplied with it. A field whose
+  flag is clear is ignored, so a zero-initialised struct, or flags 0, renders
+  exactly as without the struct.
+- `normalIntensity` scales the decoded normal of both normal samples, on every
+  surface of the material. The motions and the secondary scale act only where
+  the animated-water path runs: the draw is in the AnimatedWater category and
+  `rtx.translucentMaterial.animatedWaterEnable` is on. The secondary scale, like
+  the option, applies only to materials without sprite sheets.
+- Revision 2 adds the look of the material's thick medium (water). These
+  replace no option: with their flag clear the material renders as before.
+
+  | Flag | Field | Effect |
+  | :-- | :-- | :-- |
+  | `IN_SCATTER` | `inScatterColor` | Every segment a ray travels inside the medium adds `inScatterColor x skyLight x (1 - T)`, `T` being the segment's transmittance, so what the water absorbs from the bed is replaced by scattered light instead of black. `skyLight` is the sky's radiance straight up (dome light, sky provider with its clouds, or the rasterized sky probe), so it follows time of day and weather and is dark at night and where the scene has no sky. Deep water tends to `inScatterColor x skyLight`. |
+  | `REFLECTION_SCALE` | `reflectionScale` | Multiplies the Fresnel reflectance seen from outside the medium; transmission becomes `1 - F x reflectionScale`, so no energy is created. Total internal reflection seen from inside stays physical. |
+  | `SHORE_FADE` | `shoreFadeDepth` | Where the first opaque surface below a camera-visible point of the surface (along its inward geometry normal, straight down for water) is closer than `shoreFadeDepth`, the normal map and the reflection fade out with `w = smoothstep(0, shoreFadeDepth, distance)`. The view ray's path through the medium below that point fades its absorption and in-scatter by the same smoothstep of the path's own length. Costs one short ray per camera-visible pixel of the material. A depth of 0 is no fade. |
+
+  The depth is measured along the normal, not the view ray, because game water
+  shaders fade by the depth of the bed below the plane: the band then keeps its
+  width at every view angle instead of shrinking at grazing angles.
+- The runtime clamps to the ranges above, and a value that is not finite
+  leaves its flag clear. The values reach the GPU as 16-bit floats.
+- `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...)` reports
+  revision 2. A revision 2 runtime reads a revision 1 body (`bodySize` 40) as
+  before. Send `bodySize` 64 and `revision` 2 for the revision 2 fields; a
+  revision 1 runtime reads the first 40 bytes of such a body and ignores the
+  rest. A flat struct; the bridge carries it as bytes for clients of 1.6
+  or later. A runtime that does not know it ignores it, so a host can chain it
+  without asking for version 1.16 and fall back to the global options where
+  `QueryStructSupport` answers 0.
+- The flagged values fold into the material's content hash; materials without
+  the struct keep their keys. USD materials can set the same values with
+  `inputs:animated_normal_flags`, `inputs:animated_normal_intensity`,
+  `inputs:animated_normal_primary_motion_u` / `_v`,
+  `inputs:animated_normal_secondary_motion_u` / `_v` and
+  `inputs:animated_normal_secondary_scale`, and for revision 2
+  `inputs:in_scatter_color`, `inputs:reflection_scale` and
+  `inputs:shore_fade_depth` (with flags 8, 16 and 32 in
+  `inputs:animated_normal_flags`). Revision 1 values keep the content hash they
+  had under revision 1.
+- The full translucent surface material record carries them in words 18 to 29
+  (`TranslucentSurfaceMaterial` in `surface_material.h`); a value whose flag is
+  clear is written as 0. The core material record does not carry them. The
+  reflection scale (with the shore fade applied) reaches the later passes
+  through the G-buffer as `baseReflectivity.y = baseReflectivity x scale`.
+- `rtx.apiRecord` does not record it.
 
 ## Meshes
 
@@ -2368,7 +2457,7 @@ The API version is 1.17.0. 1.6, 1.7, 1.8 and 1.10 to 1.16 append no slot to `rem
 appends `SetDistortionVolumes` and 1.17 appends `DrawParticleBatch`. The sType `0x4E561005` is
 reserved for layered materials, which are deferred to a later version; `QueryStructSupport`
 reports revision 0 for it. See "Version numbers shared with the Fallout 4 line" below for 1.14 to 1.16
-and the sTypes `0x4E56100B` and `0x4E56100C`. The runtime accepts a caller with the same major
+and the reserved sType `0x4E56100B`. The runtime accepts a caller with the same major
 and a minor no higher than its own, and writes only the part of
 `remixapi_Interface` that the caller's version knows. It also accepts a 0.1000.x caller (the
 header of `rebased-9-19` and rc1), whose interface table and structs are the
@@ -2389,14 +2478,16 @@ The Fallout 4 alpha runtime is built from its own branch of this runtime, and
 one Fallout 4 plugin binary runs on both. Its version numbers and slots must
 mean the same thing here, so dev took the next number after both lines:
 
-- 1.14 to 1.16 are the Fallout 4 line's versions: OpenPBR revision 5
-  (`thinFilmIor`, 1.14), instance wind (`remixapi_InstanceInfoWindEXT`,
-  `0x4E56100B`, 1.15) and translucent animated normals
-  (`remixapi_MaterialInfoTranslucentAnimatedNormalEXT`, `0x4E56100C`, 1.16).
-  None of them appends an interface slot, and dev does not have the structs,
-  so a 1.14 to 1.16 caller gets the 1.9 table and `QueryStructSupport`
-  reports revision 0 for those sTypes. `0x4E56100B` and `0x4E56100C` are
-  reserved: never give them to another struct.
+- 1.14 and 1.15 are the Fallout 4 line's versions: OpenPBR revision 5
+  (`thinFilmIor`, 1.14) and instance wind (`remixapi_InstanceInfoWindEXT`,
+  `0x4E56100B`, 1.15). Neither appends an interface slot. Dev's OpenPBR struct
+  already has the 1.14 fields, and dev does not have the wind struct, so
+  `QueryStructSupport` reports revision 0 for `0x4E56100B`. `0x4E56100B` is
+  reserved: never give it to another struct.
+- 1.16 is the same on both lines: translucent animated normals
+  (`remixapi_MaterialInfoTranslucentAnimatedNormalEXT`, `0x4E56100C`,
+  revision 2, see "Translucent animated normals (1.16)"). It appends no slot,
+  so a 1.14 to 1.16 caller gets the 1.9 table.
 - 1.17 is the same on both lines: `DrawParticleBatch` in the slot after
   `SetDistortionVolumes`, `remixapi_ParticleBatchInfo` (`0x4E560020`) and
   `remixapi_InstanceInfoRayVisibilityEXT` (`0x4E56100D`), with the same

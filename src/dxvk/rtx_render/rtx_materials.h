@@ -1361,6 +1361,21 @@ private:
   uint32_t m_cachedDLSSControlMask;
 };
 
+// The per-material normal and animated-water values of a translucent material
+// (remixapi_MaterialInfoTranslucentAnimatedNormalEXT). Each value applies only while its
+// TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set. With flags 0 the material uses the global rtx.translucentMaterial settings.
+struct RtTranslucentAnimatedNormal {
+  uint32_t flags = 0;
+  float intensity = 1.f;
+  float primaryMotion[2] = { 0.f, 0.f };
+  float secondaryMotion[2] = { 0.f, 0.f };
+  float secondaryScale = 1.f;
+  // Revision 2: the thick medium's look (TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER, _REFLECTION_SCALE, _SHORE_FADE).
+  float inScatterColor[3] = { 0.f, 0.f, 0.f };
+  float reflectionScale = 1.f;
+  float shoreFadeDepth = 0.f;
+};
+
 struct RtTranslucentSurfaceMaterial {
   RtTranslucentSurfaceMaterial(
     uint32_t normalTextureIndex,
@@ -1370,7 +1385,8 @@ struct RtTranslucentSurfaceMaterial {
     float transmittanceMeasurementDistance, const Vector3& transmittanceColor,
     bool enableEmission, float emissiveIntensity, const Vector3& emissiveColorConstant,
     bool isThinWalled, float thinWallThickness, bool useDiffuseLayer, uint32_t samplerIndex,
-    uint16_t samplerFeedbackStamp = SAMPLER_FEEDBACK_INVALID) :
+    uint16_t samplerFeedbackStamp = SAMPLER_FEEDBACK_INVALID,
+    const RtTranslucentAnimatedNormal& animatedNormal = {}) :
     m_normalTextureIndex(normalTextureIndex),
     m_transmittanceTextureIndex(transmittanceTextureIndex),
     m_emissiveColorTextureIndex(emissiveColorTextureIndex),
@@ -1378,8 +1394,34 @@ struct RtTranslucentSurfaceMaterial {
     m_transmittanceMeasurementDistance(transmittanceMeasurementDistance), m_transmittanceColor(transmittanceColor),
     m_enableEmission(enableEmission), m_emissiveIntensity(emissiveIntensity), m_emissiveColorConstant(emissiveColorConstant),
     m_isThinWalled(isThinWalled), m_thinWallThickness(thinWallThickness), m_useDiffuseLayer(useDiffuseLayer), m_samplerIndex(samplerIndex),
-    m_samplerFeedbackStamp(samplerFeedbackStamp)
+    m_samplerFeedbackStamp(samplerFeedbackStamp), m_animatedNormal(animatedNormal)
   {
+    // A value whose flag is clear is not used, so it is reset to its default to keep it out of the hash.
+    const RtTranslucentAnimatedNormal defaults;
+    m_animatedNormal.flags &= TRANSLUCENT_ANIMATED_NORMAL_FLAG_ALL;
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY) == 0) {
+      m_animatedNormal.intensity = defaults.intensity;
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION) == 0) {
+      std::copy_n(defaults.primaryMotion, 2, m_animatedNormal.primaryMotion);
+      std::copy_n(defaults.secondaryMotion, 2, m_animatedNormal.secondaryMotion);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE) == 0) {
+      m_animatedNormal.secondaryScale = defaults.secondaryScale;
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER) == 0) {
+      std::copy_n(defaults.inScatterColor, 3, m_animatedNormal.inScatterColor);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE) == 0) {
+      m_animatedNormal.reflectionScale = defaults.reflectionScale;
+    }
+    // A shore fade over no depth fades nothing; its flag is cleared so the shader traces no ray for it.
+    if (!(m_animatedNormal.shoreFadeDepth > 0.f)) {
+      m_animatedNormal.flags &= ~uint32_t(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE) == 0) {
+      m_animatedNormal.shoreFadeDepth = defaults.shoreFadeDepth;
+    }
     updateCachedData();
     updateCachedHash();
   }
@@ -1433,8 +1475,30 @@ struct RtTranslucentSurfaceMaterial {
     // data[17]: samplerFeedbackStamp
     writeGPUHelperExplicit<2>(data, offset, m_samplerFeedbackStamp);
 
-    // data[18 - 31]
-    writeGPUPadding<28>(data, offset);
+    // data[18 - 24]: the per-material animated-normal values and their flags (TranslucentSurfaceMaterial in
+    // surface_material.h). A value whose flag is clear is written as 0, so a material without them writes only zeros.
+    const uint32_t animatedFlags = m_animatedNormal.flags;
+    const auto packIf = [animatedFlags](uint32_t flag, float value) -> uint16_t {
+      return (animatedFlags & flag) != 0 ? glm::packHalf1x16(value) : uint16_t(0);
+    };
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY, m_animatedNormal.intensity));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION, m_animatedNormal.primaryMotion[0]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION, m_animatedNormal.primaryMotion[1]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION, m_animatedNormal.secondaryMotion[0]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION, m_animatedNormal.secondaryMotion[1]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE, m_animatedNormal.secondaryScale));
+    writeGPUHelperExplicit<2>(data, offset, animatedFlags);
+
+    // data[25 - 29]: the revision 2 values (in-scatter colour, reflection scale, shore fade depth), written as 0 while
+    // their flags are clear like the ones above.
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER, m_animatedNormal.inScatterColor[0]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER, m_animatedNormal.inScatterColor[1]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER, m_animatedNormal.inScatterColor[2]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE, m_animatedNormal.reflectionScale));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE, m_animatedNormal.shoreFadeDepth));
+
+    // data[30 - 31]
+    writeGPUPadding<4>(data, offset);
 
     assert(offset - oldOffset == kSurfaceMaterialGPUSize);
   }
@@ -1469,7 +1533,7 @@ struct RtTranslucentSurfaceMaterial {
 private:
   void updateCachedHash() {
     static_assert(
-      sizeof(*this) == 96,
+      sizeof(*this) == 144,
       "add new member for hashing if needed: add a MEMBER into the struct + add a VALUE into the list-init"
     );
     struct HashStruct {
@@ -1507,6 +1571,19 @@ private:
       m_samplerFeedbackStamp,
     };
     m_cachedHash = XXH3_64bits(&hashData, sizeof(hashData));
+    // The animated-normal values enter the hash only when a flag is set, so materials without them keep their hash.
+    // The revision 1 part (flags to secondaryScale, 28 bytes) is hashed as revision 1 did, and the revision 2 part only
+    // when one of its flags is set, so a material using revision 1 values only keeps its hash too.
+    static_assert(sizeof(RtTranslucentAnimatedNormal) == 48 && alignof(RtTranslucentAnimatedNormal) == 4 &&
+                  offsetof(RtTranslucentAnimatedNormal, inScatterColor) == 28);
+    if (m_animatedNormal.flags != 0) {
+      m_cachedHash = XXH3_64bits_withSeed(&m_animatedNormal, offsetof(RtTranslucentAnimatedNormal, inScatterColor), m_cachedHash);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_2) != 0) {
+      m_cachedHash = XXH3_64bits_withSeed(&m_animatedNormal.inScatterColor[0],
+                                          sizeof(RtTranslucentAnimatedNormal) - offsetof(RtTranslucentAnimatedNormal, inScatterColor),
+                                          m_cachedHash);
+    }
   }
 
   void updateCachedData() {
@@ -1545,6 +1622,7 @@ private:
   float m_thinWallThickness;
   bool m_useDiffuseLayer;
   uint16_t m_samplerFeedbackStamp;
+  RtTranslucentAnimatedNormal m_animatedNormal;
 
   XXH64_hash_t m_cachedHash;
 

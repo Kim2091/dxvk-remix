@@ -55,13 +55,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frame instead of being traced. Per frame, like `DrawInstance`. Not through
   the bridge (the bridge client leaves the slot null). Not recorded by the API
   recorder. See `docs/RemixApi.md`, "Host particle batches".
-- 2026-12-19: version numbers 1.14 to 1.16 skipped on dev. They are the
+- 2026-12-19: version numbers 1.14 and 1.15 skipped on dev. They are the
   Fallout 4 alpha line's versions (OpenPBR revision 5, instance wind
-  `0x4E56100B`, translucent animated normals `0x4E56100C`), none of which
-  appends a slot. Dev goes from 1.13 to 1.17 so that 1.17 and its slot mean the
-  same on both lines and one plugin binary runs on both. A 1.14 to 1.16 caller
-  gets the 1.9 interface. `0x4E56100B` and `0x4E56100C` are reserved. See
-  `docs/RemixApi.md`, "Version numbers shared with the Fallout 4 line".
+  `0x4E56100B`), neither of which appends a slot. Dev goes from 1.13 to 1.17
+  so that 1.16, 1.17 and the 1.17 slot mean the same on both lines and one
+  plugin binary runs on both. A 1.14 to 1.16 caller gets the 1.9 interface.
+  `0x4E56100B` is reserved. See `docs/RemixApi.md`, "Version numbers shared
+  with the Fallout 4 line".
+- 2026-12-19: version 1.16.0, translucent animated normals. New flat struct
+  `remixapi_MaterialInfoTranslucentAnimatedNormalEXT`
+  (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT` =
+  0x4E56100C, revision 2, body 64 bytes; a 40-byte revision 1 body is read as
+  before) chained on a translucent `remixapi_MaterialInfo`, and
+  `REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_*`: per-material normal intensity,
+  animated-water normal motions and secondary normal scale, each replacing its
+  global `rtx.translucentMaterial` option while its flag is set, and the
+  medium's in-scatter colour, an outside reflection scale and a shore fade
+  depth. Flags 0 renders as without the struct. No interface slot added.
+  Version numbers and struct types are shared with the Fallout 4 runtime line:
+  1.14 and 1.15 add nothing on this line (1.15 is that line's
+  `remixapi_InstanceInfoWindEXT`, 0x4E56100B, reserved here). See `docs/RemixApi.md`,
+  "Translucent animated normals (1.16)" and "Version numbers shared with the
+  Fallout 4 line".
 - 2026-12-19: precipitation game values and weather preset keys, no struct or
   slot changes. `SetGameValue` keys `__precip.scale`, `__precip.wind` (metres
   per second), `__precip.timeScale` and `__precip.amount` drive the raster

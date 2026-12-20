@@ -37,6 +37,7 @@
 #include "rtx/pass/sharc/sharc_integrator_hooks.slangh"
 #include "rtx/pass/sparse_rendering/sparse_rendering.slangh"
 #include "rtx/algorithm/sky_provider.slangh"
+#include "rtx/algorithm/translucent_medium.slangh"
 
 // The [SoftOmm] resolve counter slot of the resolve loop below.
 #undef SOFT_OMM_RESOLVE_PASS_ID
@@ -493,21 +494,19 @@ void integratePathVertex(
     const MemoryPolymorphicSurfaceMaterial memoryPolymorphicSurfaceMaterial = surfaceMaterials[pathState.mediumMaterialIndex];
     const TranslucentSurfaceMaterial translucentSurfaceMaterial = translucentSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
 
-    // Calculate the volume transmittance
+    // Calculate the volume transmittance and the medium's in-scatter (translucent_medium.slangh)
+    // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
+    // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
 
-    vec3 volumeTransmittance;
+    bool hasInScatter;
+    vec3 inScatter;
+    const vec3 volumeTransmittance = translucentMediumEvalSegment(
+      translucentSurfaceMaterial, rayInteractionHasHit(rayInteraction), rayInteraction.hitDistance,
+      /*applyShoreFade=*/ false, hasInScatter, inScatter);
 
-    if (rayInteractionHasHit(rayInteraction))
+    if (hasInScatter)
     {
-      volumeTransmittance = translucentSurfaceMaterialEvalVolumeTransmittance(
-        translucentSurfaceMaterial, rayInteraction.hitDistance);
-    }
-    else
-    {
-      // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
-      // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
-      volumeTransmittance = translucentSurfaceMaterialEvalInfiniteVolumeTransmittance(
-        translucentSurfaceMaterial);
+      accumulateRadiance(pathState, inScatter);
     }
 
     accumulateThroughput(pathState, volumeTransmittance);

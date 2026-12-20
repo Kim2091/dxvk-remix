@@ -46,6 +46,33 @@ f16vec3 translucentSurfaceMaterialInteractionResolveTransmittanceColor(f16vec3 t
   return gammaToLinear(transmittanceColor);
 }
 
+// Returns the material's normal intensity (remixapi_MaterialInfoTranslucentAnimatedNormalEXT).
+// Returns rtx.translucentMaterial.normalIntensity when the material has none.
+float translucentSurfaceMaterialNormalIntensity(TranslucentSurfaceMaterial translucentSurfaceMaterial)
+{
+  return (translucentSurfaceMaterial.animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY) != 0
+    ? float(translucentSurfaceMaterial.animatedNormalIntensity)
+    : cb.translucentMaterialArgs.normalIntensity;
+}
+
+// Returns the material's reflection scale (remixapi_MaterialInfoTranslucentAnimatedNormalEXT revision 2).
+// Returns 1 when the material has none.
+float translucentSurfaceMaterialReflectionScale(TranslucentSurfaceMaterial translucentSurfaceMaterial)
+{
+  return (translucentSurfaceMaterial.animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE) != 0
+    ? float(translucentSurfaceMaterial.reflectionScale)
+    : 1.0f;
+}
+
+// Returns the Fresnel reflectance of the outer boundary with the material's reflection scale applied. Only a ray
+// arriving from outside the medium is scaled; from inside (total internal reflection included) it stays physical.
+// With a reflection scale of 1 (every material without one) the value is returned exactly as it came in.
+float translucentSurfaceMaterialInteractionScaleOutsideFresnel(
+  TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteraction, bool insideMedium, float fresnel)
+{
+  return insideMedium ? fresnel : fresnel * translucentSurfaceMaterialInteraction.reflectionScale;
+}
+
 // Translucent Surface Material Interaction Functions
 
 TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreate(
@@ -78,17 +105,29 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
     // The UV as it was before applying a spritesheet (in 0-1 space).
     const vec2 uvPreSpritesheet = frac(surfaceInteraction.textureCoordinates * vec2(surface.spriteSheetCols, surface.spriteSheetRows));
 
+    // The material's own motions and secondary scale replace the global ones while their flags are set.
+    const uint animatedNormalFlags = translucentSurfaceMaterial.animatedNormalFlags;
+    const bool materialMotion = (animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION) != 0;
+    const vec2 primaryMotion = materialMotion
+      ? vec2(translucentSurfaceMaterial.animatedPrimaryNormalMotionU, translucentSurfaceMaterial.animatedPrimaryNormalMotionV)
+      : cb.translucentMaterialArgs.animatedWaterPrimaryNormalMotion;
+    const vec2 secondaryMotion = materialMotion
+      ? vec2(translucentSurfaceMaterial.animatedSecondaryNormalMotionU, translucentSurfaceMaterial.animatedSecondaryNormalMotionV)
+      : cb.translucentMaterialArgs.animatedWaterSecondaryNormalMotion;
+
     // The texcoords with primary motion applied, put back into spritesheet space.
-    const vec2 primaryUV = uvBias + uvSize *(frac(uvPreSpritesheet + cb.timeSinceStartSeconds * cb.translucentMaterialArgs.animatedWaterPrimaryNormalMotion));
+    const vec2 primaryUV = uvBias + uvSize *(frac(uvPreSpritesheet + cb.timeSinceStartSeconds * primaryMotion));
 
     // Take a second sample before taking the primary, so that we don't have to keep the secondary UV around.
     // Use a lod bias now and a different texcoord velocity to make it a second 'layer' of normals.
     // An optional UV scale for the secondary sample. It scales the raw (pre-frac) texcoord so a non-integer scale
     // stays seamless across tile borders. Spritesheets keep the unscaled path.
-    const float secondaryScale = cb.translucentMaterialArgs.animatedWaterSecondaryNormalScale;
+    const float secondaryScale = (animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE) != 0
+      ? float(translucentSurfaceMaterial.animatedSecondaryNormalScale)
+      : cb.translucentMaterialArgs.animatedWaterSecondaryNormalScale;
     const bool scaleSecondary = secondaryScale != 1.0f && surface.spriteSheetCols <= 1 && surface.spriteSheetRows <= 1;
     const vec2 secondaryBaseUV = scaleSecondary ? surfaceInteraction.textureCoordinates * secondaryScale : uvPreSpritesheet;
-    const vec2 secondaryUV = uvBias + uvSize *(frac(secondaryBaseUV + cb.timeSinceStartSeconds * cb.translucentMaterialArgs.animatedWaterSecondaryNormalMotion));
+    const vec2 secondaryUV = uvBias + uvSize *(frac(secondaryBaseUV + cb.timeSinceStartSeconds * secondaryMotion));
     const float lodBias = cb.translucentMaterialArgs.animatedWaterSecondaryNormalLodBias;
 
     // The ray-cone footprint is in primary-UV units, so it is scaled with the texcoords for the secondary
@@ -119,12 +158,13 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
 
   if (normalLoaded)
   {
+    const float normalIntensity = translucentSurfaceMaterialNormalIntensity(translucentSurfaceMaterial);
     // Note: Using f16 from texture to decode from is fine as the original texture is only 8 bits of precision.
-    vec3 tangentNormal = unsignedOctahedralToHemisphereDirection(vec2(normalSample.xy), cb.translucentMaterialArgs.normalIntensity);
+    vec3 tangentNormal = unsignedOctahedralToHemisphereDirection(vec2(normalSample.xy), normalIntensity);
 
     if (secondNormalLoaded)
     {
-      const vec3 tangentNormal2 = unsignedOctahedralToHemisphereDirection(vec2(secondNormalSample.xy), cb.translucentMaterialArgs.normalIntensity);
+      const vec3 tangentNormal2 = unsignedOctahedralToHemisphereDirection(vec2(secondNormalSample.xy), normalIntensity);
 
       // Two steep samples can blend to a normal below the surface, which every translucent lobe rejects as black.
       // Keep the blend in the upper hemisphere.
@@ -190,6 +230,7 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
   }
   translucentSurfaceMaterialInteraction.normalDetail = float(1.0 - dot(float3(translucentSurfaceMaterialInteraction.shadingNormal), float3(surfaceInteraction.geometryNormal)));
   translucentSurfaceMaterialInteraction.baseReflectivity = translucentSurfaceMaterial.baseReflectivity;
+  translucentSurfaceMaterialInteraction.reflectionScale = translucentSurfaceMaterialReflectionScale(translucentSurfaceMaterial);
   translucentSurfaceMaterialInteraction.refractiveIndex = translucentSurfaceMaterial.refractiveIndex;
 
   translucentSurfaceMaterialInteraction.transmittanceColor = transmittanceColor;
@@ -231,6 +272,7 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
   translucentSurfaceMaterialInteraction.transmittanceColor = polymorphicSurfaceMaterialInteraction.vdata0;
   translucentSurfaceMaterialInteraction.diffuseColor = polymorphicSurfaceMaterialInteraction.vdata1;
   translucentSurfaceMaterialInteraction.baseReflectivity = polymorphicSurfaceMaterialInteraction.fdata0;
+  translucentSurfaceMaterialInteraction.reflectionScale = polymorphicSurfaceMaterialInteraction.fdata5;
   translucentSurfaceMaterialInteraction.refractiveIndex = polymorphicSurfaceMaterialInteraction.fdata1;
   translucentSurfaceMaterialInteraction.thicknessOrMeasurementDistance = polymorphicSurfaceMaterialInteraction.fdata2;
   translucentSurfaceMaterialInteraction.diffuseOpacity = polymorphicSurfaceMaterialInteraction.fdata3;
@@ -281,6 +323,12 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
   translucentSurfaceMaterialInteraction.normalDetail = 0.0f;
   translucentSurfaceMaterialInteraction.baseReflectivity =
     gBufferMemoryPolymorphicSurfaceMaterialInteraction.baseReflectivity.x;
+  // The G-buffer keeps the reflection scale as baseReflectivity.y = baseReflectivity x scale (the shore fade included),
+  // see gBufferMemoryPolymorphicSurfaceMaterialInteractionCreateInternal. Without a scale .y equals .x, so this is exactly 1.
+  const float encodedBaseReflectivity = float(gBufferMemoryPolymorphicSurfaceMaterialInteraction.baseReflectivity.x);
+  translucentSurfaceMaterialInteraction.reflectionScale = encodedBaseReflectivity > 0.0f
+    ? float(gBufferMemoryPolymorphicSurfaceMaterialInteraction.baseReflectivity.y) / encodedBaseReflectivity
+    : 1.0f;
   translucentSurfaceMaterialInteraction.refractiveIndex = translucentSurfaceMaterial.refractiveIndex;
   translucentSurfaceMaterialInteraction.sourceSurfaceMaterialIndex = sourceSurfaceMaterialIndex;
   translucentSurfaceMaterialInteraction.thicknessOrMeasurementDistance =
@@ -378,6 +426,7 @@ SurfaceMaterialInteractionLobeSample translucentSurfaceMaterialInteractionCalcLo
     // Note: Fine to use evalTranslucentSchlickFresnel here as the influence of TIR on the function will never have to be taken into account due to being outside
     // the medium.
     fresnel = evalTranslucentSchlickFresnel(translucentSurfaceMaterialInteraction.baseReflectivity, normalDotOutputDirection);
+    fresnel = translucentSurfaceMaterialInteractionScaleOutsideFresnel(translucentSurfaceMaterialInteraction, false, fresnel);
   }
 
   // Calculate lobe probabilities
@@ -515,8 +564,10 @@ SurfaceMaterialInteractionSample translucentSurfaceMaterialInteractionCalcSpecul
 
   // Calculate the fresnel of the sample
 
-  const float outsideFresnel = evalTranslucentSchlickFresnelTIR(
-    translucentSurfaceMaterialInteraction.baseReflectivity, outsideRelativeRefractiveIndex, abs(outputDirectionDotMicrofacetNormal));
+  const float outsideFresnel = translucentSurfaceMaterialInteractionScaleOutsideFresnel(
+    translucentSurfaceMaterialInteraction, insideMedium,
+    evalTranslucentSchlickFresnelTIR(
+      translucentSurfaceMaterialInteraction.baseReflectivity, outsideRelativeRefractiveIndex, abs(outputDirectionDotMicrofacetNormal)));
   const float insideFresnel = evalTranslucentSchlickFresnelTIR(
     translucentSurfaceMaterialInteraction.baseReflectivity, insideRelativeRefractiveIndex, refractedDirectionDotMicrofacetNormal);
 
@@ -616,8 +667,10 @@ SurfaceMaterialInteractionSample translucentSurfaceMaterialInteractionCalcSpecul
   // Calculate the fresnel of the sample
   // Note: This is done in advance to determine TIR before BRDF/BTDF evaluation
 
-  const float outsideFresnel = evalTranslucentSchlickFresnelTIR(
-    translucentSurfaceMaterialInteraction.baseReflectivity, outsideRelativeRefractiveIndex, outputDirectionDotMicrofacetNormal);
+  const float outsideFresnel = translucentSurfaceMaterialInteractionScaleOutsideFresnel(
+    translucentSurfaceMaterialInteraction, insideMedium,
+    evalTranslucentSchlickFresnelTIR(
+      translucentSurfaceMaterialInteraction.baseReflectivity, outsideRelativeRefractiveIndex, outputDirectionDotMicrofacetNormal));
   const float insideFresnel = evalTranslucentSchlickFresnelTIR(
     translucentSurfaceMaterialInteraction.baseReflectivity, insideRelativeRefractiveIndex, refractedDirectionDotMicrofacetNormal);
 
@@ -830,8 +883,10 @@ SurfaceMaterialInteractionPSRSample translucentSurfaceMaterialInteractionCalcPSR
 
   // Calculate the fresnel of the sample
 
-  const float outsideFresnel = evalTranslucentSchlickFresnelTIR(
-    translucentSurfaceMaterialInteraction.baseReflectivity, outsideRelativeRefractiveIndex, abs(outputDirectionDotMicrofacetNormal));
+  const float outsideFresnel = translucentSurfaceMaterialInteractionScaleOutsideFresnel(
+    translucentSurfaceMaterialInteraction, insideMedium,
+    evalTranslucentSchlickFresnelTIR(
+      translucentSurfaceMaterialInteraction.baseReflectivity, outsideRelativeRefractiveIndex, abs(outputDirectionDotMicrofacetNormal)));
   const float insideFresnel = evalTranslucentSchlickFresnelTIR(
     translucentSurfaceMaterialInteraction.baseReflectivity, insideRelativeRefractiveIndex, refractedDirectionDotMicrofacetNormal);
 
@@ -972,8 +1027,10 @@ SurfaceMaterialInteractionPSRSample translucentSurfaceMaterialInteractionCalcPSR
   // Calculate the fresnel of the sample
   // Note: This is done in advance to determine TIR before BRDF/BTDF evaluation
 
-  const float outsideFresnel = evalTranslucentSchlickFresnelTIR(
-    translucentSurfaceMaterialInteraction.baseReflectivity, outsideRelativeRefractiveIndex, outputDirectionDotMicrofacetNormal);
+  const float outsideFresnel = translucentSurfaceMaterialInteractionScaleOutsideFresnel(
+    translucentSurfaceMaterialInteraction, insideMedium,
+    evalTranslucentSchlickFresnelTIR(
+      translucentSurfaceMaterialInteraction.baseReflectivity, outsideRelativeRefractiveIndex, outputDirectionDotMicrofacetNormal));
   const float insideFresnel = evalTranslucentSchlickFresnelTIR(
     translucentSurfaceMaterialInteraction.baseReflectivity, insideRelativeRefractiveIndex, refractedDirectionDotMicrofacetNormal);
 

@@ -3527,6 +3527,21 @@ namespace dxvk {
     trackTexture(translucentMaterialData.getTransmittanceTexture(), transmittanceTextureIndex, hasTexcoords, true, &samplerFeedbackStamp);
     trackTexture(translucentMaterialData.getEmissiveColorTexture(), emissiveColorTextureIndex, hasTexcoords, true, &samplerFeedbackStamp);
 
+    RtTranslucentAnimatedNormal animatedNormal;
+    animatedNormal.flags = translucentMaterialData.getAnimatedNormalFlags();
+    animatedNormal.intensity = translucentMaterialData.getAnimatedNormalIntensity();
+    animatedNormal.primaryMotion[0] = translucentMaterialData.getAnimatedNormalPrimaryMotionU();
+    animatedNormal.primaryMotion[1] = translucentMaterialData.getAnimatedNormalPrimaryMotionV();
+    animatedNormal.secondaryMotion[0] = translucentMaterialData.getAnimatedNormalSecondaryMotionU();
+    animatedNormal.secondaryMotion[1] = translucentMaterialData.getAnimatedNormalSecondaryMotionV();
+    animatedNormal.secondaryScale = translucentMaterialData.getAnimatedNormalSecondaryScale();
+    const Vector3 inScatterColor = translucentMaterialData.getInScatterColor();
+    animatedNormal.inScatterColor[0] = inScatterColor.x;
+    animatedNormal.inScatterColor[1] = inScatterColor.y;
+    animatedNormal.inScatterColor[2] = inScatterColor.z;
+    animatedNormal.reflectionScale = translucentMaterialData.getReflectionScale();
+    animatedNormal.shoreFadeDepth = translucentMaterialData.getShoreFadeDepth();
+
     return RtTranslucentSurfaceMaterial{
       normalTextureIndex,
       transmittanceTextureIndex,
@@ -3541,7 +3556,8 @@ namespace dxvk {
       translucentMaterialData.getThinWallThickness(),
       translucentMaterialData.getEnableDiffuseLayer(),
       samplerIndex,
-      samplerFeedbackStamp
+      samplerFeedbackStamp,
+      animatedNormal
     };
   }
 

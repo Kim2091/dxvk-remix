@@ -76,6 +76,7 @@ namespace pnext::detail {
     remixapi_MaterialInfo,
     remixapi_MaterialInfoPortalEXT,
     remixapi_MaterialInfoTranslucentEXT,
+    remixapi_MaterialInfoTranslucentAnimatedNormalEXT,
     remixapi_MaterialInfoOpaqueEXT,
     remixapi_MaterialInfoOpaqueSubsurfaceEXT,
     remixapi_MaterialInfoOpaqueSpecGlossEXT,
@@ -120,6 +121,7 @@ namespace pnext::detail {
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfo                   > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoPortalEXT          > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PORTAL_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoTranslucentEXT     > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
+  template<> inline constexpr auto ToEnum< remixapi_MaterialInfoTranslucentAnimatedNormalEXT > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoOpaqueEXT          > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoOpaqueSubsurfaceEXT> = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SUBSURFACE_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoOpaqueSpecGlossEXT > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SPEC_GLOSS_EXT;
@@ -162,6 +164,7 @@ namespace pnext::detail {
   template< typename T > struct Root                                         { using Type = T; /* by default, a root is self */ };
   template<>           struct Root< remixapi_MaterialInfoPortalEXT          >{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoTranslucentEXT     >{ using Type = remixapi_MaterialInfo;              };
+  template<>           struct Root< remixapi_MaterialInfoTranslucentAnimatedNormalEXT >{ using Type = remixapi_MaterialInfo;    };
   template<>           struct Root< remixapi_MaterialInfoOpaqueEXT          >{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoOpaqueSubsurfaceEXT>{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoOpaqueSpecGlossEXT >{ using Type = remixapi_MaterialInfo;              };

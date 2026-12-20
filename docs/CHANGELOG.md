@@ -56,6 +56,13 @@ Meshes refreshed every frame with `remixapi_MeshInfoRefreshGeometryEXT` (game pa
 - Commits: this PR.
 - Docs: [RemixApi-Performance.md](RemixApi-Performance.md)
 
+### Per-material water waves, flow and look (Remix API 1.16)
+Every animated water surface in a scene shared one normal strength, one flow and one second-layer scale, and path-traced water only absorbed, reflected with full Fresnel and cut a hard line at every step of the bed. A host can now chain `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` (revision 2) on a translucent material to give it its own normal intensity, normal motions and second-layer scale (each replacing its global option while its flag is set), and an in-scatter colour lit by the sky straight up, a reflection scale and a shore fade depth (one short probe ray per visible pixel of that material). Without the struct, or with flags 0, the picture and the material keys are unchanged.
+- Options: none added. The per-material values replace `rtx.translucentMaterial.normalIntensity`, `animatedWaterPrimaryNormalMotion`, `animatedWaterSecondaryNormalMotion` and `animatedWaterSecondaryNormalScale` for materials that set them.
+- API: version 1.16, a struct only, no slot. The number is the Fallout 4 line's, as with 1.17 above; 1.15 (instance wind) stays reserved.
+- Commits: ported from the Fallout 4 line (1cb5444c9b5, 2a3b9b4622f, ccef66dfa52, 0e98dc4dafc, 7db5c09a7b1, b272ca8ecce).
+- Docs: [RemixApi.md](RemixApi.md), "Translucent animated normals (1.16)" and "Version numbers shared with the Fallout 4 line"
+
 ### Fix: more DXGI start-up hangs go to the system DXGI
 Builds on the start-up hang fix below (#126). The system dxgi.dll is now loaded from System32 (never the game folder's forwarder) before the Vulkan instance is created, so a driver's DXGI call under the Windows loader lock never has to load it while another thread waits. CreateDXGIFactory, CreateDXGIFactory1 and CreateDXGIFactory2 each call the matching system export, and CreateDXGIFactory2 calls with the driver-internal flag `0x80000000` always go to the system DXGI, which the log says once.
 - Options: none.

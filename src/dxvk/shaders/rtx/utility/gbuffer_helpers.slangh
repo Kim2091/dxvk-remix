@@ -200,6 +200,10 @@ PolymorphicSurfaceMaterialInteraction polymorphicSurfaceMaterialInteractionReadF
   memory.data1 = data1Texture[position].x;
 
   PolymorphicSurfaceMaterialInteraction polymorphicSurfaceMaterialInteraction = polymorphicSurfaceMaterialInteractionCreate(memory);
+  // The subsurface fields below share fdata5 with a translucent surface's reflection scale
+  // (polymorphicSurfaceMaterialInteractionCreateInternal), which is put back after them.
+  const float translucentReflectionScale = polymorphicSurfaceMaterialInteraction.fdata5;
+
   if (cb.sssArgs.enableThinOpaque || cb.sssArgs.enableDiffusionProfile)
   {
 #ifndef VISIBILITY_CORE_MATERIAL
@@ -223,6 +227,11 @@ PolymorphicSurfaceMaterialInteraction polymorphicSurfaceMaterialInteractionReadF
     polymorphicSurfaceMaterialInteraction.i32data1 = 0;
     polymorphicSurfaceMaterialInteraction.bdata1 = 0;
     polymorphicSurfaceMaterialInteraction.bdata2 = 0;
+  }
+
+  if (polymorphicSurfaceMaterialInteraction.type == surfaceMaterialTypeTranslucent)
+  {
+    polymorphicSurfaceMaterialInteraction.fdata5 = translucentReflectionScale;
   }
 
 #if OPAQUE_MATERIAL_BSDF_LAYERS

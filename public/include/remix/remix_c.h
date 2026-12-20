@@ -193,9 +193,10 @@ extern "C" {
     REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_SPECULAR_OCCLUSION_EXT = 0x4E561009,
     // Added in 1.12.
     REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPEN_PBR_EXT           = 0x4E56100A,
-    // 0x4E56100B (instance wind, 1.15) and 0x4E56100C (translucent animated normals, 1.16) are taken on the Fallout 4
-    // alpha line, which shares this numbering; never give them to another struct here. See docs/RemixApi.md,
-    // "Version numbers shared with the Fallout 4 line".
+    // Added in 1.16.
+    REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT = 0x4E56100C,
+    // 0x4E56100B (instance wind, 1.15) is taken on the Fallout 4 alpha line, which shares this numbering; never give
+    // it to another struct here. See docs/RemixApi.md, "Version numbers shared with the Fallout 4 line".
     // Added in 1.17. It holds a pointer and does not cross the bridge.
     REMIXAPI_STRUCT_TYPE_PARTICLE_BATCH_INFO                  = 0x4E560020,
     // Added in 1.17. A flat struct.
@@ -642,6 +643,59 @@ extern "C" {
     float               thinWallThickness_value;
     remixapi_Bool       useDiffuseLayer;
   } remixapi_MaterialInfoTranslucentEXT;
+
+  // Flags of remixapi_MaterialInfoTranslucentAnimatedNormalEXT. Each set bit makes the material use its own value
+  // instead of a global setting. Other bits are reserved and must be 0.
+  // normalIntensity replaces rtx.translucentMaterial.normalIntensity.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY 0x1u
+  // primaryNormalMotion and secondaryNormalMotion replace rtx.translucentMaterial.animatedWaterPrimaryNormalMotion and
+  // rtx.translucentMaterial.animatedWaterSecondaryNormalMotion.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION           0x2u
+  // secondaryNormalScale replaces rtx.translucentMaterial.animatedWaterSecondaryNormalScale.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE  0x4u
+  // Revision 2. The material's thick medium scatters sky light back toward the viewer: over a path of length d through
+  // the medium it adds inScatterColor x sky light x (1 - T(d)), T being the medium's transmittance. The sky light is the
+  // zenith radiance of the scene's sky (dome light, sky provider or rasterized sky probe), so the scattered light follows
+  // time of day and weather and is dark where the sky is dark. No global setting is replaced: without the flag the
+  // medium only absorbs, as before.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER       0x8u
+  // Revision 2. The Fresnel reflectance seen from outside the material is multiplied by reflectionScale; the
+  // transmission becomes 1 - Fresnel x reflectionScale, so no energy is created. Without the flag the scale is 1.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE 0x10u
+  // Revision 2. Shore fade: where the first opaque surface behind a camera-visible point of the material is closer than
+  // shoreFadeDepth (world units, measured along the surface's inward geometry normal), the normal map, the reflection,
+  // the absorption and the in-scatter fade out toward that surface, by smoothstep(0, shoreFadeDepth, distance). Costs
+  // one short ray per camera-visible pixel of the material, and nothing without the flag.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE       0x20u
+
+  // Valid only if remixapi_MaterialInfo contains remixapi_MaterialInfoTranslucentEXT in its pNext chain. Per-material
+  // values for the translucent material's normal map and its animated-water layers, so that water bodies of one scene
+  // can have their own wave strength, flow and layer scale. Each value applies only while its flag is set; a field
+  // whose flag is clear is ignored and the material uses the global setting, so a zero-initialised struct has no effect.
+  // The motion and the secondary scale apply only where the animated-water path runs: the surface is in the
+  // AnimatedWater category and rtx.translucentMaterial.animatedWaterEnable is on. normalIntensity applies to every
+  // normal-mapped surface of the material. Revision 2 adds the medium's look (in-scatter, reflection scale, shore fade),
+  // for thick translucent materials such as water; each again only while its flag is set. The values reach the GPU as
+  // 16-bit floats. Read by a runtime whose QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...) reports revision 1
+  // or later; a revision 1 runtime reads the revision 1 fields of a revision 2 body and ignores the rest, and other
+  // runtimes ignore the struct. A revision 2 runtime reads a revision 1 body (bodySize 40) as before.
+  // A flat struct (docs/api-vnext-design.md, section 3.5). Added in 1.16, revision 2 in 1.16.
+  typedef struct remixapi_MaterialInfoTranslucentAnimatedNormalEXT {
+    remixapi_StructType sType;                    // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT
+    void*               pNext;
+    uint32_t            bodySize;                 // 40 for revision 1, 64 for revision 2
+    uint32_t            revision;                 // 1 or 2
+    uint32_t            flags;                    // REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_*
+    float               normalIntensity;          // [0, 16], the strength of the decoded normal (1 = as stored)
+    float               primaryNormalMotion[2];   // [-16, 16], UV per second of the first normal sample
+    float               secondaryNormalMotion[2]; // [-16, 16], UV per second of the second normal sample
+    float               secondaryNormalScale;     // [1/64, 64], UV scale of the second sample relative to the first
+    uint32_t            reserved;                 // 0
+    float               inScatterColor[3];        // revision 2: [0, 64] per channel, linear, multiplies the zenith sky light
+    float               reflectionScale;          // revision 2: [0, 1], multiplies the Fresnel reflectance seen from outside
+    float               shoreFadeDepth;           // revision 2: [0, 65504] world units, 0 = no fade
+    uint32_t            reserved2;                // revision 2: 0
+  } remixapi_MaterialInfoTranslucentAnimatedNormalEXT;
 
   typedef struct remixapi_MaterialInfoPortalEXT {
     remixapi_StructType sType;

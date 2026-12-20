@@ -84,6 +84,19 @@ namespace dxvk {
                   "The body of a flat struct is the same on x86 and x64");
     static_assert(sizeof(remixapi_MaterialInfoOpenPbrEXT) - offsetof(remixapi_MaterialInfoOpenPbrEXT, bodySize) == 104,
                   "The body of a flat struct is the same on x86 and x64");
+    static_assert(sizeof(remixapi_MaterialInfoTranslucentAnimatedNormalEXT) -
+                  offsetof(remixapi_MaterialInfoTranslucentAnimatedNormalEXT, bodySize) == remix_material::kTranslucentAnimatedNormalBodyRevision2,
+                  "The body of a flat struct is the same on x86 and x64");
+    static_assert(offsetof(remixapi_MaterialInfoTranslucentAnimatedNormalEXT, inScatterColor) -
+                  offsetof(remixapi_MaterialInfoTranslucentAnimatedNormalEXT, bodySize) == remix_material::kTranslucentAnimatedNormalBodyRevision1,
+                  "The revision 2 fields follow the revision 1 body");
+    static_assert(REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY == TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY &&
+                  REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION == TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION &&
+                  REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE == TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE &&
+                  REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER == TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER &&
+                  REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE == TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE &&
+                  REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE == TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE,
+                  "The animated-normal flags reach the shader as they are");
 
     // The textures each material made, by material hash, and how many materials hold each made texture. A texture
     // under a key that the caller gave may be held by several materials. The command stream fills both, and Shutdown
@@ -394,6 +407,24 @@ namespace dxvk {
           constexpr uint32_t kBody = uint32_t(sizeof(remixapi_MaterialInfoSpecularOcclusionEXT) -
                                               offsetof(remixapi_MaterialInfoSpecularOcclusionEXT, bodySize));
           return ext->bodySize >= kBody && ext->revision >= 1 ? ext : nullptr;
+        }
+        if (h->sType == REMIXAPI_STRUCT_TYPE_NONE) {
+          break;
+        }
+      }
+      return nullptr;
+    }
+
+    const remixapi_MaterialInfoTranslucentAnimatedNormalEXT* findTranslucentAnimatedNormal(const void* pNext) {
+      struct Header { remixapi_StructType sType; void* pNext; };
+      uint32_t walked = 0;
+      for (const Header* h = static_cast<const Header*>(pNext); h != nullptr && walked < remixapi_discovery::kMaxChainLength;
+           h = static_cast<const Header*>(h->pNext), ++walked) {
+        if (h->sType == REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT) {
+          const auto* ext = reinterpret_cast<const remixapi_MaterialInfoTranslucentAnimatedNormalEXT*>(h);
+          // A revision 1 body (40 bytes) is enough; its revision 2 fields are then read as absent
+          // (translucentAnimatedNormalHasRevision2).
+          return translucentAnimatedNormalBodyAccepted(*ext) ? ext : nullptr;
         }
         if (h->sType == REMIXAPI_STRUCT_TYPE_NONE) {
           break;
