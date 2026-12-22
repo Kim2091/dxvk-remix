@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-22
 
+### Fix: a DLSS or Ray Reconstruction that cannot start no longer leaves the picture unwritten
+A failed start of DLSS or DLSS Ray Reconstruction, which mostly happens when video memory is nearly full, was only written to the log: the runtime kept the empty context, so the final image stayed unwritten on every frame. Both now report a failed start and a failed frame, and the runtime switches once to FSR, then XeSS, then TAA-U, whichever works. The DLSS quality mode is not lowered. The frame that fails shows the rendered image stretched to the output size. There is no new attempt on every frame, because each failed start keeps memory inside NGX. DLSS starts again when the user changes the DLSS preset or restarts the game. The log and both menus say which feature failed, what runs instead, and whether video memory was nearly full. Port of part of upstream `f664a3e9fc8`.
+- Options: none.
+- Commits: branch `fix/20261222-dlss-start-failure`.
+- Tests: `tests/rtx/unit/test_upscaler_fallback.cpp`.
+
 ### Fix: video memory blocks are 32 MiB, scene content gets its own memory from 4 MiB, empty blocks go back faster near the limit
 With the fixes above, a tester log still showed driver usage over the budget made of free space inside blocks in every block kind, not of content: a 128 MiB block goes back to the driver only when all of it is empty. Device-local blocks are now 32 MiB (the size scene-content, geometry and micromap blocks already had), scene content gets memory of its own from 4 MiB instead of 8 MiB, and while driver usage is above `rtx.vramBudget.highPercent`, up to 4 spare empty blocks go back every 10 frames instead of 2 every 60. Driver usage alone still never lowers quality or asks the host to release content. This changes memory behaviour for every game: more, smaller driver allocations (each own allocation stays under the guard that keeps half of the driver's allocation limit in reserve), less memory held in partly used blocks.
 - Options: default changed `dxvk.deviceLocalMemoryChunkSizeMB` 128 → 32; default changed `rtx.vramBudget.ownMemoryMinSizeMB` 8 → 4. A game that wants the old behaviour sets `dxvk.deviceLocalMemoryChunkSizeMB = 128` and `rtx.vramBudget.ownMemoryMinSizeMB = 8`. Preset-independent: it changes where memory comes from, not quality.
