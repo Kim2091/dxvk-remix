@@ -83,15 +83,34 @@ GameOverlay::GameOverlay(const char* className, ImGUI* pImgui)
 }
 
 GameOverlay::~GameOverlay() {
+  stop();
+}
+
+void GameOverlay::stop() {
   m_running.store(false);
-  
-  if (m_hwnd) {
-    PostMessageW(m_hwnd, WM_CLOSE, 0, 0);
+
+  if (!m_thread.joinable()) {
+    return;
   }
 
-  if (m_thread.joinable()) {
-    m_thread.join();
-  }
+  // The overlay thread may be sending a message to a window of this thread, usually the game's. A plain join would then
+  // never return, so sent messages are let through. Posted messages stay queued for the game.
+  constexpr DWORD kRepostIntervalMs = 100;
+  HANDLE threadHandle = m_thread.native_handle();
+  DWORD waitResult;
+  do {
+    if (HWND overlayHwnd = m_hwnd) {
+      PostMessageW(overlayHwnd, WM_CLOSE, 0, 0);
+    }
+    waitResult = MsgWaitForMultipleObjectsEx(1, &threadHandle, kRepostIntervalMs, QS_SENDMESSAGE, 0);
+    if (waitResult == WAIT_OBJECT_0 + 1) {
+      MSG msg;
+      PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+    }
+  } while (waitResult == WAIT_OBJECT_0 + 1 || waitResult == WAIT_TIMEOUT);
+
+  m_thread.join();
+  m_hwnd = nullptr;
 }
 
 void GameOverlay::show() {

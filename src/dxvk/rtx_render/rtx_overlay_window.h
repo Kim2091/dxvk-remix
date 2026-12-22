@@ -55,6 +55,10 @@ namespace fork_hooks {
     GameOverlay(const char* className, class ImGUI* pImgui);
     ~GameOverlay();
 
+    // Closes the overlay window and ends its thread. Does nothing when the thread never ran or has ended.
+    // Runs messages that other threads send to the caller's windows while it waits.
+    void stop();
+
     HWND hwnd() const {  return m_hwnd; }
 
     void update(HWND gameHwnd);
