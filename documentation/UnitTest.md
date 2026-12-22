@@ -14,6 +14,7 @@ These tests currently focus on the important SSE operations and math algorithms 
 - It is essential that the unit tests offer complete coverage. This requires a carefully design of the test data to cover every possible branch and scenario. Make sure the expected result are correct. Moreover, for ease of debugging, put comments with details about each test.
 - In cases where a test fails to deliver the expected outcome, it is important to do error handling and descriptive logging.
 - The tests run in CI on a runner without a GPU, in the debug, debugoptimized and release builds. A test must not need a Vulkan device, and its asserts must hold in all three builds.
+- A test that cannot do without a Vulkan device includes `test_gpu.h` and ends with `test_gpu::skip()` unless `DXVK_GPU_TESTS=1` is set, so CI reports it as skipped. Run `test_device_teardown` and `test_d3d9_device_recreation` this way after a change to what the device creates or destroys.
 
 ## Running Locally
 

@@ -110,6 +110,11 @@ namespace dxvk {
     virtual void onDestroy() {
     }
 
+    // Returns how many common device objects exist in this process, over all devices.
+    static uint32_t liveCount() {
+      return s_checkValue.load();
+    }
+
     DxvkDevice* device() const {
       return m_device;
     }

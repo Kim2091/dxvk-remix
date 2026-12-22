@@ -299,6 +299,18 @@ namespace dxvk {
     void notifyHeapMemoryFree(
             uint32_t            heap,
             VkDeviceSize        bytes);
+
+    /**
+     * \brief Memory that the devices of this adapter have allocated and not freed
+     *
+     * Unlike \ref getMemoryHeapInfo, this does not count what the driver and the vendor libraries allocate.
+     * It is zero while no device exists.
+     * \param [in] heap Memory heap index
+     * \returns Allocated bytes
+     */
+    VkDeviceSize allocatedDeviceMemory(uint32_t heap) const {
+      return m_heapAlloc[heap].load();
+    }
     
     /**
      * \brief Tests if the driver matches certain criteria

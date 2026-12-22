@@ -442,4 +442,17 @@ exe = executable('test_usd_detail_layers', files('test_usd_detail_layers.cpp'),
 test('test_usd_detail_layers', exe, env: test_env)
 tests += exe
 
+# Tests that need a Vulkan device (test_gpu.h). They are skipped unless DXVK_GPU_TESTS=1 is set.
+# The shared device, created and destroyed several times without a D3D frontend.
+exe = executable('test_device_teardown', files('test_device_teardown.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_device_teardown', exe, env: test_env, timeout : 1800)
+tests += exe
+
+# D3D9 devices of the built d3d9.dll, created, used and released several times in one process.
+exe = executable('test_d3d9_device_recreation', files('test_d3d9_device_recreation.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, cpp_args : [ test_d3d9_dll_define ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_d3d9_device_recreation', exe, env: test_env, args: d3d9_dll.full_path(), depends: d3d9_dll, timeout : 1800)
+tests += exe
+
 alias_target('unit_tests', tests)

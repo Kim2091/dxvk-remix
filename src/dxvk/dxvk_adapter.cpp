@@ -1452,16 +1452,14 @@ namespace dxvk {
   void DxvkAdapter::notifyHeapMemoryAlloc(
           uint32_t            heap,
           VkDeviceSize        bytes) {
-    if (!m_hasMemoryBudget)
-      m_heapAlloc[heap] += bytes;
+    m_heapAlloc[heap] += bytes;
   }
 
 
   void DxvkAdapter::notifyHeapMemoryFree(
           uint32_t            heap,
           VkDeviceSize        bytes) {
-    if (!m_hasMemoryBudget)
-      m_heapAlloc[heap] -= bytes;
+    m_heapAlloc[heap] -= bytes;
   }
 
 
