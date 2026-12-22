@@ -216,7 +216,15 @@ namespace dxvk {
     }
   }
 
-  DxvkPathtracerIntegrateDirect::DxvkPathtracerIntegrateDirect(DxvkDevice* device) : CommonDeviceObject(device) {
+  DxvkPathtracerIntegrateDirect::DxvkPathtracerIntegrateDirect(DxvkDevice* device)
+    : CommonDeviceObject(device)
+    , m_events([this](const ResizeReleaseContext& releaseCtx) {
+        if (releaseCtx.downscaledExtentChanged) {
+          m_splitRecords = nullptr;
+          m_splitAllocationFailed = false;
+        }
+      }) {
+    device->getCommon()->getResources().addEventHandler(m_events);
   }
 
   void DxvkPathtracerIntegrateDirect::prewarmShaders(DxvkPipelineManager& pipelineManager) const {

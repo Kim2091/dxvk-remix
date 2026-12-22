@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-22
 
+### Fix: a resolution or DLSS mode change no longer holds the old and the new render targets in video memory together
+A change of the output resolution, the render resolution or the upscaler mode allocated each new render target before the old one was gone, because the last frame's command list still held it. With a nearly full card some of the new ones landed in system memory and stayed there, which lowered the frame rate until the next change. The runtime now submits the open command list, waits for the GPU, frees every image and buffer that follows the resolution, returns the empty memory blocks to the driver, and only then allocates. This includes the upscaler, Ray Reconstruction, neural uplift and neural radiance cache contexts, the denoisers and the images that single passes and effects keep. If render targets still do not fit, one log line gives the resolution and how many MB are in system memory. Three wrong sizes after a change are fixed too: the accumulated image of the reference mode, the neural radiance cache's path data and its view of the final image. Port of part of upstream `f664a3e9fc8`.
+- Options: none.
+- Commits: branch `perf/20261222-free-render-targets-first`.
+- Tests: `tests/rtx/unit/test_resize_memory.cpp`, which needs a GPU and is skipped unless `DXVK_GPU_TESTS` is 1.
+
 ### Fix: a DLSS or Ray Reconstruction that cannot start no longer leaves the picture unwritten
 A failed start of DLSS or DLSS Ray Reconstruction, which mostly happens when video memory is nearly full, was only written to the log: the runtime kept the empty context, so the final image stayed unwritten on every frame. Both now report a failed start and a failed frame, and the runtime switches once to FSR, then XeSS, then TAA-U, whichever works. The DLSS quality mode is not lowered. The frame that fails shows the rendered image stretched to the output size. There is no new attempt on every frame, because each failed start keeps memory inside NGX. DLSS starts again when the user changes the DLSS preset or restarts the game. The log and both menus say which feature failed, what runs instead, and whether video memory was nearly full. Port of part of upstream `f664a3e9fc8`.
 - Options: none.

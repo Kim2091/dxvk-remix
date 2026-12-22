@@ -122,11 +122,13 @@ namespace dxvk {
 
     // Compact PSR: two pixel lists (m_compactPsrCapacity entries each) and the indirect
     // dispatch args / counts (GBUFFER_COMPACT_PSR_ARGS_*). Grown to the frame's pixel count, released while the option is off.
+    // A resize releases the lists.
     bool prepareCompactPsrBuffers(const uint32_t pixelCount);
     Rc<DxvkBuffer> m_compactPsrList;
     Rc<DxvkBuffer> m_compactPsrArgs;
     uint32_t m_compactPsrCapacity = 0;
     uint32_t m_compactPsrFailedPixelCount = 0;
+    EventHandler m_events;
     bool m_loggedDeferParticles = false; // The last logged state of the deferred unordered particle resolve.
   };
 }

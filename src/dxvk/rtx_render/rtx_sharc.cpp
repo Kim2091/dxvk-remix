@@ -221,6 +221,16 @@ namespace dxvk {
     return true;
   }
 
+  void RtxSharc::releaseOnResize(const ResizeReleaseContext& releaseCtx) {
+    // The deferred vertices hold the update tiles of the render resolution. The cache itself is not resolution dependent.
+    if (releaseCtx.downscaledExtentChanged) {
+      m_deferredVertices = nullptr;
+      m_deferredTilesX = 0;
+      m_deferredTilesY = 0;
+      m_deferredAllocationFailed = false;
+    }
+  }
+
   void RtxSharc::onDeactivation() {
     m_hash = nullptr;
     m_accumulation = nullptr;

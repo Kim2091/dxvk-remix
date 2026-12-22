@@ -92,6 +92,11 @@ namespace dxvk {
     m_createdPassCount = 0;
   }
 
+  void DxvkNeuralUplift::releaseOnResize(const ResizeReleaseContext& releaseCtx) {
+    // setNeuralUpliftSettings asks for a new feature after every resize, so the old one only takes up memory.
+    release();
+  }
+
   void DxvkNeuralUplift::onDestroy() {
     release();
   }

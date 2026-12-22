@@ -200,7 +200,13 @@ namespace dxvk {
 
   DxvkPostFx::DxvkPostFx(DxvkDevice* device)
   : m_vkd(device->vkd())
+  , m_events([this](const ResizeReleaseContext& releaseCtx) {
+      if (releaseCtx.anyExtentChanged()) {
+        releaseDofResources();
+      }
+    })
   {
+    device->getCommon()->getResources().addEventHandler(m_events);
   }
 
   DxvkPostFx::~DxvkPostFx()
@@ -638,8 +644,8 @@ namespace dxvk {
       };
 
       // DxvkPostFx is not an RtxPass and so has no createTargetResource resize
-      // hook: the working set is created on demand and rebuilt when the output
-      // extent changes, the same way m_dofFocusState above is. Assigning over the
+      // hook: a resize releases the working set and it is created on demand,
+      // for the extent of the image it is used on. Assigning over the
       // old Resource drops the last reference the pass holds; the command list
       // keeps the images alive until the frame that used them retires.
       releaseDofResources();

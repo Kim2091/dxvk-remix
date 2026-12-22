@@ -333,8 +333,6 @@ namespace dxvk {
 
     // Accumulation per-frame setup
     {
-      const bool enableAccumulationChanged = m_enableAccumulation != enableAccumulation();
-
       // Ensure consistent state during frame due to RTX_OPTIONs changing asynchronously
       m_enableAccumulation = enableAccumulation();
 
@@ -344,18 +342,20 @@ namespace dxvk {
         RtxOptions::Accumulation::resetOnCameraTransformChange());
 
       // Create/release accumulation buffer when needed
-      if (enableAccumulationChanged) {
-        if (m_enableAccumulation) {
-          m_accumulatedFinalOutput = Resources::createImageResource(ctx, "accumulated final output", frameBeginCtx.downscaledExtent, VK_FORMAT_R32G32B32A32_SFLOAT);
-        } else {
-          m_accumulatedFinalOutput.reset();
-        }
+      if (!m_enableAccumulation) {
+        m_accumulatedFinalOutput.reset();
+      } else if (!m_accumulatedFinalOutput.isValid()) {
+        m_accumulatedFinalOutput = Resources::createImageResource(ctx, "accumulated final output", frameBeginCtx.downscaledExtent, VK_FORMAT_R32G32B32A32_SFLOAT);
       }
     }
   }
 
   void CompositePass::createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) {
     m_accumulation.resetNumAccumulatedFrames();
+  }
+
+  void CompositePass::releaseDownscaledResource() {
+    m_accumulatedFinalOutput.reset();
   }
 
   void CompositePass::dispatch(

@@ -881,7 +881,16 @@ namespace dxvk {
     }
   }
 
-  DxvkPathtracerGbuffer::DxvkPathtracerGbuffer(DxvkDevice* device) : CommonDeviceObject(device) {
+  DxvkPathtracerGbuffer::DxvkPathtracerGbuffer(DxvkDevice* device)
+    : CommonDeviceObject(device)
+    , m_events([this](const ResizeReleaseContext& releaseCtx) {
+        if (releaseCtx.downscaledExtentChanged) {
+          m_compactPsrList = nullptr;
+          m_compactPsrCapacity = 0;
+          m_compactPsrFailedPixelCount = 0;
+        }
+      }) {
+    device->getCommon()->getResources().addEventHandler(m_events);
   }
 
   void DxvkPathtracerGbuffer::prewarmShaders(DxvkPipelineManager& pipelineManager) const {
@@ -1539,7 +1548,8 @@ namespace dxvk {
   bool DxvkPathtracerGbuffer::prepareCompactPsrBuffers(const uint32_t pixelCount) {
     // A compact PSR list holds at most one entry per pixel, so pixelCount entries per list
     // cannot overflow. Grown when the resolution grows (the new buffer needs no clear: PSR Prepare writes every entry the
-    // PSR passes read, and the args are reset every frame); kept when it shrinks (the push constant carries the capacity).
+    // PSR passes read, and the args are reset every frame); a larger list serves a smaller frame, because the push
+    // constant carries the capacity.
     if (m_compactPsrList != nullptr && m_compactPsrArgs != nullptr && m_compactPsrCapacity >= pixelCount) {
       return true;
     }

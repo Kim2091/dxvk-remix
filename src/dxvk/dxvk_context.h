@@ -213,6 +213,9 @@ namespace dxvk {
     // A resource slot keeps its view until a draw that uses the slot binds another one.
     void unbindImageViews(const std::unordered_set<const DxvkImage*>& images);
 
+    // Unbinds every resource slot that holds an image or buffer whose memory was allocated for the category.
+    void unbindResources(DxvkMemoryStats::Category category);
+
     // Adds, for each image, the views of it that the resource slots, render targets and deferred clears hold.
     void countBoundImages(std::unordered_map<const DxvkImage*, uint32_t>& counts) const;
     

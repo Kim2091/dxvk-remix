@@ -506,6 +506,10 @@ DxvkMemory::DxvkMemory() { }
 
       result = this->tryAlloc(req, dedAllocPtr, flags & ~remFlags, hints, category);
     }
+
+    if (result && (flags & ~result.propertyFlags() & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+      m_systemMemoryFallbackBytes[category].fetch_add(req->size, std::memory_order_relaxed);
+    }
     
     if (!result) {
       DxvkAdapterMemoryInfo memHeapInfo = m_device->adapter()->getMemoryHeapInfo();

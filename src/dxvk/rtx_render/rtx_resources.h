@@ -39,15 +39,38 @@ namespace dxvk
   class RtxTextureManager;
   struct FrameBeginContext;
 
+  // What Resources::onResize is about to reallocate, passed to the owners of resources whose size follows a resolution.
+  struct ResizeReleaseContext {
+    bool targetExtentChanged = false;
+    bool downscaledExtentChanged = false;
+    // True for a new downscaled extent, and when an option changed which downscaled resources exist at the same extent.
+    bool downscaledResourcesRecreated = false;
+
+    bool anyExtentChanged() const {
+      return targetExtentChanged || downscaledExtentChanged;
+    }
+  };
+
   struct EventHandler {
     friend struct Resources;
 
+    // Called before the resources of a changed resolution are reallocated. The GPU is idle and no command list holds a
+    // resource, so what the owner drops here is freed immediately and leaves its memory to the new resources.
+    using ResizeReleaseEvent = std::function<void(const ResizeReleaseContext&)>;
     // Event get called when target or downscaled resolution is changed
     using ResizeEvent = std::function<void(Rc<DxvkContext>& ctx, const VkExtent3D&)>;
     // Event get called at the beginning of a frame, used for allocate or release resources
     using FrameBeginEvent = std::function<void(Rc<DxvkContext>& ctx, const FrameBeginContext&)>;
 
-    EventHandler(ResizeEvent&& onTargetResize, ResizeEvent&& onDownscaleResize, FrameBeginEvent&& onFrameBeginEvent) {
+    // For an owner that creates its resources on demand and only has to release them on a resize.
+    explicit EventHandler(ResizeReleaseEvent&& onResizeReleaseEvent)
+      : onResizeRelease(std::make_shared<ResizeReleaseEvent>(std::move(onResizeReleaseEvent))) { }
+
+    EventHandler(ResizeReleaseEvent&& onResizeReleaseEvent, ResizeEvent&& onTargetResize, ResizeEvent&& onDownscaleResize, FrameBeginEvent&& onFrameBeginEvent) {
+      if (onResizeReleaseEvent) {
+        onResizeRelease = std::make_shared<ResizeReleaseEvent>(onResizeReleaseEvent);
+      }
+
       if (onTargetResize) {
         onTargetResolutionResize = std::make_shared<ResizeEvent>(onTargetResize);
       }
@@ -62,6 +85,7 @@ namespace dxvk
     }
 
   private:
+    std::shared_ptr<ResizeReleaseEvent> onResizeRelease = nullptr;
     std::shared_ptr<ResizeEvent> onTargetResolutionResize = nullptr;
     std::shared_ptr<ResizeEvent> onDownscaledResolutionResize = nullptr;
     std::shared_ptr<FrameBeginEvent> onFrameBegin = nullptr;
@@ -253,7 +277,9 @@ namespace dxvk
       int idx = 0;
     };
 
-    struct RaytracingOutput {
+    // The resources whose size follows the render resolution. onResize releases them by assigning an empty group,
+    // so a resource added here is released with the rest.
+    struct DownscaledResources {
       // Note: resources are called 'shared' if they are written by both Primary and Secondary (PSR) passes
       Resource m_sharedFlags;
       Resource m_sharedRadianceRG;
@@ -303,12 +329,10 @@ namespace dxvk
       // sticky) and kept; null before.
       Resource m_primaryLayers;
       Resource m_secondaryLayers;
-      void createLayerImages(Rc<DxvkContext>& ctx, const VkExtent3D& extent);
       // The secondary surface of a split coat PSR pixel (R32G32_UINT: its material data 0 and surface index;
       // documentation/EnergyConservingBsdf.md, "Split coat PSR"). Allocated on the first frame with the option on and
       // the layers kernels bound, and kept; null before.
       Resource m_secondaryLayerSurface;
-      void createSplitCoatPsrImage(Rc<DxvkContext>& ctx, const VkExtent3D& extent);
 
       Resource m_secondaryAttenuation;
       Resource m_secondaryWorldShadingNormal;
@@ -354,20 +378,10 @@ namespace dxvk
       AliasedResource m_primaryWorldShadingNormalDLSSRR;
       Resource m_primaryScreenSpaceMotionVectorDLSSRR;
 
-      // DLSSNR Data
-      AliasedResource m_neuralRenderingOutput;
-      Resource m_controlMask;
-      AliasedResource m_neuralRenderingInput;
-
       Resource m_bsdfFactor;
 
-      VkExtent3D m_compositeOutputExtent;
+      VkExtent3D m_compositeOutputExtent = { 0, 0, 0 };
       AliasedResource m_compositeOutput;
-
-      VkExtent3D m_finalOutputExtent;
-      AliasedResource m_finalOutput;
-
-      AliasedResource m_postFxIntermediateTexture;
 
       Resource m_gbufferLast;
       Resource m_reprojectionConfidence;
@@ -392,8 +406,26 @@ namespace dxvk
 
       Rc<DxvkBuffer> m_samplerFeedbackDevice;
       Rc<DxvkBuffer> m_samplerFeedbackReadback[kMaxFramesInFlight];
+    };
+
+    // The resources whose size follows the output resolution, released like DownscaledResources.
+    struct TargetResources {
+      VkExtent3D m_finalOutputExtent = { 0, 0, 0 };
+      AliasedResource m_finalOutput;
+
+      AliasedResource m_postFxIntermediateTexture;
+      AliasedResource m_neuralRenderingInput;
+    };
+
+    struct RaytracingOutput : DownscaledResources, TargetResources {
+      // DLSSNR data that depends on both resolutions. updateDlssNeuralRenderingResources creates it.
+      AliasedResource m_neuralRenderingOutput;
+      Resource m_controlMask;
 
       RaytraceArgs m_raytraceArgs;
+
+      void createLayerImages(Rc<DxvkContext>& ctx, const VkExtent3D& extent);
+      void createSplitCoatPsrImage(Rc<DxvkContext>& ctx, const VkExtent3D& extent);
 
       bool isReady() const { return m_primaryLinearViewZ.image != nullptr; }
       void onFrameEnd() { m_swapTextures = !m_swapTextures; }
@@ -415,6 +447,10 @@ namespace dxvk
 
     void addEventHandler(const EventHandler& events) {
       // NOTE: Implicit conversion to weak ptr
+      if (events.onResizeRelease) {
+        m_onResizeRelease.push_back(events.onResizeRelease);
+      }
+
       if (events.onTargetResolutionResize) {
         m_onTargetResize.push_back(events.onTargetResolutionResize);
       }
@@ -431,8 +467,9 @@ namespace dxvk
     // Message function called at the beginning of the frame, usually allocate or release resources based on each pass's status
     void onFrameBegin(Rc<DxvkContext> ctx, RtxTextureManager& textureManager, const SceneManager& sceneManager, const VkExtent3D& downscaledExtent, const VkExtent3D& targetExtent, bool resetHistory, bool isCameraCut);
 
-    // Message function called when target or downscaled resolution is changed
-    void onResize(Rc<DxvkContext> ctx, const VkExtent3D& downscaledExtents, const VkExtent3D& upscaledExtents);
+    // Reallocates the resolution dependent resources if a resolution, or an option that decides which of them exist, changed.
+    // Flushes the command list and waits for the GPU, so it must run before the frame tracks resources on the list.
+    void onResize(Rc<DxvkContext> ctx, const VkExtent3D& downscaledExtent, const VkExtent3D& targetExtent);
 
     bool validateRaytracingOutput(const VkExtent3D& downscaledExtent, const VkExtent3D& targetExtent) const;
 
@@ -530,23 +567,31 @@ namespace dxvk
     bool m_dlssNeuralRenderingResourcesAllocated = false;
     VkExtent3D m_targetExtent = { 0, 0, 0 };
 
+    using ResizeReleaseEventList = std::vector<std::weak_ptr<EventHandler::ResizeReleaseEvent>>;
     using ResizeEventList = std::vector<std::weak_ptr<EventHandler::ResizeEvent>>;
     using FrameBeginEventList = std::vector<std::weak_ptr<EventHandler::FrameBeginEvent>>;
+    ResizeReleaseEventList m_onResizeRelease;
     ResizeEventList m_onTargetResize;
     ResizeEventList m_onDownscaleResize;
     FrameBeginEventList m_onFrameBegin;
 
+    static void executeResizeReleaseEventList(ResizeReleaseEventList& eventList, const ResizeReleaseContext& releaseCtx);
     static void executeResizeEventList(ResizeEventList& eventList, Rc<DxvkContext>& ctx, const VkExtent3D& extent);
     static void executeFrameBeginEventList(FrameBeginEventList& eventList, Rc<DxvkContext>& ctx, const FrameBeginContext& frameBeginCtx);
 
-    void createRaytracingOutput(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent, const VkExtent3D& targetExtent);
+    // The downscaled images that are created when something first needs them. A resize only recreates those in use.
+    struct OnDemandImagesInUse {
+      bool objectPicking = false;
+      bool layers = false;
+      bool splitCoatPsr = false;
+    };
 
     void createTargetResources(Rc<DxvkContext>& ctx);
 
     void createNeuralRenderingOutput(Rc<DxvkContext>& ctx);
     void updateDlssNeuralRenderingResources(Rc<DxvkContext>& ctx);
 
-    void createDownscaledResources(Rc<DxvkContext>& ctx);
+    void createDownscaledResources(Rc<DxvkContext>& ctx, const OnDemandImagesInUse& onDemandImages);
     bool areDownscaledResourcesCurrent() const;
   };
 
@@ -583,6 +628,8 @@ namespace dxvk
 
   private:
     // Event callback functions
+    // A resize first calls onResizeRelease, then onDownscaledResize and onTargetResize for the resources that are created again.
+    void onResizeRelease(const ResizeReleaseContext& releaseCtx);
     void onTargetResize(Rc<DxvkContext>& ctx, const VkExtent3D& targetExtent);
     void onDownscaledResize(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent);
 
@@ -607,6 +654,11 @@ namespace dxvk
     virtual void releaseTargetResource() { }
     virtual void createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) { }
     virtual void releaseDownscaledResource() { }
+
+    // Releases resolution dependent state that the pass creates later, on demand, such as an upscaler context.
+    // Called on every resize, also while the pass is inactive, because such state can outlive the pass being active.
+    // The GPU is idle during the call. Deactivation does not call it, because it does not wait for the GPU.
+    virtual void releaseOnResize(const ResizeReleaseContext& releaseCtx) { }
   };
 
 } // namespace dxvk

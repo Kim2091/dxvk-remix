@@ -195,6 +195,14 @@ namespace dxvk {
     m_unavailable = false;
   }
 
+  void DxvkFSR::releaseOnResize(const ResizeReleaseContext& releaseCtx) {
+    // The context is created for one render and output size. The next dispatch creates it again, because it is not
+    // initialized anymore.
+    if (releaseCtx.anyExtentChanged()) {
+      destroyFSRContext();
+    }
+  }
+
   DxvkFSR::Status DxvkFSR::getStatus() const {
     if (m_unavailable) {
       return Status::Failed;

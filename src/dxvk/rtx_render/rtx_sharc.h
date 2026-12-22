@@ -167,6 +167,7 @@ namespace dxvk {
     void onFrameBegin(Rc<DxvkContext>& ctx, const FrameBeginContext& frameBeginCtx) override;
     bool onActivation(Rc<DxvkContext>& ctx) override;
     void onDeactivation() override;
+    void releaseOnResize(const ResizeReleaseContext& releaseCtx) override;
 
     bool allocateBuffers(uint32_t capacity);
     static void fallBackFromCache();

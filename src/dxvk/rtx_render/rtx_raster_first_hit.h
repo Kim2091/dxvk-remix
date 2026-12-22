@@ -23,6 +23,7 @@
 
 #include <array>
 #include <chrono>
+#include <optional>
 #include <vector>
 
 #include "rtx_resources.h"
@@ -91,6 +92,7 @@ namespace dxvk {
     void buildRecords(RtxContext& ctx, const RaytraceArgs& args, uint32_t primaryMask);
     bool prepareResources(RtxContext& ctx, const VkExtent3D& extent, uint32_t recordCount);
     void prepareTargets(RtxContext& ctx, const VkExtent3D& extent);
+    void releaseTargets();
     void prepareBuffers(RtxContext& ctx, uint32_t recordCount, uint32_t surfaceCount);
     // Returns which winding faces camera rays (VK_FRONT_FACE_COUNTER_CLOCKWISE or VK_FRONT_FACE_CLOCKWISE) under the
     // frame's projection, by the rule of Vulkan ray tracing.
@@ -143,6 +145,9 @@ namespace dxvk {
     std::vector<Rc<DxvkImageView>> m_hizLevelViews;
     VkExtent2D m_hizExtent = { 0, 0 };
     VkExtent3D m_targetExtent = { 0, 0, 0 };
+    // Releases the targets on a resize. Created with the first targets, which only the render thread does: the menu can
+    // construct this object on another thread, where the resource manager's event lists must not be changed.
+    std::optional<EventHandler> m_resizeEvents;
 
     Rc<DxvkBuffer> m_recordBuffer;
     Rc<DxvkBuffer> m_drawArgs;

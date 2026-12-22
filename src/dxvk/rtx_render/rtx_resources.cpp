@@ -261,7 +261,7 @@ namespace dxvk {
   Resources::AliasedResource& Resources::AliasedResource::operator=(Resources::AliasedResource&& other) {
     if (this != &other) {
       m_device = other.m_device;
-      const bool takeOwnershipAfterMove = other.ownsResource();
+      const bool takeOwnershipAfterMove = other.m_sharedResource != nullptr && other.ownsResource();
       m_sharedResource = std::move(other.m_sharedResource);
 #ifdef REMIX_DEVELOPMENT
       s_resourcesViewMap.erase(m_view.ptr());
@@ -399,33 +399,6 @@ namespace dxvk {
 
   Resources::Resources(DxvkDevice* device)
     : CommonDeviceObject(device) { }
-
-  void Resources::createRaytracingOutput(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent, const VkExtent3D& targetExtent) {
-    ScopedCpuProfileZone();
-
-    assert(targetExtent.width > 0 && targetExtent.height > 0 && targetExtent.depth > 0);
-
-    const bool downscaledExtentChanged = m_downscaledExtent != downscaledExtent;
-    const bool targetExtentChanged = m_targetExtent != targetExtent;
-
-    if (downscaledExtentChanged || targetExtentChanged) {
-      m_raytracingOutput.m_neuralRenderingOutput.reset();
-      m_raytracingOutput.m_controlMask.reset();
-      m_dlssNeuralRenderingResourcesAllocated = false;
-    }
-
-    if (downscaledExtentChanged || !areDownscaledResourcesCurrent()) {
-      m_downscaledExtent = downscaledExtent;
-
-      createDownscaledResources(ctx);
-    }
-
-    if (targetExtentChanged) {
-      m_targetExtent = targetExtent;
-
-      createTargetResources(ctx);
-    }
-  }
 
   bool Resources::validateRaytracingOutput(const VkExtent3D& downscaledExtent, const VkExtent3D& targetExtent) const {
     if (!m_raytracingOutput.isReady() || m_targetExtent != targetExtent || m_downscaledExtent != downscaledExtent) {
@@ -707,10 +680,75 @@ namespace dxvk {
   }
 
   void Resources::onResize(Rc<DxvkContext> ctx, const VkExtent3D& downscaledExtent, const VkExtent3D& targetExtent) {
-    if (!validateRaytracingOutput(downscaledExtent, targetExtent)) {
-      ctx->getDevice()->waitForIdle();
+    ScopedCpuProfileZone();
 
-      createRaytracingOutput(ctx, downscaledExtent, targetExtent);
+    if (validateRaytracingOutput(downscaledExtent, targetExtent)) {
+      return;
+    }
+
+    assert(targetExtent.width > 0 && targetExtent.height > 0 && targetExtent.depth > 0);
+
+    ResizeReleaseContext releaseCtx;
+    releaseCtx.targetExtentChanged = m_targetExtent != targetExtent;
+    releaseCtx.downscaledExtentChanged = m_downscaledExtent != downscaledExtent;
+    releaseCtx.downscaledResourcesRecreated = releaseCtx.downscaledExtentChanged || !areDownscaledResourcesCurrent();
+
+    OnDemandImagesInUse onDemandImages;
+    onDemandImages.objectPicking = m_raytracingOutput.m_primaryObjectPicking.isValid();
+    onDemandImages.layers = m_raytracingOutput.m_primaryLayers.isValid();
+    onDemandImages.splitCoatPsr = m_raytracingOutput.m_secondaryLayerSurface.isValid();
+
+    // Everything old is freed before anything new is allocated, so the two sets never have to fit in video memory together.
+    // An image that does not fit is placed in system memory, where it stays until the next resize.
+    ctx->flushCommandList();
+    device()->waitForIdleAndReleaseResources();
+
+    // The DLSS-NR output can alias a downscaled resource, so it goes with either group.
+    m_raytracingOutput.m_neuralRenderingOutput.reset();
+    m_raytracingOutput.m_controlMask.reset();
+    m_dlssNeuralRenderingResourcesAllocated = false;
+
+    if (releaseCtx.downscaledResourcesRecreated) {
+      static_cast<DownscaledResources&>(m_raytracingOutput) = DownscaledResources();
+    }
+
+    if (releaseCtx.targetExtentChanged) {
+      static_cast<TargetResources&>(m_raytracingOutput) = TargetResources();
+    }
+
+    executeResizeReleaseEventList(m_onResizeRelease, releaseCtx);
+
+    // A slot keeps the last resource a pass bound to it. Every pass binds its slots before it uses them.
+    ctx->unbindResources(DxvkMemoryStats::Category::RTXRenderTarget);
+    ctx->unbindResources(DxvkMemoryStats::Category::RTXBuffer);
+
+    // The allocator keeps an empty chunk for resources of the same kind, so the chunks are returned to the driver here.
+    DxvkMemoryAllocator& memoryManager = device()->getCommon()->memoryManager();
+    memoryManager.freeUnusedChunks();
+
+    const auto getSystemMemoryFallbackBytes = [&memoryManager]() {
+      return memoryManager.getSystemMemoryFallbackBytes(DxvkMemoryStats::Category::RTXRenderTarget) +
+             memoryManager.getSystemMemoryFallbackBytes(DxvkMemoryStats::Category::RTXBuffer);
+    };
+    const VkDeviceSize fallbackBytesBefore = getSystemMemoryFallbackBytes();
+
+    if (releaseCtx.downscaledResourcesRecreated) {
+      m_downscaledExtent = downscaledExtent;
+
+      createDownscaledResources(ctx, onDemandImages);
+    }
+
+    if (releaseCtx.targetExtentChanged) {
+      m_targetExtent = targetExtent;
+
+      createTargetResources(ctx);
+    }
+
+    const VkDeviceSize fallbackBytes = getSystemMemoryFallbackBytes() - fallbackBytesBefore;
+    if (fallbackBytes != 0) {
+      Logger::warn(str::format("[RTX] ", (fallbackBytes + (1 << 20) - 1) >> 20, " MB of the render targets for ",
+        targetExtent.width, "x", targetExtent.height, " (rendering at ", downscaledExtent.width, "x", downscaledExtent.height,
+        ") did not fit in video memory and are in system memory, which lowers the frame rate a lot."));
     }
   }
 
@@ -1184,7 +1222,7 @@ namespace dxvk {
            categoryIndex1 == categoryIndex2;
   }
 
-  void Resources::createDownscaledResources(Rc<DxvkContext>& ctx) {
+  void Resources::createDownscaledResources(Rc<DxvkContext>& ctx, const OnDemandImagesInUse& onDemandImages) {
     Logger::debug("Render resolution changed, recreating rendering resources");
 
     // Explicit constant to make it clear where cross format aliasing occurs. 
@@ -1239,11 +1277,6 @@ namespace dxvk {
     } else {
       m_raytracingOutput.m_primaryVirtualWorldShadingNormalPerceptualRoughnessDenoising.reset();
     }
-    // onFrameBegin keeps these across frames when they have no alias host, so drop any view of a previous host.
-    m_raytracingOutput.m_primaryRtxdiTemporalPosition.reset();
-    m_raytracingOutput.m_secondaryConeRadius.reset();
-    m_raytracingOutput.m_sharedIntegrationSurfacePdf.reset();
-    m_raytracingOutput.m_rayReconstructionHitDistance.reset();
     if (m_rtxdiIlluminanceResourcesAllocated) {
       m_raytracingOutput.m_primaryRtxdiIlluminance[0] = AliasedResource(ctx, m_downscaledExtent, VK_FORMAT_R16_SFLOAT, "Primary RTXDI Illuminance 0");
       m_raytracingOutput.m_primaryRtxdiIlluminance[1] = AliasedResource(ctx, m_downscaledExtent, VK_FORMAT_R16_SFLOAT, "Primary RTXDI Illuminance 1");
@@ -1257,13 +1290,13 @@ namespace dxvk {
     // Written at Ray Reconstruction, long after the surface index it shares is last read.
     m_raytracingOutput.m_primaryDisocclusionMaskForRR = AliasedResource(m_raytracingOutput.m_sharedSurfaceIndex, ctx, m_downscaledExtent, VK_FORMAT_R32_SFLOAT, "primary disocclusion mask for ray reconstruction");
 
-    if (m_raytracingOutput.m_primaryObjectPicking.isValid()) {
+    if (onDemandImages.objectPicking) {
       m_raytracingOutput.m_primaryObjectPicking = createImageResource(ctx, "primary object picking", m_downscaledExtent, VK_FORMAT_R32_UINT);
     }
-    if (m_raytracingOutput.m_primaryLayers.isValid()) {
+    if (onDemandImages.layers) {
       m_raytracingOutput.createLayerImages(ctx, m_downscaledExtent);
     }
-    if (m_raytracingOutput.m_secondaryLayerSurface.isValid()) {
+    if (onDemandImages.splitCoatPsr) {
       m_raytracingOutput.createSplitCoatPsrImage(ctx, m_downscaledExtent);
     }
 
@@ -1492,6 +1525,21 @@ namespace dxvk {
     }
   }
 
+  void Resources::executeResizeReleaseEventList(
+    ResizeReleaseEventList& eventList,
+    const ResizeReleaseContext& releaseCtx) {
+    for (auto iter = eventList.begin(); iter != eventList.end(); ) {
+      auto callback = iter->lock();
+      if (callback && (*callback)) {
+        (*callback)(releaseCtx);
+        ++iter;
+      } else {
+        // Remove old events that are no longer in scope
+        iter = eventList.erase(iter);
+      }
+    }
+  }
+
   void Resources::executeResizeEventList(
     ResizeEventList& eventList,
     Rc<DxvkContext>& ctx,
@@ -1527,6 +1575,7 @@ namespace dxvk {
   }
 
   RtxPass::RtxPass(DxvkDevice* device) : m_events(
+    [this](const ResizeReleaseContext& releaseCtx) { onResizeRelease(releaseCtx); },
     [this](Rc<DxvkContext>& ctx, const VkExtent3D& extent) { onTargetResize(ctx, extent); },
     [this](Rc<DxvkContext>& ctx, const VkExtent3D& extent) { onDownscaledResize(ctx, extent); },
     [this](Rc<DxvkContext>& ctx, const FrameBeginContext& frameBeginCtx) { onFrameBegin(ctx, frameBeginCtx); }) {
@@ -1556,16 +1605,26 @@ namespace dxvk {
     }
   }
 
+  void RtxPass::onResizeRelease(const ResizeReleaseContext& releaseCtx) {
+    if (m_isActive && releaseCtx.targetExtentChanged) {
+      releaseTargetResource();
+    }
+
+    if (m_isActive && releaseCtx.downscaledResourcesRecreated) {
+      releaseDownscaledResource();
+    }
+
+    releaseOnResize(releaseCtx);
+  }
+
   void RtxPass::onTargetResize(Rc<DxvkContext>& ctx, const VkExtent3D& targetExtent) {
     if (m_isActive) {
-      releaseTargetResource();
       createTargetResource(ctx, targetExtent);
     }
   }
 
   void RtxPass::onDownscaledResize(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) {
     if (m_isActive) {
-      releaseDownscaledResource();
       createDownscaledResource(ctx, downscaledExtent);
     }
   }

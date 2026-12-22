@@ -134,6 +134,14 @@ namespace dxvk {
     m_initialized = false;
   }
 
+  void DxvkXeSS::releaseOnResize(const ResizeReleaseContext& releaseCtx) {
+    // The context is created for one output size. The next dispatch creates it again, because it is not initialized anymore.
+    if (releaseCtx.anyExtentChanged()) {
+      destroyXeSSContext();
+      m_initialized = false;
+    }
+  }
+
   bool DxvkXeSS::supportsXeSS() {
     if (!m_supportChecked) {
       m_supported = validateXeSSSupport(device());

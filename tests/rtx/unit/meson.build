@@ -438,4 +438,11 @@ exe = executable('test_usd_detail_layers', files('test_usd_detail_layers.cpp'),
 test('test_usd_detail_layers', exe, env: test_env)
 tests += exe
 
+# Resizes free the old render targets before allocating the new ones. Creates a Vulkan device, so it is skipped
+# unless the environment variable DXVK_GPU_TESTS is 1.
+exe = executable('test_resize_memory', files('test_resize_memory.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_resize_memory', exe, env: test_env, suite : 'gpu', timeout : 120, is_parallel : false)
+tests += exe
+
 alias_target('unit_tests', tests)

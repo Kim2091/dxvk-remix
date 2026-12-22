@@ -645,6 +645,16 @@ namespace dxvk {
      * used by the GPU can be safely destroyed.
      */
     void waitForIdle();
+
+    /**
+     * \brief Waits until the device is idle and has recycled its command lists
+     *
+     * A command list holds a reference to every resource it used until it is recycled,
+     * which happens on another thread after the GPU has finished with it.
+     * After this call, a resource is freed as soon as its owner drops the last reference.
+     * Command lists that were not submitted yet are not affected, so flush the context first.
+     */
+    void waitForIdleAndReleaseResources();
     
     /**
      * \brief Adds a CPU delay to present calls.

@@ -32,6 +32,8 @@ cmd.exe /c "call `"$vcvars`" x64 >nul 2>&1 && cd /d <repo>\_Comp64UnitTest && me
 
 Append a test name to run one test.
 
+The tests in the `gpu` suite create a Vulkan device and are skipped by default. To run them, set `DXVK_GPU_TESTS=1` in the environment and use `meson test --suite gpu --verbose` while nothing else uses the GPU.
+
 ## Incremental Rebuild and Retest
 
 If test source files have changed, rebuild before running:

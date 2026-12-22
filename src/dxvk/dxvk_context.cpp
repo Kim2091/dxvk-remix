@@ -285,6 +285,19 @@ namespace dxvk {
   }
 
 
+  void DxvkContext::unbindResources(DxvkMemoryStats::Category category) {
+    for (uint32_t slot = 0; slot < m_rc.size(); slot++) {
+      const DxvkShaderResourceSlot& resource = m_rc[slot];
+      const bool holdsImage = resource.imageView != nullptr && resource.imageView->image()->memoryCategory() == category;
+      // A buffer view's buffer is in the slice as well.
+      const bool holdsBuffer = resource.bufferSlice.defined() && resource.bufferSlice.buffer()->memoryCategory() == category;
+      if (holdsImage || holdsBuffer) {
+        bindResourceView(slot, nullptr, nullptr);
+      }
+    }
+  }
+
+
   void DxvkContext::countBoundImages(std::unordered_map<const DxvkImage*, uint32_t>& counts) const {
     for (const DxvkShaderResourceSlot& slot : m_rc) {
       if (slot.imageView != nullptr) {

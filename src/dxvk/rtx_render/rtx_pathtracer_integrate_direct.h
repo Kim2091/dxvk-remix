@@ -99,5 +99,6 @@ namespace dxvk {
     uint32_t m_splitLastUseFrame = 0;
     VkDeviceSize m_splitFailedSize = 0;
     bool m_splitAllocationFailed = false;
+    EventHandler m_events;
   };
 }

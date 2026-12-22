@@ -178,9 +178,10 @@ namespace dxvk {
     // Returns if NRC is supported
     static bool checkIsSupported(const DxvkDevice* device);
 
-    // Hides RtxPass::isActive() so the pass reports inactive for the rest of a frame in which its NRC context failed.
+    // Hides RtxPass::isActive() so the pass reports inactive for the rest of a frame in which its NRC context failed,
+    // and between a resize, which releases the context, and the pass's next frame begin.
     // RtxPass::isActive() is not virtual, so this only works for callers that hold a NeuralRadianceCache.
-    bool isActive() const { return RtxPass::isActive() && !m_hasContextFailed; }
+    bool isActive() const { return RtxPass::isActive() && m_nrcCtx != nullptr && !m_hasContextFailed; }
 
     void prewarmShaders(DxvkPipelineManager& pipelineManager) const;
 
@@ -235,6 +236,9 @@ namespace dxvk {
     virtual void onDeactivation() override;
     virtual void releaseDownscaledResource() override;
     virtual void createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) override;
+    virtual void releaseTargetResource() override;
+    virtual void createTargetResource(Rc<DxvkContext>& ctx, const VkExtent3D& targetExtent) override;
+    virtual void releaseOnResize(const ResizeReleaseContext& releaseCtx) override;
 
     bool isEnabled() const override;
     bool initialize(DxvkDevice& device);

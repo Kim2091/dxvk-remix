@@ -254,6 +254,10 @@ namespace dxvk {
       return m_length;
     }
 
+    DxvkMemoryStats::Category category() const {
+      return m_category;
+    }
+
     /**
      * \brief Checks whether the memory slice is defined
      * 
@@ -556,6 +560,12 @@ namespace dxvk {
     };
     AllocTotals getAllocTotals() const;
 
+    // Bytes that were requested in video memory but placed in system memory because video memory was full,
+    // since the device was created. Freeing such a resource does not lower the count.
+    VkDeviceSize getSystemMemoryFallbackBytes(DxvkMemoryStats::Category category) const {
+      return m_systemMemoryFallbackBytes[category].load(std::memory_order_relaxed);
+    }
+
     // Live device memory objects that are not chunks.
     uint32_t ownAllocationCount() const { return m_ownLiveCount.load(std::memory_order_relaxed); }
 
@@ -583,6 +593,7 @@ namespace dxvk {
     std::atomic<uint64_t> m_allocNsMax = { 0u };
 
     std::atomic<uint64_t> m_allocCallsTotal = { 0u };
+    std::array<std::atomic<VkDeviceSize>, DxvkMemoryStats::Category::Count> m_systemMemoryFallbackBytes = { };
     std::atomic<uint64_t> m_chunksMadeTotal = { 0u };
     std::atomic<uint64_t> m_chunksFreedTotal = { 0u };
     std::atomic<uint64_t> m_allocNsTotalAll = { 0u };

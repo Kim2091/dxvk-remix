@@ -102,6 +102,7 @@ namespace dxvk {
 
   protected:
     virtual bool isEnabled() const override;
+    virtual void releaseOnResize(const ResizeReleaseContext& releaseCtx) override;
 
     static DLSSProfile getAutoProfile(uint32_t displayWidth, uint32_t displayHeight);
 

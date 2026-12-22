@@ -549,6 +549,14 @@ namespace dxvk {
       Logger::err("DxvkDevice: waitForIdle: Operation failed");
     this->unlockSubmission();
   }
+
+
+  void DxvkDevice::waitForIdleAndReleaseResources() {
+    waitForIdle();
+
+    // The queue recycles a command list before it lowers the pending count.
+    m_submissionQueue.synchronizeUntil([this] { return m_submissionQueue.pendingSubmissions() == 0; });
+  }
   
   
   DxvkDevicePerfHints DxvkDevice::getPerfHints() {

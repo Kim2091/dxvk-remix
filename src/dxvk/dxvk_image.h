@@ -244,6 +244,11 @@ namespace dxvk {
     VkMemoryPropertyFlags memFlags() const {
       return m_memFlags;
     }
+
+    // Returns what the image's memory was allocated for. Invalid for an image that does not own its memory.
+    DxvkMemoryStats::Category memoryCategory() const {
+      return m_image.memory.category();
+    }
     
     /**
      * \brief Map pointer

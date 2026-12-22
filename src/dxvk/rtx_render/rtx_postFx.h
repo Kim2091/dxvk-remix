@@ -223,9 +223,8 @@ namespace dxvk {
     Resources::Resource m_dofFocusState;
     // Half resolution depth-of-field working set. DxvkPostFx is not an RtxPass,
     // so it has no createTargetResource/releaseTargetResource hook: these are
-    // created on demand in dispatchDof, rebuilt when the output extent changes,
-    // and released by releaseDofResources() when depth of field is switched off
-    // and from the destructor.
+    // created on demand in dispatchDof, and released by releaseDofResources()
+    // on a resize, when depth of field is switched off and from the destructor.
     Resources::Resource m_dofHalfColorCoC;   // rgb = colour, a = signed normalized CoC
     Resources::Resource m_dofHalfNear;       // premultiplied near field layer
     Resources::Resource m_dofHalfFar;        // defocused base layer
@@ -236,6 +235,8 @@ namespace dxvk {
     uint32_t m_dofHeldFocus = 0;
 
     void releaseDofResources();
+
+    EventHandler m_events;
 
     RTX_OPTION("rtx.postfx", bool,  enableMotionBlurNoiseSample, true, "Enable random distance sampling for every step along the motion vector. The random pattern is generated with interleaved gradient noise.");
     RTX_OPTION("rtx.postfx", bool,  enableMotionBlurEmissive, true, "Enable Motion Blur for Emissive surfaces. Disable this when the motion blur on emissive surfaces cause severe artifacts.");

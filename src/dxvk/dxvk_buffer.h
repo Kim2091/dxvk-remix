@@ -174,6 +174,11 @@ namespace dxvk {
     VkMemoryPropertyFlags memFlags() const {
       return m_memFlags;
     }
+
+    // Returns what the buffer's memory was allocated for.
+    DxvkMemoryStats::Category memoryCategory() const {
+      return m_category;
+    }
     
     /**
      * \brief Map pointer

@@ -215,7 +215,7 @@ namespace dxvk {
     return device()->adapter()->deviceProperties().vendorID != static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
   }
 
-  void RtxRasterFirstHit::releaseResources() {
+  void RtxRasterFirstHit::releaseTargets() {
     m_ids = Resources::Resource();
     m_depth = nullptr;
     m_depthView = nullptr;
@@ -224,6 +224,10 @@ namespace dxvk {
     m_hizLevelViews.clear();
     m_hizExtent = { 0, 0 };
     m_targetExtent = { 0, 0, 0 };
+  }
+
+  void RtxRasterFirstHit::releaseResources() {
+    releaseTargets();
     m_recordBuffer = nullptr;
     m_drawArgs = nullptr;
     m_drawCounts = nullptr;
@@ -420,6 +424,15 @@ namespace dxvk {
   void RtxRasterFirstHit::prepareTargets(RtxContext& ctx, const VkExtent3D& extent) {
     if (m_ids.isValid() && m_depth != nullptr && m_targetExtent.width == extent.width && m_targetExtent.height == extent.height) {
       return;
+    }
+
+    if (!m_resizeEvents) {
+      m_resizeEvents.emplace([this](const ResizeReleaseContext& releaseCtx) {
+        if (releaseCtx.downscaledExtentChanged) {
+          releaseTargets();
+        }
+      });
+      ctx.getResourceManager().addEventHandler(*m_resizeEvents);
     }
 
     Rc<DxvkContext> dxvkCtx = &ctx;

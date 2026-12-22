@@ -93,6 +93,7 @@ namespace dxvk {
 
   private:
     std::unique_ptr<NRDContext> m_nrdContext;
+    EventHandler m_events;
 
   };
 }  // namespace dxvk

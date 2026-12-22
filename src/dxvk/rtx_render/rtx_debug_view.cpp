@@ -1849,6 +1849,12 @@ namespace dxvk {
     m_instrumentation.reset();
   }
 
+  void DebugView::releaseOnResize(const ResizeReleaseContext& releaseCtx) {
+    // Has the size of the image it was last composed from, which can be either resolution.
+    // The cached image stays, because it is the user's reference for a comparison.
+    m_composite.compositeView.reset();
+  }
+
   bool DebugView::isEnabled() const {
     return debugViewIdx() != DEBUG_VIEW_DISABLED || 
       static_cast<CompositeDebugView>(m_composite.compositeViewIdx()) != CompositeDebugView::Disabled ||

@@ -228,6 +228,7 @@ namespace dxvk {
   protected:
     bool isEnabled() const override;
     void onDeactivation() override;
+    void releaseOnResize(const ResizeReleaseContext& releaseCtx) override;
 
   private:
     // Creates or recreates the feature. The creation-time state is recorded before the attempt can fail,

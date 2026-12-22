@@ -715,6 +715,9 @@ namespace dxvk {
       ctx->bindResourceView(PARTICLE_SYSTEM_BINDING_PREV_PRIMARY_SCREEN_SPACE_MOTION_INPUT,
                             rtOutput.m_primaryScreenSpaceMotionVector.view, nullptr);
       const uint32_t frameIdx = ctx->getDevice()->getCurrentFrameId();
+      // The G-buffer pass runs later in the frame, so an image that was already written this frame is new and only holds
+      // its clear value, which the collision test would read as a surface at the world origin.
+      const bool previousSurfacesAreCleared = rtOutput.getPreviousPrimaryWorldPositionWorldTriangleNormal().matchesWriteFrameIdx(frameIdx);
 
       for (auto& system : m_particleSystems) {
         auto& conservativeCount = system.second->getCounter();
@@ -750,6 +753,9 @@ namespace dxvk {
 
         // Finalize some constants to the GPU data
         constants.particleSystem = particleSystem;
+        if (previousSurfacesAreCleared) {
+          constants.particleSystem.desc.enableCollisionDetection = 0;
+        }
 
         assert(particleSystem.particleCount >= particleSystem.spawnParticleCount);
 

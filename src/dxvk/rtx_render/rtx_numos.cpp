@@ -720,6 +720,8 @@ namespace dxvk {
     // composite reads those. Same partial, in-place write as in beginFrame.
     ctx.writeToBuffer(m_argsBuffer, 0, sizeof(numos::AtmosphereArgs), &m_impl->renderer.outputs().args);
     m_impl->gpu.endFrame();
+    // NUMOS reads the depth only in the call above. A reference kept here would hold the old image across a resize.
+    m_impl->gpu.setExternalView(kLinearViewZView, nullptr);
   }
 
   void RtxNumos::bindCommonResources(RtxContext& ctx) {

@@ -98,6 +98,8 @@ namespace dxvk {
     bool biasCurrentColorEnabled() const { return m_biasCurrentColorEnabled; }
 
   private:
+    void releaseOnResize(const ResizeReleaseContext& releaseCtx) override;
+
     void initializeRayReconstruction(Rc<DxvkContext> pRenderContext);
 
     bool                        m_biasCurrentColorEnabled = true;

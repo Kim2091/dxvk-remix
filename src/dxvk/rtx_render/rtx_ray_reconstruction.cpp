@@ -114,6 +114,12 @@ namespace dxvk {
     m_rayReconstructionContext = {};
     mRecreate = true;
   }
+
+  void DxvkRayReconstruction::releaseOnResize(const ResizeReleaseContext& releaseCtx) {
+    if (releaseCtx.anyExtentChanged()) {
+      release();
+    }
+  }
   
   void DxvkRayReconstruction::onDestroy() {
     release();

@@ -90,6 +90,7 @@ namespace dxvk {
     virtual void onFrameBegin(Rc<DxvkContext>& ctx, const FrameBeginContext& frameBeginCtx) override;
     virtual void createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) override;
     virtual void releaseDownscaledResource() override;
+    virtual void releaseOnResize(const ResizeReleaseContext& releaseCtx) override;
 
     virtual bool isEnabled() const override;
 

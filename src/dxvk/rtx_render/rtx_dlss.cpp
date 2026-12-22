@@ -77,6 +77,13 @@ namespace dxvk {
     }
   }
 
+  void DxvkDLSS::releaseOnResize(const ResizeReleaseContext& releaseCtx) {
+    // The feature is created for one render and output size, so the next dispatch creates it again.
+    if (releaseCtx.anyExtentChanged()) {
+      release();
+    }
+  }
+
   template<>
   NVSDK_NGX_PerfQuality_Value DxvkDLSS::profileToQuality(DLSSProfile profile) {
     NVSDK_NGX_PerfQuality_Value perfQuality = NVSDK_NGX_PerfQuality_Value_Balanced;

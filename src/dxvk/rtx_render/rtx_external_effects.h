@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -271,6 +272,8 @@ namespace dxvk {
     std::vector<remixapi_DistortionVolume> m_distortionVolumes;
     // Device that created both uniform buffers, which are valid only for that device.
     DxvkDevice* m_uniformBufferDevice = nullptr;
+    // Releases the textures sized against the render target on a resize of the same device.
+    std::optional<EventHandler> m_resizeEvents;
     bool m_loaded = false;
     std::string m_reloadStatus;
     // Set by the last job, because findCompiler is too expensive to call every frame.

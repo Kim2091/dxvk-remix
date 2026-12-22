@@ -1347,6 +1347,7 @@ namespace dxvk {
       m_frameDataBuffer = nullptr;
       m_parameterBuffer = nullptr;
       m_uniformBufferDevice = nullptr;
+      m_resizeEvents.reset();
     }
 
     for (Effect& effect : m_effects) {
@@ -2295,6 +2296,16 @@ namespace dxvk {
         info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         DxvkMemoryStats::Category::RTXBuffer, "RemixFX Parameters");
       m_uniformBufferDevice = device;
+
+      m_resizeEvents.emplace([this](const ResizeReleaseContext& releaseCtx) {
+        if (!releaseCtx.targetExtentChanged) {
+          return;
+        }
+        for (Effect& loadedEffect : m_effects) {
+          releaseTextures(loadedEffect, TextureReleaseScope::Sized);
+        }
+      });
+      device->getCommon()->getResources().addEventHandler(*m_resizeEvents);
     }
     ctx->writeToBuffer(m_frameDataBuffer, 0, sizeof(frameData), &frameData);
     ctx->getCommandList()->trackResource<DxvkAccess::Read>(m_frameDataBuffer);

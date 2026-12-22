@@ -27,8 +27,15 @@
 namespace dxvk {
   
   DxvkDenoise::DxvkDenoise(DxvkDevice* device, DenoiserType type)
-  : CommonDeviceObject(device) {
-    m_nrdContext = std::make_unique<NRDContext>(device, type);
+  : CommonDeviceObject(device)
+  , m_nrdContext(std::make_unique<NRDContext>(device, type))
+  , m_events([this](const ResizeReleaseContext& releaseCtx) {
+      // dispatch creates the denoiser again when it has no textures.
+      if (releaseCtx.downscaledExtentChanged) {
+        releaseResources();
+      }
+    }) {
+    device->getCommon()->getResources().addEventHandler(m_events);
   }
 
   DxvkDenoise::~DxvkDenoise() {
