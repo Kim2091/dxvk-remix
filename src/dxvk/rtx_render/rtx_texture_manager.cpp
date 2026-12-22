@@ -575,7 +575,6 @@ namespace dxvk {
     DxvkStagingBuffer         m_synchronousAlloc;
 
     std::atomic<bool>         m_requiresShutdown;
-    dxvk::thread              m_thread;
 
     dxvk::mutex               m_texturesToProcess_mutex;
     dxvk::condition_variable  m_texturesToProcess_cond;
@@ -584,6 +583,9 @@ namespace dxvk {
     dxvk::mutex               m_readyTextures_mutex;
     dxvk::condition_variable  m_readyTextures_cond;
     std::vector<ReadyToCopy>  m_readyTextures;
+
+    // Uses the members above as soon as it is constructed, so it is the last one.
+    dxvk::thread              m_thread;
   };
 
 
@@ -726,9 +728,9 @@ namespace dxvk {
     explicit AsyncRunner_RTXIO(const Rc<DxvkDevice>& device)
       : m_device{ device }
       , m_requiresShutdown{ false }
-      , m_thread{ dxvk::thread{ [this] { this->asyncLoop(); } } }
       , m_texturesToProcess_count{ 0 }
       , m_requiresSyncFlush{ false }
+      , m_thread{ dxvk::thread{ [this] { this->asyncLoop(); } } }
     {
       m_thread.set_priority(ThreadPriority::Lowest);
     }
@@ -747,6 +749,8 @@ namespace dxvk {
       if (m_thread.joinable()) {
         m_thread.join();
       }
+      // RTX IO writes the images of m_waitingList until its reads are done.
+      RtxIo::get().finishReads();
     }
 
 
@@ -905,7 +909,6 @@ namespace dxvk {
   private:
     Rc<DxvkDevice>                  m_device;
     std::atomic<bool>               m_requiresShutdown;
-    dxvk::thread                    m_thread;
 
     dxvk::mutex                     m_texturesToProcess_mutex;
     dxvk::condition_variable        m_texturesToProcess_cond;
@@ -916,6 +919,9 @@ namespace dxvk {
     std::vector<ReadyToCopy_RTXIO>  m_waitingList;
 
     bool m_requiresSyncFlush; // read-write only from a client thread
+
+    // Uses the members above as soon as it is constructed, so it is the last one.
+    dxvk::thread                    m_thread;
   };
 #endif
 
@@ -985,16 +991,25 @@ namespace dxvk {
     }
   }
 
-  RtxTextureManager::~RtxTextureManager() {
+  void RtxTextureManager::onDestroy() {
+    // The file watcher requests reloads from its own thread, so it lets go before the loaders do.
     FileWatch::get().clearTextureManager(this);
 
-    delete m_sf.m_cachedGpubuf;
-    delete m_sf.m_cachedAssetMipcount;
-    delete m_sf.m_accumulatedMipcount;
-    delete m_sf.m_noisyMipcount;
-    delete m_sf.m_related;
     delete m_asyncThread;
+    m_asyncThread = nullptr;
+
     delete m_asyncThread_rtxio;
+    m_asyncThread_rtxio = nullptr;
+  }
+
+  RtxTextureManager::~RtxTextureManager() {
+    RtxTextureManager::onDestroy();
+
+    delete[] m_sf.m_cachedGpubuf;
+    delete[] m_sf.m_cachedAssetMipcount;
+    delete[] m_sf.m_accumulatedMipcount;
+    delete[] m_sf.m_noisyMipcount;
+    delete[] m_sf.m_related;
   }
 
   static ManagedTexture::State processManagedTextureState(ManagedTexture* tex) {

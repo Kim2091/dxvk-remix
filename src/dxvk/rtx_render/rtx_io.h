@@ -101,7 +101,13 @@ namespace dxvk {
     };
 
     bool initialize(DxvkDevice* device);
-    void release();
+
+    // Shuts RTX IO down when it runs on this device.
+    // The texture loader must have stopped, because file reads need the instance that this releases.
+    void release(const DxvkDevice* device);
+
+    // Blocks until every read that was enqueued so far is written to its image.
+    void finishReads();
 
     bool openFile(const char* filename, Handle* handle);
     bool closeFile(const Handle handle);
@@ -138,14 +144,15 @@ namespace dxvk {
     void updateMemoryStats(int64_t memAdjustmentMB);
     void dumpStats() const;
 
-    DxvkDevice* m_device;
+    // Both are null while RTX IO is not running.
+    DxvkDevice* m_device = nullptr;
+    Handle m_rtxio = nullptr;
+
     DxvkDeviceQueue m_workQueue;
     DxvkDeviceQueue m_transferQueue;
     dxvk::mutex m_flushMutex;
 
     bool m_isQueueDedicated = false;
-
-    Handle m_rtxio;
 
     // TODO(iterentiev): implement real batching
     size_t m_sizeInFlight = 0;

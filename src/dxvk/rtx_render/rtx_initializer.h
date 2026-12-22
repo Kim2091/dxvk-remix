@@ -37,7 +37,6 @@ namespace dxvk {
     void onDestroy() override;
 
     void initialize();
-    void release();
 
     void waitForShaderPrewarm();
 

@@ -37,6 +37,7 @@
 #include "rtx_render/rtx_fork_fsr_framegen.h"
 #include "rtx_render/rtx_fork_rcas.h"
 #include "rtx_render/rtx_external_effects.h"
+#include "rtx_render/rtx_io.h"
 #include "rtx_render/rtx_gpu_breadcrumbs.h"
 #include "rtx_render/rtx_vram_budget.h"
 
@@ -158,10 +159,6 @@ namespace dxvk {
     // Wait for all pending Vulkan commands to be
     // executed before we destroy any resources.
     this->waitForIdle();
-
-    // NV-DXVK start: RTX initializer
-    m_objects.getRtxInitializer().release();
-    // NV-DXVK end
 
 #ifdef TRACY_ENABLE
     if (m_queues.graphics.tracyCtx) {
@@ -656,6 +653,12 @@ namespace dxvk {
     // The capture's own export thread waits for the asset exporter, so it ends first.
     m_capturer->onDestroy();
     metaExporter().onDestroy();
+
+    // The asset loader threads have ended above, so no texture is requested any more.
+    getTextureManager().onDestroy();
+#ifdef WITH_RTXIO
+    RtxIo::get().release(m_device);
+#endif
 
     m_primaryDirectLightDenoiser.get().onDestroy();
     m_primaryIndirectLightDenoiser.get().onDestroy();

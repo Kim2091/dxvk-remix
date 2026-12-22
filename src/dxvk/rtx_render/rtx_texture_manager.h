@@ -65,6 +65,9 @@ namespace dxvk {
     explicit RtxTextureManager(DxvkDevice* device);
     ~RtxTextureManager();
 
+    // Joins the loader threads, which hold the device, and drops the uploads that are still waiting.
+    void onDestroy() override;
+
     RtxTextureManager(const RtxTextureManager&) = delete;
     RtxTextureManager(RtxTextureManager&&) noexcept = delete;
     RtxTextureManager& operator=(const RtxTextureManager&) = delete;

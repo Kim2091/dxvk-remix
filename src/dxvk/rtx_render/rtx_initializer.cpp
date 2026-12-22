@@ -162,12 +162,6 @@ namespace dxvk {
     }
   }
 
-  void RtxInitializer::release() {
-#ifdef WITH_RTXIO
-    RtxIo::get().release();
-#endif
-  }
-
   void RtxInitializer::loadAssets() {
     m_assetsLoaded = false;
 

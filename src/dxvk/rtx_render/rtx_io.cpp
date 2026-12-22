@@ -263,19 +263,43 @@ namespace dxvk {
     return true;
   }
 
-  void RtxIo::release() {
-    if (m_rtxio == nullptr) {
+  void RtxIo::release(const DxvkDevice* device) {
+    if (m_rtxio == nullptr || m_device != device) {
       return;
     }
 
+    finishReads();
+
+    // RTX IO may still take the queue lock while it shuts down, so the device stays set until it is done.
     if (auto result = rtxioRelease(m_rtxio)) {
       Logger::err(str::format("RTX IO release failed with: ", result));
     }
 
-    m_rtxio = nullptr;
     updateMemoryStats(-static_cast<int64_t>(memoryBudgetMB()));
 
+    m_rtxio = nullptr;
     m_device = nullptr;
+    m_lastFlushFrame = 0;
+  }
+
+  void RtxIo::finishReads() {
+    if (m_rtxio == nullptr) {
+      return;
+    }
+
+    {
+      std::lock_guard<dxvk::mutex> _(m_flushMutex);
+
+      // This also flushes when nothing is counted as in flight.
+      // The count is reset by asynchronous flushes, whose reads may still be running.
+      if (auto result = rtxioFlush(m_rtxio, true)) {
+        Logger::err(str::format("RTX IO flush failed with ", result));
+      }
+
+      m_sizeInFlight = 0;
+    }
+
+    m_device->waitForIdle();
   }
 
   bool RtxIo::openFile(const char* filename, Handle* handle) {
@@ -394,7 +418,7 @@ namespace dxvk {
   bool RtxIo::flush(bool async) {
     ScopedCpuProfileZone();
 
-    // The texture manager's RTX IO thread can still flush during teardown, after release().
+    // There is nothing to flush while RTX IO is not running.
     if (m_device == nullptr) {
       return false;
     }
