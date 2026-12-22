@@ -62,7 +62,9 @@ namespace dxvk {
       replacer->cancelLoading();
     }
 
-    waitForShaderPrewarm();
+    // Waits only for the compiles in progress. With cold caches the queued ones would take minutes.
+    m_device->getCommon()->pipelineManager().stopWorkerThreads();
+    DxvkRaytracingPipeline::releaseFinalizer();
 
     if (m_asyncAssetLoadThread.joinable()) {
       if (!m_assetsLoaded) {
@@ -161,12 +163,6 @@ namespace dxvk {
   }
 
   void RtxInitializer::release() {
-    if (asyncShaderFinalizing()) {
-      // Wait for all prewarming to complete 
-      waitForShaderPrewarm();
-    }
-
-    ShaderManager::destroyInstance();
 #ifdef WITH_RTXIO
     RtxIo::get().release();
 #endif

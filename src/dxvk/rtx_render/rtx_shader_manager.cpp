@@ -125,9 +125,11 @@ namespace dxvk {
     return s_instance;
   }
 
-  void ShaderManager::destroyInstance() {
-    delete s_instance;
-    s_instance = nullptr;
+  void ShaderManager::destroyInstance(const DxvkDevice* device) {
+    if (s_instance != nullptr && s_instance->m_device == device) {
+      delete s_instance;
+      s_instance = nullptr;
+    }
   }
 
 #ifdef REMIX_DEVELOPMENT

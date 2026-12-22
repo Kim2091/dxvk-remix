@@ -174,17 +174,12 @@ namespace dxvk {
   // when compiled on the hot path (i.e. inline with draw calls).
   class AutoShaderPipelinePrewarmer {
     inline static dxvk::mutex s_listMutex;
+    // Kept after a prewarm, because every device compiles its own pipelines.
     inline static std::vector<std::function<Rc<DxvkShader>()>> s_shaderGetters;
-    inline static bool s_prewarmed = false;
 
   public:
     static void registerComputeShaderForPrewarm(std::function<Rc<DxvkShader>()> getShader) {
       std::lock_guard lock(s_listMutex);
-
-      if (s_prewarmed) {
-        Logger::debug("Attempted to prewarm shader after prewarming was complete.");
-        return;
-      }
 
       s_shaderGetters.push_back(getShader);
     }
@@ -202,9 +197,6 @@ namespace dxvk {
           Logger::warn(str::format("Attempted to prewarm shader (name=", shader->debugName(), ", stage=", shader->stage(), ") when currently only automatic prewarming for compute shaders is supported."));
         }
       }
-
-      s_shaderGetters.clear();
-      s_prewarmed = true;
     }
   };
 
@@ -228,7 +220,8 @@ namespace dxvk {
     ShaderManager& operator=(ShaderManager&& other) noexcept = delete;
 
     static ShaderManager* getInstance();
-    static void destroyInstance();
+    // Releases the shaders and the bindless layouts of this device. The next device starts with a new instance.
+    static void destroyInstance(const DxvkDevice* device);
 
     void setDevice(DxvkDevice* device) {
       m_device = device;

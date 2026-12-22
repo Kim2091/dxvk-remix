@@ -183,6 +183,12 @@ namespace dxvk {
       m_stateCache->stopWorkerThreads();
   }
 
+
+  bool DxvkPipelineManager::isStoppingWorkerThreads() const {
+    return m_stateCache != nullptr
+        && m_stateCache->isStopping();
+  }
+
 }
 
 // NV-DXVK start

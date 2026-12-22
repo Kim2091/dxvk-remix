@@ -421,10 +421,22 @@ namespace dxvk {
       m_writerCond.notify_all();
     }
 
+    // A compile in progress can wait for a pipeline that is still queued.
+    DxvkRaytracingPipeline::wakeCompileWaits();
+
     for (auto& worker : m_workerThreads)
       worker.join();
     
     m_writerThread.join();
+
+    // No worker is left to finish the queued compiles, so nothing may count them as running.
+    { std::lock_guard<dxvk::mutex> workerLock(m_workerLock);
+      m_workerQueue = std::queue<WorkerItem>();
+      m_workerItemsInFlight.clear();
+      m_workerBusy.store(0);
+      m_workerCompilingRemixShaders.store(0);
+      m_workerCompilingBackgroundShaders.store(0);
+    }
   }
 
 

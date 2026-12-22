@@ -113,8 +113,18 @@ namespace dxvk {
     
     /**
      * \brief Explicitly stops worker threads
+     *
+     * Finishes the compiles in progress and drops the queued ones.
      */
     void stopWorkerThreads();
+
+    /**
+     * \brief Checks whether the worker threads stop or have stopped
+     * \returns \c true if queued pipelines will not be compiled any more
+     */
+    bool isStopping() const {
+      return m_stopThreads.load();
+    }
 
     /**
      * \brief Checks whether compiler threads are busy

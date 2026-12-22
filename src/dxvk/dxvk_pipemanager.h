@@ -164,6 +164,12 @@ namespace dxvk {
      * \brief Stops async compiler threads
      */
     void stopWorkerThreads() const;
+
+    /**
+     * \brief Checks whether the async compiler threads stop or have stopped
+     * \returns \c true if queued pipelines will not be compiled any more
+     */
+    bool isStoppingWorkerThreads() const;
     
   private:
     

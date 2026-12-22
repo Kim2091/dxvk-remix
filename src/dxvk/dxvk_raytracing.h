@@ -127,6 +127,9 @@ namespace dxvk {
 
     static void releaseFinalizer();
 
+    // Makes the compiles that wait for another pipeline check again whether it can still arrive.
+    static void wakeCompileWaits();
+
   private:
     void createLayout();
     void createPipeline();

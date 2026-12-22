@@ -25,6 +25,7 @@
 #include "dxvk_scoped_annotation.h"
 #include "rtx_render/rtx_ray_reconstruction.h"
 #include "rtx_render/rtx_texture_manager.h"
+#include "rtx_render/rtx_shader_manager.h"
 #include "rtx_render/rtx_neural_radiance_cache.h"
 #include "rtx_render/rtx_sharc.h"
 #include "rtx_render/rtx_rtxdi_rayquery.h"
@@ -669,5 +670,7 @@ namespace dxvk {
     m_device->waitForIdle();
     m_ngxContext.get().shutdown();
     // NV-DXVK end
+
+    ShaderManager::destroyInstance(m_device);
   }
 }

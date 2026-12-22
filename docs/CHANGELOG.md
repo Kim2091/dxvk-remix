@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-22
 
+### Quitting while shaders compile no longer waits for all of them
+A game that released its device during the first start waited until every queued pipeline was compiled, which takes minutes with empty shader caches. Only the compiles in progress are finished now, and what was compiled is kept for the next start. A device that is created later in the same process compiles its shaders ahead of use again.
+- Options: none.
+- Commits: the commit that adds this entry, partly after NVIDIA dxvk-remix d4181f42f38.
+
 ### Fix: a DLSS, Ray Reconstruction or XeSS that cannot start no longer leaves the picture unwritten
 A failed start of DLSS or DLSS Ray Reconstruction, which mostly happens when video memory is nearly full, was only written to the log: the runtime kept the empty context, so the final image stayed unwritten on every frame. Both now report a failed start and a failed frame, and the runtime switches once to FSR, then XeSS, then TAA-U, whichever works. The DLSS quality mode is not lowered. The frame that fails shows the rendered image stretched to the output size. There is no new attempt on every frame, because each failed start keeps memory inside NGX. DLSS starts again when the user changes the DLSS preset or restarts the game. The log and both menus say which feature failed, what runs instead, and whether video memory was nearly full. XeSS had the same gap: when it could not start or stopped working, the image was copied unscaled into a corner of the output on every frame. It now switches once to TAA-U in the same way. Port of part of upstream `f664a3e9fc8`; the XeSS part is ours.
 - Options: none.

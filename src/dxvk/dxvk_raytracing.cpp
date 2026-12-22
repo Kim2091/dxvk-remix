@@ -107,7 +107,7 @@ namespace dxvk {
       return static_cast<size_t>(state);
     }
 
-    static void syncWithOMMPipeline(const DxvkRaytracingPipelineShaders& shaders) {
+    static void syncWithOMMPipeline(const DxvkRaytracingPipelineShaders& shaders, const DxvkPipelineManager& pipelineManager) {
       if (isOMM(shaders)) {
         return;
       }
@@ -120,8 +120,9 @@ namespace dxvk {
         return;
       }
 
-      s_setOnAdd.wait(lock, [hash] {
-        return s_setOMM.find(hash) != s_setOMM.end();
+      // Workers that stop drop their queue, and the OMM pipeline can be in it.
+      s_setOnAdd.wait(lock, [hash, &pipelineManager] {
+        return s_setOMM.find(hash) != s_setOMM.end() || pipelineManager.isStoppingWorkerThreads();
       });
     }
 
@@ -172,6 +173,11 @@ namespace dxvk {
     }
   };
 
+  void DxvkRaytracingPipeline::wakeCompileWaits() {
+    std::lock_guard<dxvk::mutex> lock(WAR4000939::s_setMutex);
+    WAR4000939::s_setOnAdd.notify_all();
+  }
+
   void DxvkRaytracingPipeline::releaseFinalizer() {
     DxvkDeferredOpFinalizer::get().release();
   }
@@ -198,7 +204,7 @@ namespace dxvk {
 
     if (!m_isCompiled) {
       if (WAR4000939::shouldApply(m_pipeMgr->m_device)) {
-        WAR4000939::syncWithOMMPipeline(m_shaders);
+        WAR4000939::syncWithOMMPipeline(m_shaders, *m_pipeMgr);
       }
 
       createPipeline();
