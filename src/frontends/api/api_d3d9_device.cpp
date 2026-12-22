@@ -183,6 +183,14 @@ namespace {
       }
     }
 
+    const void* destructibleDevice() const override {
+      return m_device;
+    }
+
+    void onDeviceDestroyed() override {
+      m_d3d9->Release();
+    }
+
   protected:
     // Takes the device lock, so API calls from any thread and the device's own calls write the chunk one at a time.
     void emitCs(RemixApiCsCommand& command, bool allowFlush) override {

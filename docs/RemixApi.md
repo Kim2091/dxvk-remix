@@ -170,6 +170,12 @@ for the host; a second call does nothing. A device made through `Startup` or
 plugin registered with `dxvk_RegisterD3D9Device` stays alive: `Shutdown` releases
 only the reference that registering took.
 
+When a registered D3D9 device is destroyed without `Shutdown`, for example by a game
+that creates a new one for another resolution, the runtime unregisters it and drops what
+it held for the host. Calls return `REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED`
+until you register the new device, and you create your content again. Registered callbacks
+and scene conventions stay.
+
 ### `Present`
 
 ```c

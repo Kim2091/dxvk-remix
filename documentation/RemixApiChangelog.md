@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-22: a D3D9 device registered with `dxvk_RegisterD3D9Device` that is destroyed
+  without `Shutdown` is unregistered. Calls return
+  `REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED` until the next device registers,
+  and the host creates its content again. Before, calls used the destroyed device. No
+  interface or header change.
 - 2026-12-22: through the bridge, `remixapi_InitializeLibrary` returns the error of the 64-bit
   runtime when that did not initialize its API. Before, it returned success, and the 64-bit
   process crashed when the game created its device. No interface or header change.

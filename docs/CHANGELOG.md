@@ -30,6 +30,12 @@ Entry format:
 
 ## 2026-12-22
 
+### Remix API: a registered D3D9 device can be destroyed without `Shutdown`
+When a game destroyed its D3D9 device while a plugin or the bridge had it registered, the API kept using the destroyed device and held the Vulkan device behind it. The device is now unregistered when it goes. API calls then return `REMIX_DEVICE_WAS_NOT_REGISTERED` until the next device registers, and its meshes, materials, lights, buffers and instances have to be created again, as after `Shutdown`. Registered callbacks and scene conventions stay.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
 ### A capture that is being saved survives closing the game
 The USD export of a capture ran on a thread that nothing waited for, so a game that closed right after a capture could lose it. The runtime now waits for it when the game releases its device, and the log says so. A capture made after the game created a second device also no longer uses the exporter of the first one.
 - Options: none.

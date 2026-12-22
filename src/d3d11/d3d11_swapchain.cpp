@@ -23,6 +23,7 @@ namespace dxvk {
   namespace {
     struct RemixWindowHook {
       WNDPROC          original = nullptr;
+      // Null when the hook only stays for a later subclass that calls it.
       Rc<DxvkDevice>   device;
       const void*      owner = nullptr;
     };
@@ -38,16 +39,29 @@ namespace dxvk {
           return DefWindowProcW(window, message, wParam, lParam);
         hook = it->second;
       }
-      auto& gui = hook.device->getCommon()->getImgui();
-      if (gui.isInit())
-        gui.wndProcHandler(window, message, wParam, lParam);
+      if (hook.device != nullptr) {
+        auto& gui = hook.device->getCommon()->getImgui();
+        if (gui.isInit())
+          gui.wndProcHandler(window, message, wParam, lParam);
+        // The game's procedure can destroy the device.
+        hook.device = nullptr;
+      }
       return CallWindowProcW(hook.original, window, message, wParam, lParam);
     }
 
     void InstallRemixWindowHook(HWND window, const Rc<DxvkDevice>& device, const void* owner) {
       std::lock_guard lock(g_remixWindowHookMutex);
-      if (!window || g_remixWindowHooks.count(window))
+      if (!window)
         return;
+      auto it = g_remixWindowHooks.find(window);
+      if (it != g_remixWindowHooks.end()) {
+        // A hook that stayed in the chain serves the new device.
+        if (it->second.device == nullptr) {
+          it->second.device = device;
+          it->second.owner = owner;
+        }
+        return;
+      }
       auto original = reinterpret_cast<WNDPROC>(
         SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&RemixD3D11WindowProc)));
       if (!original)
@@ -66,6 +80,9 @@ namespace dxvk {
       if (reinterpret_cast<WNDPROC>(GetWindowLongPtrW(window, GWLP_WNDPROC)) == &RemixD3D11WindowProc) {
         SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(it->second.original));
         g_remixWindowHooks.erase(it);
+      } else {
+        it->second.device = nullptr;
+        it->second.owner = nullptr;
       }
     }
   }

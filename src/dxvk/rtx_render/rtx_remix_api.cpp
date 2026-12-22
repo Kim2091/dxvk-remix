@@ -3475,28 +3475,49 @@ namespace {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  // Takes the registered device out of the API, with everything the API keeps for it: buffers, meshes, instances, and
+  // changes that still wait for a frame. Later calls report that no device is registered.
+  // Returns null when no device was registered.
+  std::unique_ptr<dxvk::RemixApiDevice> unregisterDevice() {
+    if (s_dxvkDevice) {
+      releaseAllHostConfigLayers(s_dxvkDevice.get());
+    }
+
+    std::lock_guard lock { s_mutex };
+    s_buffers.clear();
+    s_refreshSlots.clear();
+    // Updatable meshes hold device buffers, which must go before the device does.
+    s_updatableMeshes.clear();
+    s_updatableMeshSources.clear();
+    s_deformingMeshes.clear();
+    s_deformingMeshCount.store(0, std::memory_order_relaxed);
+    s_vnextInstances.clear();
+    s_vnextContentMade = false;
+    s_liveMeshHandles.clear();
+    s_meshBones.clear();
+    s_liveMaterials.clear();
+    dxvk::fork_hooks::forgetApiTextures();
+    s_pendingLightCreates.clear();
+    s_pendingLightUpdates.clear();
+    s_pendingDomeUpdates.clear();
+    s_pendingLightDestroys.clear();
+    s_pendingMeshCreates.clear();
+    s_hasPendingMeshCreates.store(false);
+    dxvk::fork_hooks::dropPendingScreenOverlay();
+    dxvk::g_dxvkDeviceNative = nullptr;
+    return std::move(s_dxvkDevice);
+  }
+
   remixapi_ErrorCode REMIXAPI_CALL remixapi_Shutdown(void) {
     dxvk::ApiRecorder::onShutdown();
     // Clears the frame-boundary callback state.
     dxvk::fork_hooks::shutdownCallbacks();
+    if (const std::unique_ptr<dxvk::RemixApiDevice> host = unregisterDevice()) {
+      host->shutdown();
+    }
     {
       std::lock_guard lock { s_mutex };
-      s_buffers.clear();
-      s_refreshSlots.clear();
-      // Updatable meshes hold device buffers, which must go before the device does.
-      s_updatableMeshes.clear();
-      s_updatableMeshSources.clear();
-      s_deformingMeshes.clear();
-      s_deformingMeshCount.store(0, std::memory_order_relaxed);
-      s_vnextInstances.clear();
       s_conventions = SceneConventions {};
-      s_vnextContentMade = false;
-    }
-    if (s_dxvkDevice) {
-      releaseAllHostConfigLayers(s_dxvkDevice.get());
-      dxvk::g_dxvkDeviceNative = nullptr;
-      auto host = std::move(s_dxvkDevice);
-      host->shutdown();
     }
     dxvk::remix_material::clear();
 
@@ -6456,6 +6477,15 @@ namespace dxvk {
       s_dxvkDevice = std::move(device);
       g_dxvkDeviceNative = s_dxvkDevice->GetDXVKDevice().ptr();
       ApiRecorder::onDeviceRegistered(false, outputWidth, outputHeight);
+    }
+
+    void onDeviceDestroyed(const void* device) {
+      if (s_dxvkDevice == nullptr || s_dxvkDevice->destructibleDevice() != device) {
+        return;
+      }
+      const std::unique_ptr<RemixApiDevice> host = unregisterDevice();
+      remix_material::clear();
+      host->onDeviceDestroyed();
     }
 
     void applyStartupInfo(const remixapi_StartupInfo& info) {

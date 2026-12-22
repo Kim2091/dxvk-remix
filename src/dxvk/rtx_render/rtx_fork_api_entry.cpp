@@ -212,6 +212,10 @@ namespace fork_hooks {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  void dropPendingScreenOverlay() {
+    s_pendingScreenOverlay.reset();
+  }
+
   void presentScreenOverlayFlush(RemixApiDevice* remixDevice) {
     if (!s_pendingScreenOverlay.has_value()) {
       return;

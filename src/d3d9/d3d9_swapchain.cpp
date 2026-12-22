@@ -364,7 +364,10 @@ namespace dxvk {
 
     // Safe from bSkipSwapchainActions as we're just getting a handle that shouldn't
     // be invalidated
-    auto& gui = windowData.swapchain->getDxvkDevice()->getCommon()->getImgui();
+    // The reference keeps the menu alive while another thread destroys the device. It is released before the game's
+    // procedure runs, which can destroy the device itself.
+    Rc<DxvkDevice> device = windowData.swapchain->getDxvkDevice();
+    auto& gui = device->getCommon()->getImgui();
     if(gui.isInit()) {
       gui.wndProcHandler(window, message, wParam, lParam);
     }
@@ -394,6 +397,8 @@ namespace dxvk {
         ? CallCharsetFunction(DefWindowProcW, DefWindowProcA, unicode, window, message, wParam, lParam)
         : 0;
     }
+
+    device = nullptr;
 
     if (windowData.proc) {
       return CallCharsetFunction(

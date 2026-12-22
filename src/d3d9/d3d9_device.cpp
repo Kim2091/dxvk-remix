@@ -47,6 +47,7 @@
 
 #include "../dxvk/rtx_render/rtx_context.h"
 #include "../dxvk/rtx_render/rtx_options.h"
+#include "../dxvk/rtx_render/rtx_remix_api_device.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 
 #include "d3d9_initializer.h"
@@ -164,6 +165,9 @@ namespace dxvk {
 
 
   D3D9DeviceEx::~D3D9DeviceEx() {
+    // A plugin or the bridge may have registered this device with the Remix API and never shut the API down.
+    remix_api::onDeviceDestroyed(this);
+
     Flush();
     SynchronizeCsThread();
 

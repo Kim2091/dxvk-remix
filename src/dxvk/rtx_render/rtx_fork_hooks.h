@@ -225,6 +225,10 @@ namespace dxvk {
     // Implementation in rtx_fork_api_entry.cpp.
     void presentScreenOverlayFlush(RemixApiDevice* remixDevice);
 
+    // Drops the pending screen overlay, whose buffer belongs to the device that is going away.
+    // Implementation in rtx_fork_api_entry.cpp.
+    void dropPendingScreenOverlay();
+
     // Returns RtxOptions::showUI() as a remixapi_UIState.
     // Returns REMIXAPI_UI_STATE_NONE when the device is not registered.
     // Implementation in rtx_fork_api_entry.cpp.

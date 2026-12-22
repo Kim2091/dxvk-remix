@@ -291,6 +291,10 @@ scene. Do not call `Present` yourself: it would present the game's device a seco
 game's device alone and releases only the reference that registering took, but it still unregisters the device and
 drops everything you created, so call it only when your plugin is done.
 
+A game can destroy its device and create another one, for example to change the resolution. The runtime then unregisters
+the old device by itself, and calls return `REMIX_DEVICE_WAS_NOT_REGISTERED`. Register the new device and create your
+content again.
+
 ### D3D11 host
 
 A D3D11 game registers its `ID3D11Device` once on its render thread with `remixapi_RegisterD3D11Device`, skips

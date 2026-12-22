@@ -107,6 +107,13 @@ namespace dxvk {
     // Releases the host's device at remixapi_Shutdown.
     virtual void shutdown() = 0;
 
+    // The host's device object, when that object can be destroyed while it is registered.
+    // Returns null when registering keeps it alive.
+    virtual const void* destructibleDevice() const { return nullptr; }
+
+    // Releases what registering took, when the host's device object is destroyed without remixapi_Shutdown.
+    virtual void onDeviceDestroyed() { }
+
     // Submits the host's initial texture uploads that an import source left unsubmitted (initFlushDeferred).
     // Runs on the CS thread.
     virtual void flushDeferredUploads() { }
@@ -189,6 +196,10 @@ namespace dxvk {
 
     // Registers the API's D3D9 device. outputWidth and outputHeight are its swapchain's size, which a recording keeps.
     void registerDevice(std::unique_ptr<RemixApiDevice> device, uint32_t outputWidth, uint32_t outputHeight);
+
+    // Called first in the destructor of a host's device object, while it still runs commands. Unregisters the device
+    // when it is the registered one, because the API's reference would keep the Vulkan device alive for good.
+    void onDeviceDestroyed(const void* device);
 
     // Registers the device of a host that keeps its own swapchain and has Remix render into its textures (the D3D11
     // host). create runs under the API mutex, and only when no device is registered.
