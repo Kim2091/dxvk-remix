@@ -94,6 +94,10 @@
 
 #define SAMPLER_FEEDBACK_INVALID           uint16_t(0xFFFF)
 #define SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT uint16_t(0xFFFF)
+// The sampler feedback buffer holds this many pixel counters per texture. Counter n counts the pixels whose sharpest
+// useful mip is mip n of a texture with 2^SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2 pixels per side.
+#define SAMPLER_FEEDBACK_LEVEL_COUNT 16
+#define SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2 13
 
 // Note: Light array may only be up to a size of 2^16-1, allowing the last index to be
 // used for an invalid index similar to the max binding index for materials.

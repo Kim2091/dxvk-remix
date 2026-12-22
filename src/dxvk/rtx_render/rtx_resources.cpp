@@ -1401,7 +1401,7 @@ namespace dxvk {
 
     // Sampler feedback buffer for texture streaming
     {
-      constexpr size_t sizeInBytes = SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT * sizeof(uint32_t);
+      constexpr size_t sizeInBytes = SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT * SAMPLER_FEEDBACK_LEVEL_COUNT * sizeof(uint32_t);
       {
         DxvkBufferCreateInfo feedInfo = {};
         {
@@ -1431,9 +1431,8 @@ namespace dxvk {
           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
           DxvkMemoryStats::Category::RTXBuffer, "Sampler Feedback Readback Buffer");
 
-        // initial reset, as if all textures accessed last mip
-        // Note: Write UINT32_MAX here as this is effectively a uint32 buffer with how the texture manager reads it, but since memset only takes an 8 bit integer we do this instead by writing UINT8_MAX, rather than needing to use a copy.
-        std::memset(readbackBuf->mapPtr(0), UINT8_MAX, readbackBuf->info().size);
+        // No pixel has sampled any texture yet.
+        std::memset(readbackBuf->mapPtr(0), 0, readbackBuf->info().size);
       }
     }
 

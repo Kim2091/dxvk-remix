@@ -1427,7 +1427,8 @@ namespace dxvk {
     auto& res = ctx->getCommonObjects()->getResources().getRaytracingOutput();
 
     // reset device-local sampler feedback buffer
-    const auto bytesToClear = m_sf.m_idToTexture_count.load() * sizeof(uint32_t);
+    m_clearedFeedbackTextures = m_sf.m_idToTexture_count.load();
+    const auto bytesToClear = m_clearedFeedbackTextures * SAMPLER_FEEDBACK_LEVEL_COUNT * sizeof(uint32_t);
 
     // Note: Only clear the buffer when a non-zero clear size is requested (as Vulkan
     // does not allow for zero-sized clears).
@@ -1436,7 +1437,7 @@ namespace dxvk {
         res.m_samplerFeedbackDevice,
         0, 
         bytesToClear,
-        UINT32_MAX  // to find min during the rendering
+        0  // The rendering counts pixels.
       );
     }
   }
@@ -1448,7 +1449,8 @@ namespace dxvk {
 
     const auto curframe = frameid % std::size(res.m_samplerFeedbackReadback);
     const auto prevframe = (frameid + (std::size(res.m_samplerFeedbackReadback) - 1)) % std::size(res.m_samplerFeedbackReadback);
-    const auto bytesToCopy = m_sf.m_idToTexture_count.load() * sizeof(uint32_t);
+    // Textures registered since the clear have no valid counters yet.
+    const auto bytesToCopy = m_clearedFeedbackTextures * SAMPLER_FEEDBACK_LEVEL_COUNT * sizeof(uint32_t);
 
     // Note: Only copy the buffer when a non-zero copy size is requested (as Vulkan
     // does not allow for zero-sized copies).
@@ -1493,6 +1495,20 @@ namespace dxvk {
     return false;
   }
 
+  namespace {
+    // Returns the sharpest mip any pixel needed, for a texture with 4096 pixels per side.
+    // Returns UINT32_MAX when no pixel sampled the texture.
+    uint32_t findSharpestSampledMip(const uint32_t* pixelCounts) {
+      constexpr uint32_t kLevelOf4096 = SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2 - 12;
+      for (uint32_t level = 0; level < SAMPLER_FEEDBACK_LEVEL_COUNT; level++) {
+        if (pixelCounts[level] != 0) {
+          return std::max(level, kLevelOf4096) - kLevelOf4096;
+        }
+      }
+      return UINT32_MAX;
+    }
+  } // unnamed namespace
+
   uint32_t SamplerFeedback::fetchNoisyMipCounts(const uint32_t* src_gpubuf) {
     uint32_t textureCount;
     {
@@ -1519,7 +1535,9 @@ namespace dxvk {
     }
 
     // Shadow memory to reduce random access via DMA
-    memcpy(m_cachedGpubuf, src_gpubuf, textureCount * sizeof(uint32_t));
+    for (uint32_t stamp = 0; stamp < textureCount; stamp++) {
+      m_cachedGpubuf[stamp] = findSharpestSampledMip(&src_gpubuf[size_t { stamp } * SAMPLER_FEEDBACK_LEVEL_COUNT]);
+    }
 
     // Reset to zero to find a max value for each texture in 'src_gpubuf'
     memset(m_noisyMipcount, 0, textureCount * sizeof(m_noisyMipcount[0]));

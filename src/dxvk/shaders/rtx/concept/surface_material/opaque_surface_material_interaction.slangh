@@ -1277,10 +1277,12 @@ void storeColorOverlayedWithTextureResolutionCheckersInDebugView(vec3 colorValue
   }
 }
 
-uint8_t calcMipLevelAccessedForSamplerFeedback(SurfaceInteraction surfaceInteraction)
+// Returns the mip of a texture with 2^SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2 pixels per side that is just sharp enough
+// for this pixel at output resolution.
+uint calcSamplerFeedbackLevel(SurfaceInteraction surfaceInteraction)
 {
-  // assume fixed 4k size to report stable accessed mip for differently sized textures
-  const uint2 fullBoxSize = uint2(4096, 4096);
+  // A fixed size, because one count serves every texture of a material, whatever their sizes are.
+  const uint2 fullBoxSize = uint2(1u << SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2);
 
   vec2 ddx_tex = surfaceInteraction.textureGradientX * cb.upscaleFactor;
   vec2 ddy_tex = surfaceInteraction.textureGradientY * cb.upscaleFactor;
@@ -1288,17 +1290,19 @@ uint8_t calcMipLevelAccessedForSamplerFeedback(SurfaceInteraction surfaceInterac
   ddy_tex *= fullBoxSize;
   const float ddSq = max(dot(ddx_tex, ddx_tex), dot(ddy_tex, ddy_tex));
 
-  return uint8_t(clamp(log2(sqrt(ddSq)), 0, 255));
+  // The limit on the integer keeps the index inside the texture's counters when a gradient is NaN.
+  return min(uint(max(log2(sqrt(ddSq)), 0.0f)), uint(SAMPLER_FEEDBACK_LEVEL_COUNT - 1));
 }
 
+// Counts this pixel in the texture's counter for the level it needs.
 void storeSamplerFeedback(uint32_t samplerFeedbackStamp, SurfaceInteraction surfaceInteraction)
 {
   if (samplerFeedbackStamp != SAMPLER_FEEDBACK_INVALID)
   {
     uint32_t oldvalue;
-    InterlockedMin(
-      SamplerFeedbackBuffer[samplerFeedbackStamp],
-      uint32_t(calcMipLevelAccessedForSamplerFeedback(surfaceInteraction)),
+    InterlockedAdd(
+      SamplerFeedbackBuffer[samplerFeedbackStamp * SAMPLER_FEEDBACK_LEVEL_COUNT + calcSamplerFeedbackLevel(surfaceInteraction)],
+      1u,
       oldvalue);
   }
 }

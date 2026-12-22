@@ -254,6 +254,7 @@ namespace dxvk {
 
     SamplerFeedback m_sf = {};
     bool m_wasTextureBudgetPressure = false;
+    uint32_t m_clearedFeedbackTextures = 0; // Textures whose feedback counters the current frame cleared.
 
     RTX_OPTION("rtx.texturemanager", bool, showProgress, false, "Show texture loading progress in the HUD.");
 
