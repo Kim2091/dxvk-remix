@@ -259,13 +259,24 @@ namespace dxvk {
      * \returns Device handle
      */
     // NV-DXVK start: Unified frontend device ownership
-    // Returns the module-owned device for this adapter. initRtx upgrades a
+    // Returns the device that all frontends on this adapter share. initRtx upgrades a
     // previously raster-only device before returning it to a Remix client.
+    // The caller counts as a frontend of the device and gives that up with releaseDevice (DxvkDeviceFrontend).
     // NV-DXVK end
     Rc<DxvkDevice> createDevice(
       const Rc<DxvkInstance>&   instance,
             DxvkDeviceFeatures  enabledFeatures,
             bool                initRtx = true);
+
+    /**
+     * \brief Ends one frontend's use of a shared device
+     *
+     * The last frontend tears down the device's common objects. The device itself goes with its last reference,
+     * and the next frontend on the adapter gets a new one.
+     * \param [in] device A device that createDevice returned
+     */
+    static void releaseDevice(
+      const Rc<DxvkDevice>&     device);
     
     /**
      * \brief Registers memory allocation

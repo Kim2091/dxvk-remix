@@ -82,6 +82,7 @@ namespace dxvk {
     , m_behaviorFlags  ( BehaviorFlags ) // Might want to add a mode to force SWVP?
     , m_adapter        ( pAdapter )
     , m_dxvkDevice     ( dxvkDevice )
+    , m_deviceFrontend ( dxvkDevice )
     , m_shaderModules  ( new D3D9ShaderModuleSet )
 // NV-DXVK start: different default values for d3d9 options
     , m_d3d9Options    ( dxvkDevice, pParent->GetInstance()->config(), WithRemixAPI )
@@ -98,8 +99,6 @@ namespace dxvk {
 // NV-DXVK start: external API
     , m_withExternalSwapchain { WithExternalSwapchain } {
 // NV-DXVK end
-    m_dxvkDevice->addD3D9Device();
-
     // If we can SWVP, then we use an extended constant set
     // as SWVP has many more slots available than HWVP.
     bool canSWVP = CanSWVP();
@@ -172,13 +171,6 @@ namespace dxvk {
     delete m_converter;
 
     m_dxvkDevice->waitForIdle(); // Sync Device
-    // NV-DXVK start: clean exit
-    // Every D3D9 device on the shared DXVK device uses the same common objects.
-    // An overlay's short-lived probe device must not destroy them under the game's device.
-    if (m_dxvkDevice->removeD3D9Device()) {
-      m_dxvkDevice->getCommon()->onDestroy();
-    }
-    // NV-DXVK end
   }
 
 

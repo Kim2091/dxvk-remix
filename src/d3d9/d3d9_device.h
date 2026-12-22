@@ -1239,6 +1239,7 @@ namespace dxvk {
 
     D3D9Adapter*                    m_adapter;
     Rc<DxvkDevice>                  m_dxvkDevice;
+    DxvkDeviceFrontend              m_deviceFrontend;
 
     uint32_t                        m_frameLatency = DefaultFrameLatency;
 

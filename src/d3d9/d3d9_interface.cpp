@@ -383,7 +383,8 @@ namespace dxvk {
       Logger::info(str::format("D3D9: shared VkDevice ", dxvkDevice->handle()));
       // NV-DXVK end
 
-      auto* device = new D3D9DeviceEx(
+      // Destroys the device again when its first reset fails, so that a failed attempt does not keep the shared device.
+      Com<D3D9DeviceEx> device = new D3D9DeviceEx(
         this,
         adapter,
         DeviceType,
@@ -401,7 +402,7 @@ namespace dxvk {
       if (FAILED(hr))
         return hr;
 
-      *ppReturnedDeviceInterface = ref(device);
+      *ppReturnedDeviceInterface = device.ref();
     }
 // NV-DXVK start: provide error code on exception
     catch (const DxvkErrorWithId& e) {

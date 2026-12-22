@@ -663,32 +663,6 @@ namespace dxvk {
       return &m_objects;
     }
 
-    // Registers a D3D9 device that uses this device's common objects.
-    void addD3D9Device() {
-      std::lock_guard<sync::Spinlock> lock(m_d3d9DeviceLock);
-      ++m_d3d9DeviceCount;
-    }
-
-    // Unregisters a D3D9 device.
-    // Returns true when it was the last one. The caller then destroys the common objects,
-    // and the device is retired so that no new frontend reuses it.
-    bool removeD3D9Device() {
-      std::lock_guard<sync::Spinlock> lock(m_d3d9DeviceLock);
-      if (m_d3d9DeviceCount > 0) {
-        --m_d3d9DeviceCount;
-      }
-      if (m_d3d9DeviceCount > 0) {
-        return false;
-      }
-      m_retired = true;
-      return true;
-    }
-
-    // Returns true once the last D3D9 device on this device has destroyed the common objects.
-    bool isRetired() const {
-      return m_retired.load();
-    }
-
     // Returns the device-loss diagnostics, or nullptr when the device has neither extension.
     GpuBreadcrumbs* gpuBreadcrumbs() const {
       return m_gpuBreadcrumbs.get();
@@ -724,10 +698,6 @@ namespace dxvk {
     std::unique_ptr<GpuBreadcrumbs> m_gpuBreadcrumbs;
     DxvkObjects                 m_objects;
 
-    sync::Spinlock              m_d3d9DeviceLock;
-    uint32_t                    m_d3d9DeviceCount = 0;
-    std::atomic<bool>           m_retired = { false };
-
     sync::Spinlock              m_statLock;
     DxvkStatCounters            m_statCounters;
     // NV-DXVK start: Independent Remix frame clock on a shared device
@@ -753,6 +723,29 @@ namespace dxvk {
             uint32_t                family,
             uint32_t                index) const;
     
+  };
+
+  /**
+   * \brief A D3D9 or D3D11 device's use of a shared DXVK device
+   *
+   * Takes over the frontend that DxvkAdapter::createDevice counted, and gives it up when destroyed.
+   * The frontend declares it right after its own reference on the device. Its command stream thread, swapchains and
+   * resources are declared later, so they are gone before the last frontend tears down the common objects.
+   */
+  class DxvkDeviceFrontend {
+  public:
+    explicit DxvkDeviceFrontend(const Rc<DxvkDevice>& device)
+    : m_device(device) { }
+
+    ~DxvkDeviceFrontend() {
+      DxvkAdapter::releaseDevice(m_device);
+    }
+
+    DxvkDeviceFrontend(const DxvkDeviceFrontend&) = delete;
+    DxvkDeviceFrontend& operator=(const DxvkDeviceFrontend&) = delete;
+
+  private:
+    const Rc<DxvkDevice> m_device;
   };
 
   // NV-DXVK start: Remix native device access

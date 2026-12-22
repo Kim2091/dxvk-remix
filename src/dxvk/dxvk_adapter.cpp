@@ -28,6 +28,7 @@
 #include "dxvk_adapter.h"
 
 #include "dxvk_device.h"
+#include "dxvk_shared_devices.h"
 #include "dxvk_instance.h"
 #include "../util/util_once.h"
 #include "../util/util_sentry.h"
@@ -387,36 +388,51 @@ namespace dxvk {
     return driverStr;
   }
 
+  // NV-DXVK start: One Remix device per adapter in the unified module
+  namespace {
+    // The devices in use, kept outside the adapter and instance to avoid a reference cycle.
+    struct DeviceRegistry {
+      // Recursive, because tearing a device down can release the last frontend of another adapter's device.
+      dxvk::recursive_mutex mutex;
+      SharedDevices<Rc<DxvkDevice>, const DxvkAdapter*> devices;
+    };
+
+    // Never destroyed. A static's destructor runs when the module detaches, under the loader lock and, at process
+    // exit, after the other threads are gone. Destroying a device joins threads and calls the driver.
+    DeviceRegistry& deviceRegistry() {
+      static DeviceRegistry& registry = *new DeviceRegistry();
+      return registry;
+    }
+  }
+
+  void DxvkAdapter::releaseDevice(const Rc<DxvkDevice>& device) {
+    DeviceRegistry& registry = deviceRegistry();
+    // Held during the teardown, so that a new device does not set up the process-wide state that this one still clears.
+    std::lock_guard<dxvk::recursive_mutex> lock(registry.mutex);
+    if (registry.devices.removeFrontend(device)) {
+      Logger::info(str::format("DxvkAdapter: destroying shared VkDevice ", device->handle()));
+      device->getCommon()->onDestroy();
+    }
+  }
+  // NV-DXVK end
+
   Rc<DxvkDevice> DxvkAdapter::createDevice(
     const Rc<DxvkInstance>&   instance,
           DxvkDeviceFeatures  enabledFeatures,
           bool                initRtx) {
     // NV-DXVK start: One Remix device per adapter in the unified module
-    // Keep ownership outside the adapter/instance to avoid a reference cycle.
-    // A device stays listed until module teardown, or until the last D3D9 device on it retires it.
-    struct SharedDevice {
-      Rc<DxvkDevice> device;
-      bool rtxInitialized;
-    };
-    static std::mutex deviceMutex;
-    static std::vector<SharedDevice> devices;
-    std::lock_guard<std::mutex> lock(deviceMutex);
+    DeviceRegistry& registry = deviceRegistry();
+    std::lock_guard<dxvk::recursive_mutex> lock(registry.mutex);
 
-    // A retired device has destroyed its common objects and cannot serve a new frontend.
-    devices.erase(std::remove_if(devices.begin(), devices.end(), [this](const SharedDevice& shared) {
-      return shared.device->adapter().ptr() == this && shared.device->isRetired();
-    }), devices.end());
-
-    for (auto& shared : devices) {
-      if (shared.device->adapter().ptr() == this) {
-        if (initRtx && !shared.rtxInitialized) {
-          // Dummy resources may already be in use by the raster frontend.
-          shared.device->getCommon()->getRtxInitializer().initialize();
-          shared.rtxInitialized = true;
-        }
-        Logger::info(str::format("DxvkAdapter: reusing shared VkDevice ", shared.device->handle()));
-        return shared.device;
+    if (auto* shared = registry.devices.find(this)) {
+      if (initRtx && !shared->rtxInitialized) {
+        // Dummy resources may already be in use by the raster frontend.
+        shared->device->getCommon()->getRtxInitializer().initialize();
+        shared->rtxInitialized = true;
       }
+      ++shared->frontendCount;
+      Logger::info(str::format("DxvkAdapter: reusing shared VkDevice ", shared->device->handle()));
+      return shared->device;
     }
 
     // Enable the supported frontend union before the first vkCreateDevice.
@@ -1420,7 +1436,7 @@ namespace dxvk {
     // NV-DXVK end
 
     // NV-DXVK start: Publish only fully initialized devices
-    devices.push_back({ result, initRtx });
+    registry.devices.add(this, result, initRtx);
     Logger::info(str::format("DxvkAdapter: created shared VkDevice ", result->handle()));
     // NV-DXVK end
     return result;

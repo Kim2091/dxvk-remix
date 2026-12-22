@@ -100,7 +100,8 @@ namespace dxvk {
     }();
     // A DXGI call made on this thread during creation re-enters this function and would wait forever on the static.
     // The flag lets the DXGI exports hand such calls to the system DXGI instead.
-    static Rc<DxvkInstance> instance = [] {
+    // The instance is never destroyed. A static's destructor runs when the module detaches, where a driver call can hang.
+    static Rc<DxvkInstance>& instance = *new Rc<DxvkInstance>([] {
       // The system DXGI is loaded before any Vulkan call, so that serving a driver's DXGI call
       // never loads it under the loader lock while another thread waits for this static.
       getSystemDxgi();
@@ -114,7 +115,7 @@ namespace dxvk {
         s_buildingSharedInstance = false;
         throw;
       }
-    }();
+    }());
     return instance;
   }
   // NV-DXVK end
