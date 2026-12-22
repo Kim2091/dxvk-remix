@@ -121,6 +121,10 @@ exe = executable('test_memory_block_reuse',  files('test_memory_block_reuse.cpp'
 test('test_memory_block_reuse', exe, env: test_env)
 tests += exe
 
+exe = executable('test_texture_mip_selection',  files('test_texture_mip_selection.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_texture_mip_selection', exe, env: test_env)
+tests += exe
+
 exe = executable('test_omm_request_stats_purge',  files('test_omm_request_stats_purge.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_omm_request_stats_purge', exe, env: test_env)
 tests += exe
