@@ -26,6 +26,7 @@
 #include "rtx_texture.h"
 #include "rtx_texture_manager.h"
 
+#include <algorithm>
 #include <filesystem>
 
 #include "rtx_options.h"
@@ -129,12 +130,20 @@ namespace dxvk {
     std::vector<WatchDir> m_dirs{};
     std::unordered_map<FileWatch::FileWatchCallbackId, FileWatch::FileChangedFn> m_callbacks{};
 
-    // Callback ids handed out by addFileChangedCallback; safe to generate from any thread.
-    std::atomic<FileWatch::FileWatchCallbackId> m_nextCallbackId{ 1 };
-
     // Written by setTextureManager/clearTextureManager, read by the filewatch thread.
     std::atomic<dxvk::RtxTextureManager*> m_textureManager { nullptr };
+    // Held while the filewatch thread uses the texture manager, so that it is not destroyed meanwhile.
+    std::mutex m_textureManagerMutex{};
+
     std::atomic_bool m_stop{};
+    // Ends the filewatch thread's waits, so that joining it does not take a poll interval.
+    HANDLE m_stopEvent{ CreateEvent(NULL, TRUE, FALSE, NULL) };
+
+    ~FileWatchTexturesImpl() {
+      if (m_stopEvent != NULL) {
+        CloseHandle(m_stopEvent);
+      }
+    }
   };
 } // namespace dxvk
 
@@ -398,6 +407,7 @@ namespace {
       absFilepath.string()
     ));
 
+    auto lockTextureManager = std::unique_lock{ watch.m_textureManagerMutex };
     auto* texmanager = watch.m_textureManager.load(std::memory_order_acquire);
     if (texmanager != nullptr) {
       for (const auto& mat : toreload.texturesReferencingFile) {
@@ -453,7 +463,7 @@ namespace {
       }
 
       if (!watchDir) {
-        std::this_thread::sleep_for(std::chrono::milliseconds{ WaitIntervalMS });
+        WaitForSingleObject(watch.m_stopEvent, WaitIntervalMS);
         continue;
       }
 
@@ -462,7 +472,8 @@ namespace {
         // block this thread by waiting for the request completion
         // NOTE: timeout is not 'INFINITE', as we may have > 1 directories to watch,
         //       so we cycle through them each 'WaitIntervalMS' interval
-        if (WaitForSingleObject(watchDir->nextOverlapped->hEvent, WaitIntervalMS) != WAIT_OBJECT_0) {
+        const HANDLE waitHandles[] = { watchDir->nextOverlapped->hEvent, watch.m_stopEvent };
+        if (WaitForMultipleObjects(2, waitHandles, FALSE, WaitIntervalMS) != WAIT_OBJECT_0) {
           // we can still wait on the same ReadDirectoryChanges request
           continue;
         }
@@ -556,6 +567,14 @@ namespace {
 
 
 dxvk::FileWatch::FileWatch() {
+}
+
+
+void dxvk::FileWatch::startThreadLocked() {
+  if (m_impl) {
+    return;
+  }
+
   m_impl = std::make_unique<FileWatchTexturesImpl>();
   m_fileCheckingThread = std::make_unique<dxvk::thread>([impl = m_impl.get()] {
     filewatchThreadFunc(*impl);
@@ -565,32 +584,53 @@ dxvk::FileWatch::FileWatch() {
 
 
 dxvk::FileWatch::~FileWatch() {
+  // A process that exits without destroying its device has already ended the thread, perhaps while it held a lock.
+  if (this_thread::isInModuleDetachment()) {
+    m_fileCheckingThread.release();
+    m_impl.release();
+    return;
+  }
+
   auto lock = std::unique_lock{ m_mutex };
   endThreadLocked();
 }
 
 
 void dxvk::FileWatch::setTextureManager(RtxTextureManager* textureManager) {
-  if (!m_impl) {
-    return;
+  auto lock = std::unique_lock{ m_mutex };
+  if (std::find(m_textureManagers.begin(), m_textureManagers.end(), textureManager) == m_textureManagers.end()) {
+    m_textureManagers.push_back(textureManager);
   }
+  startThreadLocked();
   m_impl->m_textureManager.store(textureManager, std::memory_order_release);
 }
 
 
 void dxvk::FileWatch::clearTextureManager(RtxTextureManager* textureManager) {
-  if (!m_impl) {
+  auto lock = std::unique_lock{ m_mutex };
+  const auto it = std::find(m_textureManagers.begin(), m_textureManagers.end(), textureManager);
+  if (it == m_textureManagers.end()) {
     return;
   }
-  // Only clear if textureManager is still the active one; guards against a delayed
-  // teardown from an old manager clearing a pointer set by a new one.
-  RtxTextureManager* expected = textureManager;
-  if (!m_impl->m_textureManager.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel)) {
+  m_textureManagers.erase(it);
+
+  // The thread must be joined before the DLL unloads, because it cannot exit while static destructors hold the loader
+  // lock.
+  if (m_textureManagers.empty()) {
+    endThreadLocked();
     return;
   }
-  // Clear per-file texture registrations so Rc<ManagedTexture> refs from this
-  // session are released. Directories remain open so the new session can register
-  // its own textures without re-installing dir handles.
+
+  // Another device is still active. Only an active texture manager is replaced.
+  {
+    auto lockTextureManager = std::unique_lock{ m_impl->m_textureManagerMutex };
+    RtxTextureManager* expected = textureManager;
+    if (!m_impl->m_textureManager.compare_exchange_strong(expected, m_textureManagers.back(), std::memory_order_acq_rel)) {
+      return;
+    }
+  }
+  // Clear per-file texture registrations so Rc<ManagedTexture> refs from this session are released.
+  // Directories remain open for the other texture manager.
   auto lockRequests = std::unique_lock{ m_impl->m_requestsMutex };
   m_impl->m_requests.push_back(ClearTextureRegistrationsRequest{});
 }
@@ -599,6 +639,7 @@ void dxvk::FileWatch::clearTextureManager(RtxTextureManager* textureManager) {
 void dxvk::FileWatch::endThreadLocked() {
   if (m_impl) {
     m_impl->m_stop = true;
+    SetEvent(m_impl->m_stopEvent);
   }
 
   if (m_fileCheckingThread) {
@@ -657,7 +698,7 @@ dxvk::FileWatch::FileWatchCallbackId dxvk::FileWatch::addFileChangedCallback(Fil
   if (!m_impl) {
     return 0;
   }
-  const FileWatchCallbackId id = m_impl->m_nextCallbackId.fetch_add(1, std::memory_order_relaxed);
+  const FileWatchCallbackId id = m_nextCallbackId++;
   auto lockRequests = std::unique_lock{ m_impl->m_requestsMutex };
   m_impl->m_requests.push_back(AddCallbackRequest{ id, std::move(fn) });
   return id;

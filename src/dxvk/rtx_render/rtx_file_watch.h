@@ -24,6 +24,7 @@
 
 #include <memory>
 #include <mutex>
+#include <vector>
 
 #include "../../util/rc/util_rc_ptr.h"
 #include "../../util/util_singleton.h"
@@ -47,7 +48,9 @@ namespace dxvk {
     FileWatch& operator=(FileWatch&&) = delete;
 
     // Called by RtxTextureManager on device creation/destruction to enable/disable
-    // texture hot-reload callbacks. The OS-level file watching runs independently.
+    // texture hot-reload callbacks.
+    // The watcher thread runs while at least one texture manager is registered. Without one, the other calls do nothing.
+    // Clearing the last one ends the thread and drops all watched directories, textures and callbacks.
     void setTextureManager(RtxTextureManager* textureManager);
     void clearTextureManager(RtxTextureManager* textureManager);
 
@@ -65,11 +68,15 @@ namespace dxvk {
     void removeFileChangedCallback(FileWatchCallbackId id);
 
   private:
+    void startThreadLocked();
     void endThreadLocked();
 
     std::mutex m_mutex;
     std::unique_ptr<dxvk::thread> m_fileCheckingThread;
     std::unique_ptr<FileWatchTexturesImpl> m_impl;
+    std::vector<RtxTextureManager*> m_textureManagers;
+    // Outlives the watcher thread, so an id of an earlier device never names a later callback.
+    FileWatchCallbackId m_nextCallbackId = 1;
   };
 
 } // namespace dxvk

@@ -152,6 +152,12 @@ namespace dxvk {
       return thread::id(GetCurrentThreadId());
     }
 
+    /**
+     * \brief Checks whether the process is exiting
+     *
+     * The other threads are gone by then and may have left a lock held,
+     * so destructors that run on DLL_PROCESS_DETACH must not wait for them.
+     */
     bool isInModuleDetachment();
   }
 

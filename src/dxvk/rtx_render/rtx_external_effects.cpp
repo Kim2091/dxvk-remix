@@ -1377,7 +1377,7 @@ namespace dxvk {
       m_watchRoot = std::move(root);
     }
 
-    // Re-armed on every reload, because AssetDataManager drops every watched directory when destroyed.
+    // Re-armed on every reload, because the watcher drops its directories with the last device.
     // installDir is a no-op for a watched directory, and one install covers the whole subtree.
     FileWatch::get().installDir(searchPath.u8string().c_str());
 

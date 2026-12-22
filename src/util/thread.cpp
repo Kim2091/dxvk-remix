@@ -92,10 +92,12 @@ namespace dxvk::this_thread {
   bool isInModuleDetachment() {
     using PFN_RtlDllShutdownInProgress = BOOLEAN (WINAPI *)();
 
-    static auto RtlDllShutdownInProgress = reinterpret_cast<PFN_RtlDllShutdownInProgress>(
+    // Not a function-local static. This runs on DLL_PROCESS_DETACH, where the thread-safe initialization of one reads
+    // this module's thread-local storage and can fault.
+    const auto RtlDllShutdownInProgress = reinterpret_cast<PFN_RtlDllShutdownInProgress>(
       ::GetProcAddress(::GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress"));
 
-    return RtlDllShutdownInProgress();
+    return RtlDllShutdownInProgress != nullptr && RtlDllShutdownInProgress();
   }
 
 }
