@@ -530,6 +530,10 @@ namespace dxvk {
     // the only point on the teardown path where everything they touch is still alive.
     m_pReplacer->onDestroy();
 
+    // A device usually goes in the middle of a scene. The instances are only freed here, and the instances, geometry,
+    // materials, lights and textures refer to each other, so they do not wait for the member destructors.
+    clear(nullptr, /* needWfi = */ true);
+
     m_accelManager.onDestroy();
     if (m_opacityMicromapManager) {
       m_opacityMicromapManager->onDestroy();
