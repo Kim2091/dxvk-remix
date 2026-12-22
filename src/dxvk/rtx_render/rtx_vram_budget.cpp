@@ -448,6 +448,15 @@ namespace dxvk {
       }
     }
 
+    void dropReleasedImports(const DxvkDevice* device) {
+      std::vector<Rc<DxvkImage>> dropped;
+      std::lock_guard lock { s_releasedMutex };
+      const auto firstDropped = std::stable_partition(s_releasedImages.begin(), s_releasedImages.end(),
+        [device](const Rc<DxvkImage>& image) { return image->device() != device; });
+      dropped.assign(firstDropped, s_releasedImages.end());
+      s_releasedImages.erase(firstDropped, s_releasedImages.end());
+    }
+
     void noteBlasRelocated(uint32_t count, uint64_t bytes) {
       s.blasRelocated += count;
       s.blasRelocatedBytes += bytes;

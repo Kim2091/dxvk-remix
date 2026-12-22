@@ -518,6 +518,8 @@ namespace dxvk
 
     fast_unordered_cache<Rc<DxvkSampler>> m_samplerCache;
     fast_unordered_cache<std::pair<Rc<DxvkImageView>, uint32_t>> m_viewCache;
+    // Frame ids start over with every device, so this belongs to the device too.
+    uint32_t m_viewCacheLastGCFrame = 0;
 
     Tlas m_tlas[Tlas::Type::Count];
 

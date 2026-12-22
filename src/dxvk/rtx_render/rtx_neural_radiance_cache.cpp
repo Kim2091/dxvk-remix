@@ -854,6 +854,10 @@ namespace dxvk {
     return true;
   }
 
+  void NeuralRadianceCache::onDestroy() {
+    m_nrcCtx = nullptr;
+  }
+
   void NeuralRadianceCache::onDeactivation() {
     m_isActiveForStats.store(false, std::memory_order_relaxed);
     m_numberOfTrainingRecords.store(0, std::memory_order_relaxed);

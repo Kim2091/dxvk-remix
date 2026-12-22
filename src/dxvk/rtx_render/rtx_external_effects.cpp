@@ -1348,6 +1348,10 @@ namespace dxvk {
       m_parameterBuffer = nullptr;
       m_uniformBufferDevice = nullptr;
     }
+    if (m_distortionBufferDevice == device) {
+      m_distortionBuffer = nullptr;
+      m_distortionBufferDevice = nullptr;
+    }
 
     for (Effect& effect : m_effects) {
       releaseTextures(effect, TextureReleaseScope::Everything);

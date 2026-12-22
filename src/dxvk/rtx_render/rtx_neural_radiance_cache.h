@@ -175,6 +175,9 @@ namespace dxvk {
     NeuralRadianceCache(DxvkDevice* device);
     ~NeuralRadianceCache();
 
+    // Shuts the NRC library down, which needs a device that can still wait for its work.
+    void onDestroy();
+
     // Returns if NRC is supported
     static bool checkIsSupported(const DxvkDevice* device);
 

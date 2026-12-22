@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-22
 
+### A capture that is being saved survives closing the game
+The USD export of a capture ran on a thread that nothing waited for, so a game that closed right after a capture could lose it. The runtime now waits for it when the game releases its device, and the log says so. A capture made after the game created a second device also no longer uses the exporter of the first one.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Quitting while shaders compile no longer waits for all of them
 A game that released its device during the first start waited until every queued pipeline was compiled, which takes minutes with empty shader caches. Only the compiles in progress are finished now, and what was compiled is kept for the next start. A device that is created later in the same process compiles its shaders ahead of use again.
 - Options: none.

@@ -1006,17 +1006,15 @@ namespace dxvk {
 
   Rc<DxvkImageView> Resources::getCompatibleViewForView(const Rc<DxvkImageView>& view, VkFormat format) {
     // Lazy GC
-    static uint32_t lastGCFrame = 0;
-
     const uint32_t currentFrame = m_device->getCurrentFrameId();
     const uint32_t numFramesToKeepViews = RtxOptions::numFramesToKeepMaterialTextures();
-    if (currentFrame >= lastGCFrame + numFramesToKeepViews) {
+    if (currentFrame >= m_viewCacheLastGCFrame + numFramesToKeepViews) {
       m_viewCache.erase_if(
         [currentFrame, numFramesToKeepViews](const auto& item) {
           return currentFrame >= item->second.second + numFramesToKeepViews;
         });
 
-      lastGCFrame = currentFrame;
+      m_viewCacheLastGCFrame = currentFrame;
     }
 
     if (format == view->info().format) {

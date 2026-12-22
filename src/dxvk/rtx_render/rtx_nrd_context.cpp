@@ -191,7 +191,7 @@ namespace dxvk {
   }
 
   void NRDContext::onDestroy() {
-    m_cbData = nullptr;
+    release();
   }
 
   const char* NRDContext::getDenoiserName() const {

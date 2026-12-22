@@ -228,6 +228,8 @@ namespace dxvk {
     void setReleasedImportHandler(ReleasedImportHandler handler);
     // CS thread, once per frame.
     void processReleasedImports(DxvkContext* ctx);
+    // Drops the queued images of a device that is being destroyed.
+    void dropReleasedImports(const DxvkDevice* device);
 
     // BLASes copied out of draining chunks (CS thread, for the log).
     void noteBlasRelocated(uint32_t count, uint64_t bytes);

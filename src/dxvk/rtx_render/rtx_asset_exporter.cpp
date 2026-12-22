@@ -86,6 +86,16 @@ namespace dxvk {
     }
   }
 
+  void AssetExporter::onDestroy() {
+    waitForAllExportsToComplete();
+
+    if (m_exporterThread != nullptr) {
+      // The GPU is idle, so a copy that has not signalled by now never will, because it was not submitted.
+      m_readbackSignal->signal(m_signalValue);
+      m_exporterThread.reset();
+    }
+  }
+
   std::unique_ptr<AssetExporter::ThreadPool>& AssetExporter::getExporterThread() {
     if (m_exporterThread == nullptr) {
       m_exporterThread = std::make_unique<ThreadPool>(1, "rtx-asset-exporter");
@@ -148,8 +158,9 @@ namespace dxvk {
 
     const uint32_t numMipLevels = dstDesc.mipLevels;
 
-    Rc<DxvkImage>* pBlitTemps = useBlit ? new Rc<DxvkImage>[numMipLevels] : nullptr;
-    Rc<DxvkImage>* pBlitDests = new Rc<DxvkImage>[numMipLevels];
+    // Owned by the export task, which can be dropped before it runs.
+    const std::shared_ptr<Rc<DxvkImage>[]> pBlitTemps(useBlit ? new Rc<DxvkImage>[numMipLevels] : nullptr);
+    const std::shared_ptr<Rc<DxvkImage>[]> pBlitDests(new Rc<DxvkImage>[numMipLevels]);
 
     // Push a copy operation to the GPU; get that GPU data in CPU addressable space
     for (uint32_t level = 0; level < numMipLevels; ++level) {
@@ -288,8 +299,6 @@ namespace dxvk {
         Logger::err(str::format("RTX: Failed to write texture \"", filename, "\""));
       }
 
-      delete[] pBlitTemps;
-      delete[] pBlitDests;
       m_numExportsInFlight--;
     });
 

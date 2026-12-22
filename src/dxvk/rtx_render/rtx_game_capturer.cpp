@@ -138,6 +138,16 @@ namespace dxvk {
   }
 
   GameCapturer::~GameCapturer() {
+    onDestroy();
+  }
+
+  void GameCapturer::onDestroy() {
+    if (m_exportThread.joinable()) {
+      if (m_state.has<State::PreppingExport>() || m_state.has<State::Exporting>()) {
+        Logger::info("[GameCapturer] Waiting for the capture to be saved before the device is destroyed");
+      }
+      m_exportThread.join();
+    }
   }
 
   void GameCapturer::step(const Rc<DxvkContext> ctx, const HWND hwnd) {
@@ -1107,11 +1117,10 @@ namespace dxvk {
     assert(m_state.has<State::BeginExport>());
     assert(!m_state.has<State::PreppingExport>());
     assert(!m_state.has<State::Exporting>());
-    static auto exportThreadTask = [this](const Rc<DxvkContext> ctx,
-                                          std::unique_ptr<Capture> pCap,
-                                          State* pState,
-                                          CompletedCapture* complete,
-                                          const float framesPerSecond) {
+    auto exportThreadTask = [this](std::unique_ptr<Capture> pCap,
+                                   State* pState,
+                                   CompletedCapture* complete,
+                                   const float framesPerSecond) {
       Capture& cap = *pCap;
       const auto numTexExportsInProgress = m_exporter.getNumExportsInFlights();
       constexpr float kTimePerTexExport = 0.0050f; // Liberally decided by inspection, derived from timed out tests
@@ -1148,12 +1157,15 @@ namespace dxvk {
 
     m_state.set<State::PreppingExport, true>();
     m_state.set<State::BeginExport, false>();
-    std::thread(exportThreadTask,
-                ctx,
-                std::move(m_pCap),
-                &m_state,
-                &m_completeCapture,
-                static_cast<float>(m_options.fps)).detach();
+    // A new export only starts after the last one ended, so this join does not wait.
+    if (m_exportThread.joinable()) {
+      m_exportThread.join();
+    }
+    m_exportThread = std::thread(exportThreadTask,
+                                 std::move(m_pCap),
+                                 &m_state,
+                                 &m_completeCapture,
+                                 static_cast<float>(m_options.fps));
   }
 
   lss::Export GameCapturer::prepExport(const Capture& cap,

@@ -85,6 +85,7 @@
 #include <vector>
 #include <unordered_map>
 #include <mutex>
+#include <thread>
 
 namespace dxvk 
 {
@@ -147,6 +148,9 @@ public:
 
   GameCapturer(DxvkDevice* const pDevice, SceneManager& sceneManager, AssetExporter& exporter);
   ~GameCapturer();
+
+  // Waits for the export in progress, which uses the capturer and the asset exporter.
+  void onDestroy();
 
   void step(const Rc<DxvkContext> ctx, const HWND hwnd);
   void triggerNewCapture() {
@@ -380,6 +384,8 @@ private:
     HWND hwnd;
   };
   std::unique_ptr<Capture> m_pCap;
+
+  std::thread m_exportThread;
 };
 
 }

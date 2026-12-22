@@ -38,6 +38,7 @@
 #include "rtx_render/rtx_fork_rcas.h"
 #include "rtx_render/rtx_external_effects.h"
 #include "rtx_render/rtx_gpu_breadcrumbs.h"
+#include "rtx_render/rtx_vram_budget.h"
 
 #include "rtx_render/rtx_sparse_rendering.h"
 
@@ -160,11 +161,6 @@ namespace dxvk {
 
     // NV-DXVK start: RTX initializer
     m_objects.getRtxInitializer().release();
-    // RemixFX effects hang off a process lifetime singleton, so the images and
-    // shaders they own are the only device resources with no owner that dies
-    // alongside the device. Released here, after waitForIdle, for the same
-    // reason everything else in this destructor is.
-    RtxExternalEffects::instance().onDestroyDevice(this);
     // NV-DXVK end
 
 #ifdef TRACY_ENABLE
@@ -646,6 +642,9 @@ namespace dxvk {
   }
 
   void DxvkObjects::onDestroy() {
+    // Nothing submits work any more, and the steps below release what the last work used.
+    m_device->waitForIdle();
+
     getRtxInitializer().onDestroy();
 
     metaGeometryUtils().onDestroy();
@@ -654,6 +653,10 @@ namespace dxvk {
     metaSccrShell().onDestroy();
     metaFrameExport().onDestroy();
 
+    // The capture's own export thread waits for the asset exporter, so it ends first.
+    m_capturer->onDestroy();
+    metaExporter().onDestroy();
+
     m_primaryDirectLightDenoiser.get().onDestroy();
     m_primaryIndirectLightDenoiser.get().onDestroy();
     m_primaryCombinedLightDenoiser.get().onDestroy();
@@ -661,16 +664,20 @@ namespace dxvk {
     m_referenceDenoiserSecondLobe0.get().onDestroy();
     m_referenceDenoiserSecondLobe1.get().onDestroy();
     m_referenceDenoiserSecondLobe2.get().onDestroy();
+    m_neuralRadianceCache.get().onDestroy();
     m_rayReconstruction.get().onDestroy();
     m_neuralUplift.get().onDestroy();
     m_dlss.get().onDestroy();
     m_dlfg.get().onDestroy();
     m_fsrFrameGen.get().onDestroy();
+    // RemixFX effects belong to a process lifetime singleton, so no member releases their images and shaders.
+    RtxExternalEffects::instance().onDestroyDevice(m_device);
     // NV-DXVK start: Shut down NGX after releasing its features
     m_device->waitForIdle();
     m_ngxContext.get().shutdown();
     // NV-DXVK end
 
     ShaderManager::destroyInstance(m_device);
+    vram_budget::dropReleasedImports(m_device);
   }
 }
