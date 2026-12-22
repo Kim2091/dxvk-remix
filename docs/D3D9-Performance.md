@@ -374,7 +374,7 @@ Non-opaque geometry runs extra shader work in every ray pass. For the cost, see 
   the budget has nothing to cut.
 - **Size by what the player sees.** Texture streaming stays within `rtx.texturemanager.budgetPercentageOfAvailableVram`
   (50%). Beyond it, textures load at lower quality, so oversized textures can cost you the sharpness of the ones that
-  matter.
+  matter. See [`[TextureStreaming]`](#texturestreaming) for how to check it.
 - **Stay below the staging size.** A texture larger than `rtx.texturemanager.stagingBufferSizeMiB` (96) is not
   considered for streaming.
 - **Use `preload_textures` rarely.** That material input forces textures to the highest mip.
@@ -482,7 +482,7 @@ often the only lever you have, along with the [bridge settings](#frame-latency-s
 ## 7. VRAM
 
 These lines are in `remix-dxvk.log`. `rtx.vramBudget.logIntervalFrames` (300) and `rtx.accelMemoryLogIntervalFrames`
-(300) set how often `[VramBudget]` and `[AccelMem]` appear.
+(300) set how often `[VramBudget]` and `[AccelMem]` appear. `[TextureStreaming]` follows the first one too.
 
 ### `[VramBudget]`
 
@@ -522,6 +522,31 @@ At levels 1 and above, your textures drop mips and your micromaps get evicted, s
 quality or speed. Lower your texture sizes first. `app textures` is the game's own, and `material textures` holds streamed material textures such as your replacements.
 
 `[OmmCache]` follows `[OmmChurn]` and says what fills the micromap budget: items by state and triangle count, reserved MiB against the buffers alive, the largest item, and how many items nothing used for 600 frames. A budget far above the buffers alive means big meshes are still baking, since a bake reserves the array and the micromap at once.
+
+### `[TextureStreaming]`
+
+Says whether the replacement textures are as sharp as the screen needs, averaged since the last line. The numbers here
+only show the format:
+
+```text
+[TextureStreaming] frame 14100, least useful mips first on, budget 1024 MiB, selected 1019 MiB, loaded 1043 MiB,
+textures on screen 412, too blurry 37 (1 mip 35, 2 mips 2, 3 or more 0), missing mips per pixel 0.021,
+uploads 6.4 MiB/s (peak 31.2), loads 12 (raised 7, lowered 5)
+```
+
+- `too blurry` counts the textures on screen with fewer mips loaded than their pixels need. One missing mip is half the
+  resolution, and three or more look like a blur.
+- `missing mips per pixel` weighs them by the pixels that show them. It is the number to compare between two runs.
+- `uploads` that stay high in a still view mean that textures are loaded and dropped again and again.
+
+By default, a texture that does not fit into the budget keeps only its smallest mips. With
+`rtx.texturemanager.dropLeastUsefulMips` (off by default, **Drop the Least Visible Texture Detail First** under **Texture
+Streaming**), textures lose one mip at a time, and the mips that cost the most memory for the fewest pixels go first.
+`selected` then also counts textures that cannot stream, such as those above the staging size, because the others have
+to make room for them.
+
+The numbers come from the pixels that primary rays hit. Textures seen only in rough reflections are not counted. The
+option keeps those up to 256 pixels while there is room.
 
 ### `[VramGrowth]`
 

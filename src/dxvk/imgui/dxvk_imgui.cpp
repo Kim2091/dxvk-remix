@@ -62,6 +62,7 @@
 #include "rtx_render/rtx_fork_api_recorder.h"
 #include "rtx_render/rtx_scene_interface.h"
 #include "rtx_render/rtx_terrain_baker.h"
+#include "rtx_render/rtx_texture_manager.h"
 #include "rtx_render/rtx_neural_radiance_cache.h"
 #include "rtx_render/rtx_nsight_capture.h"
 #include "rtx_render/rtx_ray_reconstruction.h"
@@ -5653,12 +5654,22 @@ namespace dxvk {
         // budgeting technique changed => ask DXVK to return unused VRAM chunks to OS to better represent consumption
         ctx->getCommonObjects()->getSceneManager().requestVramCompaction();
       }
+      RemixGui::Checkbox("Drop the Least Visible Texture Detail First", &RtxTextureManager::dropLeastUsefulMipsObject());
       ImGui::EndDisabled();
 
       ImGui::Dummy({ 0, 2 });
       if (RemixGui::CollapsingHeader("Advanced##texstream", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
         ImGui::Text("Streamed Texture VRAM usage: %.1f GB", float(g_streamedTextures_usedBytes) / 1024.F / 1024.F / 1024.F);
+        {
+          const RtxTextureManager::StreamingStats& stats = ctx->getCommonObjects()->getTextureManager().m_streamingStats;
+          const mip_selection::Shortfall& shortfall = stats.latest;
+          ImGui::Text("Textures on screen: %u, too blurry: %u", shortfall.sampledTextures, shortfall.texturesBelowNeed());
+          ImGui::Text("Missing detail levels: 1 in %u textures, 2 in %u, 3 or more in %u",
+                      shortfall.texturesMissing[0], shortfall.texturesMissing[1], shortfall.texturesMissing[2]);
+          ImGui::Text("Missing detail levels per pixel: %.3f", shortfall.missingMipsPerPixel());
+          ImGui::Text("Texture uploads: %.1f MB per second", stats.latestMiBPerSecond);
+        }
         ImGui::Dummy({ 0, 2 });
         RemixGui::Separator();
         ImGui::Dummy({ 0, 2 });

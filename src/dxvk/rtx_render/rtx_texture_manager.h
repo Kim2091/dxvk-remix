@@ -33,6 +33,7 @@
 #include "../../util/sync/sync_signal.h"
 #include "rtx_sparse_unique_cache.h"
 #include "rtx_common_object.h"
+#include "rtx_texture_mip_selection.h"
 
 namespace dxvk {
   class DxvkContext;
@@ -60,7 +61,23 @@ namespace dxvk {
     void accumulateMipCounts(uint32_t len, uint32_t curframe, bool canReset, uint32_t idleFrames);
   };
 
+  // Texture data copied to video memory.
+  struct TextureUploads {
+    uint64_t bytes = 0;
+    uint32_t loads = 0;
+    uint32_t raised = 0;   // Loads that added mips to a loaded texture.
+    uint32_t lowered = 0;  // Loads that dropped mips.
+
+    void add(uint64_t loadBytes, uint32_t oldMips, uint32_t newMips) {
+      bytes += loadBytes;
+      loads++;
+      raised += oldMips != 0 && newMips > oldMips ? 1 : 0;
+      lowered += newMips < oldMips ? 1 : 0;
+    }
+  };
+
   class RtxTextureManager : public CommonDeviceObject {
+    friend class ImGUI;
   public:
     explicit RtxTextureManager(DxvkDevice* device);
     ~RtxTextureManager();
@@ -218,6 +235,14 @@ namespace dxvk {
     void scheduleTextureLoad(const Rc<ManagedTexture>& texture, bool async, bool forceUnload = false);
     void updateSamplerFeedback(const Rc<ManagedTexture>& tex, uint16_t associatedFeedbackStamp);
 
+    // Returns true when dropLeastUsefulMips selects the mips.
+    static bool selectsMipsByUse();
+    // Asks for the mips that are worth the most to the pixels on screen, one mip at a time.
+    void updateMipsByUse(const uint32_t* pixelCounts);
+    // Loads the texture again at the same mips when its memory chunk is draining, and returns true when it did.
+    bool relocateIfDraining(ManagedTexture* tex, uint32_t curframe);
+    void updateStreamingStats(const uint32_t* pixelCounts);
+
   private:
     struct TextureHashFn {
       size_t operator() (const TextureRef& tex) const {
@@ -255,8 +280,47 @@ namespace dxvk {
     SamplerFeedback m_sf = {};
     bool m_wasTextureBudgetPressure = false;
     uint32_t m_clearedFeedbackTextures = 0; // Textures whose feedback counters the current frame cleared.
+    uint32_t m_tracedFrames = 0;            // Calls of garbageCollection(). Menus without ray tracing do not count.
+
+    // State of rtx.texturemanager.dropLeastUsefulMips.
+    struct MipsByUse {
+      bool isActive = false;
+      std::vector<ManagedTexture*> managedTextures; // As m_sf.m_idToTexture, which never removes a texture.
+      mip_selection::Selector selector;
+      mip_selection::SteadyBudget budget;
+      mip_selection::SampleTable samples;
+      mip_selection::SampleTable samplesWithRelated;
+      std::vector<mip_selection::Load> loads;
+    } m_mipsByUse;
+
+    // Statistics for the menu and the log, whichever way the mips are selected.
+    struct StreamingStats {
+      TextureUploads uploads;            // Since the last update.
+      uint32_t lastUpdateFrame = 0;
+      uint64_t lastUpdateMs = 0;
+
+      mip_selection::Shortfall latest;
+      float latestMiBPerSecond = 0.f;
+
+      // Since the last log line.
+      uint32_t lastLogFrame = 0;
+      uint32_t updates = 0;
+      uint64_t milliseconds = 0;
+      float peakMiBPerSecond = 0.f;
+      mip_selection::Shortfall shortfall;
+      TextureUploads loggedUploads;
+
+      mip_selection::SampleTable samples;
+      mip_selection::SampleTable samplesWithRelated;
+    } m_streamingStats;
 
     RTX_OPTION("rtx.texturemanager", bool, showProgress, false, "Show texture loading progress in the HUD.");
+    RTX_OPTION("rtx.texturemanager", bool, dropLeastUsefulMips, false,
+               "When the material textures do not fit into the texture budget, drops single mips instead of whole textures. "
+               "The mips that cost the most memory for the fewest pixels on screen go first, so textures get a little softer "
+               "instead of a few of them turning into blurry blocks. Textures that are out of view lose their mips before "
+               "visible ones. Turn it on when some textures look very blurry while others are sharp, or when textures change "
+               "between sharp and blurry. Needs rtx.texturemanager.samplerFeedbackEnable.");
 
     struct RcManagedTextureHash {
       std::size_t operator()(const Rc<ManagedTexture>& w) const noexcept { return std::hash<void*>{}(w.ptr()); }

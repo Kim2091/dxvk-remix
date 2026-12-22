@@ -112,6 +112,8 @@ Remix Plus manages video memory on its own (`rtx.vramBudget.enable`, on by defau
 close to the driver's budget, it frees idle ray tracing memory, lowers the texture streaming budget of replacement
 textures and drops unused mips, and undoes it when memory frees up again. It also releases memory after a level change.
 The **Video Memory** bar in the Alt+X menu shows the use, and `[VramBudget]` lines in the log show the pressure level.
+If a few replacement textures turn very blurry while others stay sharp, turn on **Drop the Least Visible Texture Detail
+First** under **Texture Streaming** (`rtx.texturemanager.dropLeastUsefulMips`, off by default).
 Details: [D3D9-Performance.md](../../docs/D3D9-Performance.md#7-vram).
 
 ## Reading the `[Perf]` line

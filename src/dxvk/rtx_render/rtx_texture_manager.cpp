@@ -846,8 +846,8 @@ namespace dxvk {
     }
 
 
-    bool finalizeReadyRtxioTextures(DxvkContext* ctx) {
-      auto l_canBeRemovedFromWaiting = [ctx](ReadyToCopy_RTXIO& ready) -> bool {
+    bool finalizeReadyRtxioTextures(DxvkContext* ctx, TextureUploads& uploads) {
+      auto l_canBeRemovedFromWaiting = [ctx, &uploads](ReadyToCopy_RTXIO& ready) -> bool {
         // RTX IO writes rtxioDst until completionSyncpt, so the item keeps it referenced until then.
         if (!RtxIo::get().isComplete(ready.completionSyncpt)) {
           return false;
@@ -865,6 +865,9 @@ namespace dxvk {
             ctx->changeImageLayout(ready.rtxioDst->image(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
           }
         }
+        uploads.add(calcSizeForAssetCached(*tex, ready.mip_begin, ready.mip_end),
+                    tex->m_currentMip_end - tex->m_currentMip_begin,
+                    ready.mip_end - ready.mip_begin);
         tex->m_currentMipView   = ready.rtxioDst;
         tex->m_currentMip_begin = ready.mip_begin;
         tex->m_currentMip_end   = ready.mip_end;
@@ -1085,6 +1088,12 @@ namespace dxvk {
           continue;
         }
 
+        size_t uploadBytes = 0;
+        for (const ReadyToCopyMip& mip : ready.mips) {
+          uploadBytes += mip.srcBuffer.length();
+        }
+        m_streamingStats.uploads.add(uploadBytes, tex->m_currentMip_end - tex->m_currentMip_begin, ready.mip_end - ready.mip_begin);
+
         tex->m_currentMipView = std::move(newMipView);
         tex->m_currentMip_begin = ready.mip_begin;
         tex->m_currentMip_end   = ready.mip_end;
@@ -1098,7 +1107,7 @@ namespace dxvk {
       }
     } else if (m_asyncThread_rtxio) {
       m_asyncThread_rtxio->syncPoint(RtxOptions::alwaysWaitForAsyncTextures());
-      m_asyncThread_rtxio->finalizeReadyRtxioTextures(ctx);
+      m_asyncThread_rtxio->finalizeReadyRtxioTextures(ctx, m_streamingStats.uploads);
     }
   }
 
@@ -1130,6 +1139,9 @@ namespace dxvk {
       tex->requestMips(MAX_MIPS);
       scheduleTextureLoad(tex, false);
       return;
+    }
+    if (associatedFeedbackStamp == SAMPLER_FEEDBACK_INVALID) {
+      tex->m_lastUseWithoutFeedback = std::max(m_tracedFrames, 1u);
     }
     updateSamplerFeedback(tex, associatedFeedbackStamp);
   }
@@ -1619,8 +1631,31 @@ namespace dxvk {
     }
   }
 
+  bool RtxTextureManager::relocateIfDraining(ManagedTexture* tex, uint32_t curframe) {
+    constexpr uint32_t kMinFramesBetweenRelocations = 3600;
+    if (tex->m_state == ManagedTexture::State::kVidMem && tex->m_currentMipView != nullptr &&
+        tex->hasUploadedMips(tex->m_requestedMips, true) && tex->m_currentMipView->image()->isInDrainingChunk() &&
+        (tex->m_lastRelocationFrame == 0 || curframe - tex->m_lastRelocationFrame >= kMinFramesBetweenRelocations)) {
+      tex->m_lastRelocationFrame = curframe;
+      constexpr bool forceReload = true;
+      scheduleTextureLoad(tex, true, forceReload);
+      vram_budget::noteTextureRelocated();
+      return true;
+    }
+    return false;
+  }
+
   void RtxTextureManager::garbageCollection(const uint32_t* gpuAccessedMips) {
     ScopedCpuProfileZone();
+
+    m_tracedFrames++;
+    updateStreamingStats(gpuAccessedMips);
+
+    if (selectsMipsByUse()) {
+      updateMipsByUse(gpuAccessedMips);
+      return;
+    }
+    m_mipsByUse.isActive = false;
 
     const auto curframe = m_device->getCurrentFrameId();
 
@@ -1635,19 +1670,7 @@ namespace dxvk {
     // rtx.vramBudget.relocateDrainingTextures: a load at the same mip count puts the texture in another chunk and leaves
     // its old memory free. One texture every few frames, and each texture rarely, since it reads the file again.
     constexpr uint32_t kRelocationIntervalFrames = 8;
-    constexpr uint32_t kMinFramesBetweenRelocations = 3600;
     bool canRelocate = VramBudget::relocateDrainingTextures() && vram_budget::drainingActive() && curframe % kRelocationIntervalFrames == 0;
-    const auto relocateIfDraining = [&](ManagedTexture* tex) {
-      if (canRelocate && tex->m_state == ManagedTexture::State::kVidMem && tex->m_currentMipView != nullptr &&
-          tex->hasUploadedMips(tex->m_requestedMips, true) && tex->m_currentMipView->image()->isInDrainingChunk() &&
-          (tex->m_lastRelocationFrame == 0 || curframe - tex->m_lastRelocationFrame >= kMinFramesBetweenRelocations)) {
-        tex->m_lastRelocationFrame = curframe;
-        constexpr bool forceReload = true;
-        scheduleTextureLoad(tex, true, forceReload);
-        canRelocate = false;
-        vram_budget::noteTextureRelocated();
-      }
-    };
 
     // A texture is settled when its mip request is unchanged and those mips are queued or uploaded.
     // requestMips and scheduleTextureLoad would not change a settled texture, so the passes below skip them.
@@ -1701,7 +1724,9 @@ namespace dxvk {
         tex->requestMips(mips);
         scheduleTextureLoad(tex, true);
       }
-      relocateIfDraining(tex);
+      if (canRelocate && relocateIfDraining(tex, curframe)) {
+        canRelocate = false;
+      }
     }
 
     
@@ -1740,7 +1765,9 @@ namespace dxvk {
           tex->requestMips(mipc);
           scheduleTextureLoad(tex, true);
         }
-        relocateIfDraining(tex);
+        if (canRelocate && relocateIfDraining(tex, curframe)) {
+          canRelocate = false;
+        }
       }
       assert(usedBytes <= budgetBytes);
 
@@ -1748,6 +1775,189 @@ namespace dxvk {
       g_streamedTextures_budgetBytes = budgetBytes;
       g_streamedTextures_usedBytes   = usedBytes;
     }
+  }
+
+  static_assert(mip_selection::kFeedbackLevels == SAMPLER_FEEDBACK_LEVEL_COUNT);
+  static_assert(mip_selection::kFeedbackReferenceSizeLog2 == SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2);
+
+  namespace {
+    uint32_t calcSizeLog2(const AssetInfo& info) {
+      return mip_selection::floorLog2(std::max(info.extent.width, info.extent.height));
+    }
+
+    // Describes the asset to the mip selection.
+    // Returns an asset without mips, which the selection skips, when the chain is longer than it can handle.
+    mip_selection::Asset makeSelectionAsset(ManagedTexture& tex) {
+      mip_selection::Asset asset;
+      const uint32_t mipLevels = tex.m_assetMipLevels;
+      if (mipLevels > mip_selection::kMaxMips) {
+        return asset;
+      }
+      asset.mipCount = uint8_t(mipLevels);
+      asset.minMips = uint8_t(std::min(tex.m_assetMininumLevelsToUpload, mipLevels));
+      asset.sizeLog2 = uint8_t(calcSizeLog2(tex.m_assetData->info()));
+      for (uint32_t mips = 1; mips <= mipLevels; mips++) {
+        asset.bytes[mips] = calcSizeForAssetCached(tex, mipLevels - mips, mipLevels);
+      }
+      return asset;
+    }
+  } // unnamed namespace
+
+  bool RtxTextureManager::selectsMipsByUse() {
+    return dropLeastUsefulMips() && RtxOptions::TextureManager::samplerFeedbackEnable();
+  }
+
+  void RtxTextureManager::updateMipsByUse(const uint32_t* pixelCounts) {
+    ScopedCpuProfileZone();
+
+    // How long a texture counts as used after a pass without sampler feedback read it.
+    constexpr uint32_t kUseWithoutFeedbackFrames = 64;
+
+    MipsByUse& state = m_mipsByUse;
+    std::vector<mip_selection::Texture>& textures = state.selector.textures;
+    if (!state.isActive) {
+      state.isActive = true;
+      textures.clear();
+      state.samples.clear();
+      state.budget = {};
+    }
+
+    {
+      auto ls = std::unique_lock { m_sf.m_idToTexture_mutex };
+      for (size_t i = state.managedTextures.size(); i < m_sf.m_idToTexture.size(); i++) {
+        state.managedTextures.push_back(m_sf.m_idToTexture[i].ptr());
+      }
+    }
+    if (state.managedTextures.empty()) {
+      return;
+    }
+
+    state.samples.addFrame(pixelCounts, state.managedTextures.size());
+    if (state.samples.frames < mip_selection::kFramesBetweenSelections) {
+      return;
+    }
+    state.samplesWithRelated.assignWithRelated(state.samples, m_sf.m_related, SAMPLER_FEEDBACK_RELATED_PER_TEX, SAMPLER_FEEDBACK_INVALID);
+    state.samples.clear();
+
+    const uint32_t curframe = m_device->getCurrentFrameId();
+    bool canRelocate = VramBudget::relocateDrainingTextures() && vram_budget::drainingActive();
+
+    textures.resize(state.managedTextures.size());
+    for (size_t i = 0; i < textures.size(); i++) {
+      ManagedTexture& tex = *state.managedTextures[i];
+      mip_selection::Texture& texture = textures[i];
+      const uint32_t loadedMips = tex.m_currentMip_end - tex.m_currentMip_begin;
+      if (texture.assetRevision != tex.m_assetRevision) {
+        texture.setAsset(makeSelectionAsset(tex), loadedMips, m_tracedFrames);
+        texture.assetRevision = tex.m_assetRevision;
+      }
+
+      if (canRelocate && tex.m_canDemote && relocateIfDraining(&tex, curframe)) {
+        canRelocate = false;
+      }
+
+      const ManagedTexture::State loadState = tex.m_state;
+      texture.residentMips = uint8_t(std::min<uint32_t>(loadedMips, texture.asset.mipCount));
+      texture.loadingMips = 0;
+      if (loadState == ManagedTexture::State::kQueuedForUpload) {
+        const auto [mipBegin, mipEnd] = tex.calcRequiredMips_BeginEnd();
+        texture.loadingMips = uint8_t(std::min<uint32_t>(mipEnd - mipBegin, texture.asset.mipCount));
+      }
+      texture.isFixed = !tex.m_canDemote || loadState == ManagedTexture::State::kFailed;
+      texture.isInScene = tex.m_refCount > 0;
+      texture.isReadWithoutFeedback = tex.m_lastUseWithoutFeedback != 0 && m_tracedFrames - tex.m_lastUseWithoutFeedback <= kUseWithoutFeedbackFrames;
+    }
+
+    mip_selection::Settings settings;
+    settings.budgetBytes = state.budget.update(calcTextureMemoryBudgetBytes(m_device), m_tracedFrames);
+    settings.frame = m_tracedFrames;
+    settings.idleFrames = VramBudget::idleMipFrames();
+    settings.leaveOutTopMip = RtxOptions::lowMemoryGpu();
+    const mip_selection::Totals totals = state.selector.select(state.samplesWithRelated, settings, state.loads);
+
+    for (const mip_selection::Load& load : state.loads) {
+      ManagedTexture* tex = state.managedTextures[load.texture];
+      tex->requestMips(load.mips);
+      scheduleTextureLoad(tex, true);
+    }
+
+    if (totals.idleDrops != 0) {
+      vram_budget::noteIdleMipDrops(totals.idleDrops);
+    }
+    g_streamedTextures_budgetBytes = settings.budgetBytes;
+    g_streamedTextures_usedBytes = totals.targetBytes;
+  }
+
+  void RtxTextureManager::updateStreamingStats(const uint32_t* pixelCounts) {
+    constexpr uint32_t kUpdateIntervalFrames = 60;
+
+    StreamingStats& stats = m_streamingStats;
+    if (m_sf.m_idToTexture_count.load() == 0 || m_tracedFrames - stats.lastUpdateFrame < kUpdateIntervalFrames) {
+      return;
+    }
+    ScopedCpuProfileZone();
+    stats.lastUpdateFrame = m_tracedFrames;
+
+    stats.latest = {};
+    {
+      auto ls = std::unique_lock { m_sf.m_idToTexture_mutex };
+      stats.samples.clear();
+      stats.samples.addFrame(pixelCounts, m_sf.m_idToTexture.size());
+      stats.samplesWithRelated.assignWithRelated(stats.samples, m_sf.m_related, SAMPLER_FEEDBACK_RELATED_PER_TEX, SAMPLER_FEEDBACK_INVALID);
+      for (size_t i = 0; i < m_sf.m_idToTexture.size(); i++) {
+        const mip_selection::SampleTable::Row& row = stats.samplesWithRelated.rows[i];
+        const ManagedTexture& tex = *m_sf.m_idToTexture[i];
+        if (row.finest != mip_selection::kFeedbackLevels && tex.m_canDemote) {
+          stats.latest.add(row.pixels, tex.m_assetMipLevels, calcSizeLog2(tex.m_assetData->info()), tex.m_currentMip_end - tex.m_currentMip_begin);
+        }
+      }
+    }
+
+    const uint64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const uint64_t elapsedMs = stats.lastUpdateMs != 0 ? nowMs - stats.lastUpdateMs : 0;
+    stats.lastUpdateMs = nowMs;
+    const auto toMiBPerSecond = [](uint64_t bytes, uint64_t milliseconds) {
+      return milliseconds != 0 ? float(double(bytes) / Megabytes * 1000.0 / double(milliseconds)) : 0.f;
+    };
+    stats.latestMiBPerSecond = toMiBPerSecond(stats.uploads.bytes, elapsedMs);
+
+    stats.updates++;
+    stats.milliseconds += elapsedMs;
+    stats.peakMiBPerSecond = std::max(stats.peakMiBPerSecond, stats.latestMiBPerSecond);
+    stats.shortfall += stats.latest;
+    stats.loggedUploads.bytes += stats.uploads.bytes;
+    stats.loggedUploads.loads += stats.uploads.loads;
+    stats.loggedUploads.raised += stats.uploads.raised;
+    stats.loggedUploads.lowered += stats.uploads.lowered;
+    stats.uploads = {};
+
+    const uint32_t logInterval = VramBudget::logIntervalFrames();
+    if (logInterval == 0 || m_tracedFrames - stats.lastLogFrame < logInterval) {
+      return;
+    }
+    const auto average = [&](uint64_t sum) {
+      return (sum + stats.updates / 2) / stats.updates;
+    };
+    Logger::status(str::format(
+      "[TextureStreaming] frame ", m_device->getCurrentFrameId(),
+      ", least useful mips first ", selectsMipsByUse() ? "on" : "off",
+      ", budget ", g_streamedTextures_budgetBytes / Megabytes, " MiB, selected ", g_streamedTextures_usedBytes / Megabytes,
+      " MiB, loaded ", calcCurrentTextureUsageBytes(m_device) / Megabytes,
+      " MiB, textures on screen ", average(stats.shortfall.sampledTextures),
+      ", too blurry ", average(stats.shortfall.texturesBelowNeed()),
+      " (1 mip ", average(stats.shortfall.texturesMissing[0]),
+      ", 2 mips ", average(stats.shortfall.texturesMissing[1]),
+      ", 3 or more ", average(stats.shortfall.texturesMissing[2]),
+      "), missing mips per pixel ", stats.shortfall.missingMipsPerPixel(),
+      ", uploads ", toMiBPerSecond(stats.loggedUploads.bytes, stats.milliseconds), " MiB/s (peak ", stats.peakMiBPerSecond,
+      "), loads ", stats.loggedUploads.loads,
+      " (raised ", stats.loggedUploads.raised, ", lowered ", stats.loggedUploads.lowered, ")"));
+    stats.lastLogFrame = m_tracedFrames;
+    stats.updates = 0;
+    stats.milliseconds = 0;
+    stats.peakMiBPerSecond = 0.f;
+    stats.shortfall = {};
+    stats.loggedUploads = {};
   }
 
   void RtxTextureManager::manageBudgetWithPriority() {

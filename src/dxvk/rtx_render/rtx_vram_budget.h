@@ -154,7 +154,7 @@ namespace dxvk {
                "image. The host's next import or replace brings the full texture back. 0 = keep the game's image.");
     RTX_OPTION("rtx.vramBudget", uint32_t, logIntervalFrames, 300,
                "Logs a [VramBudget] and a [VramBlocks] line every this many frames and on every level change. 0 = only on "
-               "level changes.");
+               "level changes. Also logs a [TextureStreaming] line every this many frames.");
 
     // Per-action toggles.
     RTX_OPTION("rtx.vramBudget", bool, freeIdleAccelMemory, true,

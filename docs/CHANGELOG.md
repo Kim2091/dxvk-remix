@@ -30,6 +30,14 @@ Entry format:
 
 ## 2026-12-22
 
+### Texture streaming can drop the least visible detail first (opt-in)
+When material textures do not fit into the texture budget, a texture that misses it by a little falls to its smallest mips and turns into a blur. With the new option, textures lose one mip at a time, and the mips that cost the most memory for the fewest pixels on screen go first. Textures out of view lose theirs before visible ones, a need seen in one frame only loads nothing, and a load starts once its memory is free. For this the G-buffer shaders count pixels per texture and mip, instead of only the sharpest mip. The menu and a new `[TextureStreaming]` log line say how many textures are too blurry for their size on screen, by how many mips, and how much is uploaded per second, for both ways of streaming. The idea comes from NVIDIA dxvk-remix `2b67b9fed38`; the selection is our own.
+- Options: added `rtx.texturemanager.dropLeastUsefulMips` (default off). `rtx.vramBudget.logIntervalFrames` also sets how often the new line appears. The presets do not set it: it decides which textures lose detail when the budget is short, and does not trade quality for speed.
+- Not measured in a game yet. The feedback buffer grows from 256 KiB to 4 MiB, also with the option off.
+- Commits: branch `feat/20261222-texture-streaming-by-pixels`.
+- Tests: `tests/rtx/unit/test_texture_mip_selection.cpp`.
+- Docs: [D3D9-Performance.md](D3D9-Performance.md#texturestreaming)
+
 ### Fix: a DLSS, Ray Reconstruction or XeSS that cannot start no longer leaves the picture unwritten
 A failed start of DLSS or DLSS Ray Reconstruction, which mostly happens when video memory is nearly full, was only written to the log: the runtime kept the empty context, so the final image stayed unwritten on every frame. Both now report a failed start and a failed frame, and the runtime switches once to FSR, then XeSS, then TAA-U, whichever works. The DLSS quality mode is not lowered. The frame that fails shows the rendered image stretched to the output size. There is no new attempt on every frame, because each failed start keeps memory inside NGX. DLSS starts again when the user changes the DLSS preset or restarts the game. The log and both menus say which feature failed, what runs instead, and whether video memory was nearly full. XeSS had the same gap: when it could not start or stopped working, the image was copied unscaled into a corner of the output on every frame. It now switches once to TAA-U in the same way. Port of part of upstream `f664a3e9fc8`; the XeSS part is ours.
 - Options: none.

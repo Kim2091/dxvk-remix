@@ -75,6 +75,7 @@ namespace dxvk {
     // Mip limits of m_assetData, set with it by setAssetData(), so per-frame mip checks do not read the asset.
     uint32_t            m_assetMipLevels             = 0;
     uint32_t            m_assetMininumLevelsToUpload = 0;
+    uint32_t            m_assetRevision              = 0; // Counts the calls of setAssetData().
 
     // Stage 2 - Video memory
     // The range [m_currentMip_begin, m_currentMip_end) defines the mip-levels that were used to create m_currentMipView.
@@ -94,6 +95,8 @@ namespace dxvk {
                                                     // the data structure access simple (i.e. with a linear index, it's just an offset in array)
     int32_t             m_refCount = 0;  // number of live RtInstances whose bound surface material references this texture; negative values indicate a retain/release bug
     uint32_t            m_lastRelocationFrame = 0; // rtx.vramBudget.relocateDrainingTextures
+    uint32_t            m_lastUseWithoutFeedback = 0; // When a pass that writes no sampler feedback last used the texture, counted
+                                                      // as RtxTextureManager::m_tracedFrames. 0 = never.
 
   public:
     void setAssetData(const Rc<AssetData>& assetData);

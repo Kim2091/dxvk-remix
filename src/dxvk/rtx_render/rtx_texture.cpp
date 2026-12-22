@@ -181,6 +181,7 @@ namespace dxvk {
     m_assetData = assetData;
     m_assetMipLevels = assetData->info().mipLevels;
     m_assetMininumLevelsToUpload = assetData->info().mininumLevelsToUpload;
+    m_assetRevision++;
   }
 
   uint16_t clampMipCountToAvailable(const ManagedTexture& tex, uint32_t targetMipCount) {
