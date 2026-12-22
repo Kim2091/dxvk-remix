@@ -406,6 +406,12 @@ namespace dxvk {
   }
 
   void DxvkAdapter::releaseDevice(const Rc<DxvkDevice>& device) {
+    // The process is ending. Its other threads are gone, some with a lock held, so nothing can be waited for any more.
+    // The registry keeps its reference, and the device ends with the process.
+    if (this_thread::isInModuleDetachment()) {
+      return;
+    }
+
     DeviceRegistry& registry = deviceRegistry();
     // Held during the teardown, so that a new device does not set up the process-wide state that this one still clears.
     std::lock_guard<dxvk::recursive_mutex> lock(registry.mutex);
