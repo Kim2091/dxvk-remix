@@ -727,32 +727,68 @@ namespace dxvk {
     }
   }
 
-  ImGUI::~ImGUI() {
-    {
-      const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
-      g_imguiTextureMap.clear();
+  void ImGUI::onDestroy() {
+    if (m_inputStopped.exchange(true)) {
+      return;
     }
+
+    // Input is written to the platform backend that is freed below, by the thread of the game's window and by the
+    // overlay's thread.
+    while (m_inputInFlight.load() != 0) {
+      dxvk::this_thread::yield();
+    }
+
+    if (m_overlayWin != nullptr) {
+      m_overlayWin->stop();
+      m_overlayWin = nullptr;
+    }
+
+    m_init = false;
 
     ImGui::SetCurrentContext(m_context);
     ImPlot::SetCurrentContext(m_plotContext);
 
-    if(m_init) {
+    // The list of textures is shared by all instances, and an application that never releases its textures leaves
+    // them in it. Their memory belongs to the device, so they cannot stay longer than it does.
+    {
+      const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
+      for (auto it = g_imguiTextureMap.begin(); it != g_imguiTextureMap.end();) {
+        const Rc<DxvkImageView>& imageView = it->second.imageView;
+        if (imageView != nullptr && imageView->image()->device() == m_device) {
+          it = g_imguiTextureMap.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+
+    // Both backends are set up on the first rendered frame, which a failure can cut short after either of them.
+    ImGuiIO& io = ImGui::GetIO();
+    if (io.BackendPlatformUserData != nullptr) {
       ImGui_ImplWin32_Shutdown();
     }
 
-    //add the destroy the imgui created structures
-    if(m_imguiPool != VK_NULL_HANDLE)
-      m_device->vkd()->vkDestroyDescriptorPool(m_device->handle(), m_imguiPool, nullptr);
-
-    if (m_init) {
-      // FontView and FontImage will be released by m_fontTextureView and m_fontTexture later
-      ImGuiIO& io = ImGui::GetIO();
-      ImGui_ImplDxvk::Data* bd = (ImGui_ImplDxvk::Data*) io.BackendRendererUserData;
-      bd->FontView = VK_NULL_HANDLE;
-      bd->FontImage = VK_NULL_HANDLE;
-
+    if (ImGui_ImplDxvk::ownsBackend(m_context)) {
       ImGui_ImplDxvk::Shutdown();
-      m_init = false;
+    }
+    io.BackendRendererUserData = nullptr;
+
+    m_fontTextureView = nullptr;
+    m_fontTexture = nullptr;
+
+    if (m_imguiPool != VK_NULL_HANDLE) {
+      m_device->vkd()->vkDestroyDescriptorPool(m_device->handle(), m_imguiPool, nullptr);
+      m_imguiPool = VK_NULL_HANDLE;
+    }
+  }
+
+  ImGUI::~ImGUI() {
+    onDestroy();
+
+    // ImGui writes its window layout to the working directory when a context ends, also when nothing changed.
+    // Changes are saved while the menu runs, so only one that is still waiting for that is written here.
+    if (m_context->SettingsDirtyTimer <= 0.0f) {
+      m_context->IO.IniFilename = nullptr;
     }
 
     // Destroy the ImGui and ImPlot context
@@ -788,6 +824,18 @@ namespace dxvk {
   }
 
   void ImGUI::wndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    // Counted before m_inputStopped is read, so onDestroy() either waits for this message or stops it here.
+    struct InFlightScope {
+      std::atomic<uint32_t>& count;
+      explicit InFlightScope(std::atomic<uint32_t>& inFlight) : count(inFlight) { count.fetch_add(1); }
+      ~InFlightScope() { count.fetch_sub(1); }
+    };
+    const InFlightScope inFlight(m_inputInFlight);
+
+    if (m_inputStopped.load()) {
+      return;
+    }
+
     fork_hooks::imguiContextPin(m_context, m_plotContext);
     if (m_overlayWin.ptr() != nullptr) {
       m_overlayWin->gameWndProcHandler(hWnd, msg, wParam, lParam);

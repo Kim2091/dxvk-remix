@@ -81,6 +81,10 @@ namespace dxvk {
     ImGUI(DxvkDevice* device);
     ~ImGUI();
 
+    // Ends the menu's input and frees its renderer, which holds a reference on the device.
+    // The device must be idle, and nothing may render the menu any more.
+    void onDestroy();
+
     bool isInit() const {
       return m_init;
     }
@@ -156,13 +160,17 @@ namespace dxvk {
     Rc<DxvkImageView>     m_fontTextureView;
     DxvkRasterizerState   m_rsState;
     DxvkBlendMode         m_blendMode;
-    VkDescriptorPool      m_imguiPool;
+    VkDescriptorPool      m_imguiPool = VK_NULL_HANDLE;
     Rc<ImGuiAbout>        m_about;
     Rc<ImGuiFirstUseGuide> m_firstUseGuide;
     Rc<ImGuiSplash>       m_splash;
     Rc<ImGuiCapture>      m_capture;
     ImGuiOptionSearch     m_optionSearch;
     Rc<class GameOverlay>  m_overlayWin;
+    // Set once onDestroy() starts. Window messages do not reach the menu any more.
+    std::atomic<bool>     m_inputStopped = false;
+    // The window messages that are inside wndProcHandler() at the moment.
+    std::atomic<uint32_t> m_inputInFlight = 0;
 
     // Note: May be NULL until the font loads, needs to be checked before use.
     ImFont*               m_regularFont = nullptr;

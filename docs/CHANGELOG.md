@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-22
 
+### Memory and threads of a destroyed device are given back
+Some parts of the runtime held the Vulkan device that owned them: the menu's renderer, the texture loader, the denoisers and the asset exporter. The device was therefore never destroyed. A game that destroys its D3D9 or D3D11 device and creates a new one kept the textures, render targets and threads of every earlier one, so memory grew each time. The device now ends with the last game device that uses it, with its loader, compile, file watch and menu threads, and a new one starts clean. Quitting a game does the same work once, right before the process ends. Nothing is torn down when Windows is already ending the process.
+- Options: none.
+- Commits: the commit that adds this entry and the ones before it on the branch, partly after NVIDIA dxvk-remix b5376509ad9, d4181f42f38 and 1971a97e4df.
+
 ### Remix API: a registered D3D9 device can be destroyed without `Shutdown`
 When a game destroyed its D3D9 device while a plugin or the bridge had it registered, the API kept using the destroyed device and held the Vulkan device behind it. The device is now unregistered when it goes. API calls then return `REMIX_DEVICE_WAS_NOT_REGISTERED` until the next device registers, and its meshes, materials, lights, buffers and instances have to be created again, as after `Shutdown`. Registered callbacks and scene conventions stay.
 - Options: none.

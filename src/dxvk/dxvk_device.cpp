@@ -156,6 +156,9 @@ namespace dxvk {
   
   
   DxvkDevice::~DxvkDevice() {
+    // Without this line, something still holds a reference on a device whose frontends are gone.
+    Logger::info(str::format("DxvkDevice: destroying VkDevice ", this->handle()));
+
     // Wait for all pending Vulkan commands to be
     // executed before we destroy any resources.
     this->waitForIdle();
@@ -659,6 +662,9 @@ namespace dxvk {
 #ifdef WITH_RTXIO
     RtxIo::get().release(m_device);
 #endif
+
+    // Window messages may still arrive on the game's threads, so the menu stops its input itself.
+    getImgui().onDestroy();
 
     m_primaryDirectLightDenoiser.get().onDestroy();
     m_primaryIndirectLightDenoiser.get().onDestroy();
