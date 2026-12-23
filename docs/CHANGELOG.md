@@ -30,6 +30,13 @@ Entry format:
 
 ## 2026-12-22
 
+### Fix: a shader compile or a capture no longer waits forever for a sleeping worker thread
+The thread pool that finishes ray tracing pipelines and writes a capture's buffers and textures woke a worker before it counted the new task. A worker that looked in between saw no work and slept again, so the task stayed in the queue until another one was scheduled. When none followed, the last compile of a start, a frame that needed the pipeline, a quit or a capture waited forever. The task is now counted first.
+- Options: none.
+- Measured: with one task at a time, 3 of 41 to 788 tasks were not started within a second before (Wine, 1 and 8 workers, idle and busy processor), 0 of 9.9 million after.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_util_threadpool.cpp`.
+
 ### Ray views
 The developer menu can replace the picture with colors that show where rays are expensive and why, for players who look for what costs frame rate and for mod authors who look for the mesh or texture behind it. The views are in the first section of the Rendering tab, with a legend over the picture, in D3D9 games and API games.
 - Ray Cost: how long the graphics card works on the ray of each pixel, as a heat map with a scale. It needs `VK_KHR_shader_clock`, which the runtime now enables where the driver has it. On other cards the menu says that this view does not work there.
