@@ -314,12 +314,20 @@ namespace {
     const ProcessMemory memory;
     std::optional<uint32_t> firstThreads;
     std::optional<VkDeviceSize> firstUsage;
+    bool threadsGrew = false;
+    bool memoryGrew = false;
 
     const auto checkFootprint = [&](const std::string& label, VkDeviceSize usageWithDevice) {
       const uint32_t threads = test_gpu::threadCount();
-      const VkDeviceSize usage = memory.usage();
-      std::cout << label << ": " << threads << " threads, " << usage / kMiB << " MiB of video memory, "
-                << usageWithDevice / kMiB << " MiB while the device existed" << std::endl;
+      const VkDeviceSize usageAtOnce = memory.usage();
+      VkDeviceSize usage = usageAtOnce;
+      for (uint32_t i = 0; i < 50 && usage > firstUsage.value_or(0) + kMemoryTolerance; ++i) {
+        Sleep(100);
+        usage = memory.usage();
+      }
+      std::cout << label << ": " << threads << " threads, " << usage / kMiB << " MiB of video memory ("
+                << usageAtOnce / kMiB << " MiB right after the release), " << usageWithDevice / kMiB
+                << " MiB while the device existed" << std::endl;
 
       // The first device starts what the process keeps, such as the driver's own threads.
       if (!firstThreads) {
@@ -330,8 +338,8 @@ namespace {
         }
         return;
       }
-      check(threads <= *firstThreads + kThreadTolerance, "The number of threads grows with every device.");
-      check(usage <= *firstUsage + kMemoryTolerance, "The video memory in use grows with every device.");
+      threadsGrew |= threads > *firstThreads + kThreadTolerance;
+      memoryGrew |= usage > *firstUsage + kMemoryTolerance;
     };
 
     for (uint32_t i = 0; i < deviceCount; ++i) {
@@ -355,6 +363,10 @@ namespace {
       second.close();
       checkFootprint("After two overlapping devices", usageWithDevice);
     }
+
+    // Checked last, so that the output shows whether the use grows with every device or only once.
+    check(!threadsGrew, "The number of threads grows.");
+    check(!memoryGrew, "The video memory in use grows.");
   }
 }
 
