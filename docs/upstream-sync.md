@@ -279,7 +279,7 @@ The branches named here are pull requests of their own. "In parts" means that th
 | `1689afa9c95` | 12-12 | Unbiased blue noise tests | taken in parts, on `fix/20261222-upstream-picture` | With `65c7ce3ed14`. The activity test made the High, Medium and Low presets 0.7, 1.3 and 2.7 % too bright. The general sampler change is a separate, smaller gain. |
 | `63e281adc06` | 12-18 | Water simulation and POM silhouette fixes, indirect sky through a medium | taken in parts → PR #147 | Only the `integrator_indirect.slangh` hunk. The rest fixes `878b12bc5`, which we do not have. |
 | `4a121594d35` | 12-16 | Simpler particle surface lookup | take in parts, on `fix/20261222-upstream-picture` | Shader half only. We have no `src/usd-plugins/usdg`, so the Tracy fix does not apply. |
-| `46e4ceb8a1e` | 12-14 | RTXDI history for API lights recreated under one handle | own fix, on `fix/20261222-upstream-stability` | We already kept the history on an update, but lost a light that was destroyed and created again in one frame, because our destroys are queued. |
+| `46e4ceb8a1e` | 12-14 | RTXDI history for API lights recreated under one handle | own fix, in #154 | We already kept the history on an update, but lost a light that was destroyed and created again in one frame, because our destroys are queued. |
 | `0ae9e35afe8` | 12-11 | Importance-driven sparse rendering | maybe | 58 files, about 9,600 lines, off by default upstream. Good idea, wrong shape for us. Prototype first; decided by an equal-rate side-by-side. |
 | `b978eeddaf1` | 12-17 | Colour before transparency guide for RR | maybe | We feed nothing like it. Helps path-traced particles only, not raster particles. Own project, 4-6 days, decided by a prototype on heavy smoke. |
 | `0e4591d7bc8` | 12-14 | Eye texture motion in motion vectors | maybe | Same ghosting here, but only with `rtx.eye.enable` (off by default). Port with the eye group (`eada2cb93`, `b1f1618b0`) when a Source engine game is tested. 1-1.5 days. |
@@ -291,8 +291,8 @@ The branches named here are pull requests of their own. "In parts" means that th
 | `30ba63b461f` | 12-10 | Replacement mesh BLAS instancing, one BLAS per set of geometry flags | take in parts | New to us: own BLAS for every replacement mesh, per-flag BLASes, static at once. We share the BLASes of repeated meshes from 1000 triangles up. Measure our own options first. Reading it exposed wrong solid and cutout flags in our shared BLASes, fixed on `fix/20261222-upstream-picture`. |
 | `363152230d0` | 12-11 | AGENTS.md wording, CLAUDE.md removed | skip | Upstream's own instructions. |
 | `1971a97e4df` | 12-11 | Deferred initialization of replacement data | take in parts | The shorter load covers only baked USDG meshes, which we cannot read. Take the shared video memory copy and the safe RTX IO release. The rest waits for USDG (`62c1a5452`). |
-| `f664a3e9fc8` | 12-11 | Video memory stability on resolution and DLSS changes | first half taken, on `fix/20261222-upstream-stability` | We switch the upscaler instead of lowering the DLSS quality mode. The second half, freeing the old render targets before a resize, follows PR #140. |
-| `9db40d7d136` | 12-15 | Capture disabled when its folder is not writable | taken, on `fix/20261222-upstream-stability` | As a warning in the log and the menu. Capture stays available, so a wrong answer from a virtual file system cannot take it away. |
+| `f664a3e9fc8` | 12-11 | Video memory stability on resolution and DLSS changes | first half taken, in #154 | We switch the upscaler instead of lowering the DLSS quality mode. The second half, freeing the old render targets before a resize, follows PR #140. |
+| `9db40d7d136` | 12-15 | Capture disabled when its folder is not writable | taken, in #154 | As a warning in the log and the menu. Capture stays available, so a wrong answer from a virtual file system cannot take it away. |
 | `7027894bea3` | 12-15 | First BLAS builds of replacements spread over frames | take in parts | The planner and the admission step, without the GeometryInitializer it is built on. After `30ba63b461f`. Off by default under our rules. |
 | `d4181f42f38` | 12-15 | Stable device unit tests | take in parts | Take `RtxTextureManager::onDestroy`, which breaks a reference cycle we have. Our unit tests create no device, so the test guard has no user yet. |
 | `0a20353fc41` | 12-16 | Test releases its GPU buffers before shutdown | skip | Fixes a budget test we do not have. |
@@ -302,23 +302,23 @@ The branches named here are pull requests of their own. "In parts" means that th
 | `938fb1e524a` | 12-17 | No shader prewarming in unit tests | skip | Only matters for tests that create a device. Take it with the first such test. |
 | `4fb16690ed1` | 12-17 | Packaged shaders | maybe | Would shrink the DLL a lot, but costs start-up time and RAM. Decided by measuring both. |
 | `c578b9ac062` | 12-17 | RTX IO 0.6.39757578, works on Windows 10 again | skip | We still pin package version 7 (`packman-external.xml:21`) and never took `6c7d7948e20`. If our pin moves, go straight to this version. |
-| `f044dbafcd4` | 12-21 | Texture loader thread stops after one failure | taken, on `fix/20261222-upstream-stability` | We had the bug in one more thread, the RTX IO one. |
+| `f044dbafcd4` | 12-21 | Texture loader thread stops after one failure | taken, in #154 | We had the bug in one more thread, the RTX IO one. |
 | `c9ec19027e9` | 12-10 | Remix API 0.7.1: config layer functions | take in parts | We have a richer version (`CreateConfigLayer`, `SetConfigLayerBlends`, `DestroyConfigLayer`), and its side fixes. Missing: the bridge does not forward them. |
 | `0b6956b5d3e` | 12-14 | Create API textures from pixels in memory | skip | We have `CreateTexture` with host import, and the bridge forwards it. Mip generation at run time would be the only new part. |
 | `6eb94f8c4ef` | 12-15 | Update memory texture regions in batches | skip | Our `UpdateTexture` (`public/include/remix/remix_c.h:1684`, `rtx_remix_api.cpp:5298`) also handles partial mips and re-bakes opacity micromaps. Only the bridge gap remains, see `c9ec19027e9`. |
-| `728699bcba5` | 12-17 | Read resolved options; keep start-up and NoSave writes | taken in parts, on `fix/20261222-upstream-stability` | We have `GetConfigValue`. Taken: the fixes around option writes. |
+| `728699bcba5` | 12-17 | Read resolved options; keep start-up and NoSave writes | taken in parts, in #154 | We have `GetConfigValue`. Taken: the fixes around option writes. |
 | `376a41285bb` | 12-10 | An integration sets its own Sentry tags | skip | We never upload crash reports (`src/util/util_sentry.cpp:136-140`, `docs/CHANGELOG.md:2595`). |
 
 The **maybe** rows of the earlier passes, decided again:
 
 | Upstream | Date | Subject | Decision | Notes |
 | --- | --- | --- | --- | --- |
-| `e26315c91` | 11-09 | Hand-written NoSave keys kept when saving a layer | taken, on `fix/20261222-upstream-stability` | Every save from the menu deleted them, and comments and unknown lines too. |
+| `e26315c91` | 11-09 | Hand-written NoSave keys kept when saving a layer | taken, in #154 | Every save from the menu deleted them, and comments and unknown lines too. |
 | `bb049623461` | 12-09 | Opaque geometry flags kept on dissolving instances | own fix, on `fix/20261222-upstream-picture` | We had the bug of the first hunk. The second hunk needs dissolve. |
-| `57bba448d` | 10-13 | Bridge: server's Remix API init status | taken, on `fix/20261222-upstream-stability` | We had the call through an empty function pointer. Before the first `Direct3DCreate9` our client still reports success, as hosts rely on that order. |
-| `54b144a0b` | 10-12 | HL2RTX startup responsiveness | take in parts | Present through an external swapchain before the first frame: taken, on `fix/20261222-upstream-stability`. DLSS still starts in the constructor here. |
-| `ff593712569` | 11-26 | Skinned mesh templates in host memory | take | Video memory for mods with many replaced characters. Its fix for a leak when memory runs out is taken, on `fix/20261222-upstream-stability`. |
-| `22f4acb08` | 11-17 | VRAM robustness phase 0 | take in parts | Failure injection as a test tool. Its NaN light checks are taken, on `fix/20261222-upstream-stability`. Not the Sentry and dialog parts. |
+| `57bba448d` | 10-13 | Bridge: server's Remix API init status | taken, in #154 | We had the call through an empty function pointer. Before the first `Direct3DCreate9` our client still reports success, as hosts rely on that order. |
+| `54b144a0b` | 10-12 | HL2RTX startup responsiveness | take in parts | Present through an external swapchain before the first frame: taken, in #154. DLSS still starts in the constructor here. |
+| `ff593712569` | 11-26 | Skinned mesh templates in host memory | take | Video memory for mods with many replaced characters. Its fix for a leak when memory runs out is taken, in #154. |
+| `22f4acb08` | 11-17 | VRAM robustness phase 0 | take in parts | Failure injection as a test tool. Its NaN light checks are taken, in #154. Not the Sentry and dialog parts. |
 | `2b67b9fed38` | 12-03 | Texture streaming heuristics by pixel count | take | Better than our drop to the smallest mips. A project of its own. |
 | `6a14cd21bb1` | 12-08 | Per-emitter subframe particle spawning | taken in parts, on `fix/20261222-upstream-picture` | The random numbers only. |
 | `65c7ce3ed14` | 12-01 | Sparse rendering blue-noise activity test | taken, on `fix/20261222-upstream-picture` | High, Medium and Low turn sparse rendering on with Ray Reconstruction. With `1689afa9c95`. |
