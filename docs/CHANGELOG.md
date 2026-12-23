@@ -31,7 +31,7 @@ Entry format:
 ## 2026-12-22
 
 ### Memory and threads of a destroyed device are given back
-Some parts of the runtime held the Vulkan device that owned them: the menu's renderer, the texture loader, the denoisers and the asset exporter. The device was therefore never destroyed. A game that destroys its D3D9 or D3D11 device and creates a new one kept the textures, render targets and threads of every earlier one, so memory grew each time. The device now ends with the last game device that uses it, with its loader, compile, file watch and menu threads, and a new one starts clean. Quitting a game does the same work once, right before the process ends. Nothing is torn down when Windows is already ending the process.
+Some parts of the runtime held the Vulkan device that owned them: the menu's renderer, the texture loader, the denoisers and the asset exporter. The device was therefore never destroyed. A game that destroys its D3D9 or D3D11 device and creates a new one kept the textures, render targets and threads of every earlier one, so memory grew each time. The device now ends with the last game device that uses it, with its loader, compile, file watch and menu threads, and a new one starts clean. The exposure readback no longer reads a buffer of the destroyed device, which could crash the next one. Quitting a game does the same work once, right before the process ends. Nothing is torn down when Windows is already ending the process.
 - Options: none.
 - Commits: the commit that adds this entry and the ones before it on the branch, partly after NVIDIA dxvk-remix b5376509ad9, d4181f42f38 and 1971a97e4df.
 - Tests: `test_shared_devices`, and with `DXVK_GPU_TESTS=1` on a GPU `test_device_teardown` and `test_d3d9_device_recreation`.

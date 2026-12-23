@@ -243,6 +243,10 @@ namespace dxvk {
     return s.gpu;
   }
 
+  void lightSamplingStatsOnDestroyDevice() {
+    statsState() = LightSamplingStatsState {};
+  }
+
   void lightSamplingStatsAfterDirect(RtxContext* ctx) {
     LightSamplingStatsState& s = statsState();
     DxvkDevice* device = ctx->getDevice().ptr();

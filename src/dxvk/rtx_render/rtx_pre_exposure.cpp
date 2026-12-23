@@ -125,6 +125,12 @@ namespace dxvk {
     s.nextSlot = (s.nextSlot + 1) % kReadbackSlots;
   }
 
+  void PreExposure::onDestroyDevice() {
+    for (ReadbackSlot& slot : state().slots) {
+      slot = ReadbackSlot {};
+    }
+  }
+
   float PreExposure::get() {
     return state().p;
   }

@@ -22,6 +22,8 @@ namespace dxvk {
 
     // After the auto exposure (the final output still holds the pre-tonemap image): queue this frame's readback.
     static void queueReadback(DxvkContext* ctx, const Resources::RaytracingOutput& rtOutput);
+    // Gives up the readback buffers of a device that is being destroyed.
+    static void onDestroyDevice();
     // The readout, plus the host calibration controls. `luxPerUnit`: the sky provider's calibration (0 if none).
     static void showImguiSettings(float luxPerUnit);
   };

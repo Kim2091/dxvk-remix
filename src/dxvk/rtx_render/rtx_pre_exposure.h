@@ -41,6 +41,8 @@ namespace dxvk {
     static void beginFrame(DxvkDevice* device);
     // After the auto exposure ran: copies the exposure texture into the readback ring.
     static void queueExposureReadback(DxvkContext* ctx, const Resources::Resource& exposure);
+    // Gives up the readback buffers of a device that is being destroyed. The exposure read so far stays.
+    static void onDestroyDevice();
 
     // This frame's pre-exposure, its inverse, and P / P of the previous frame (exactly 1 except on a step).
     static float get();

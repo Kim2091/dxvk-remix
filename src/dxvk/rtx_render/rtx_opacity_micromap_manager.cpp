@@ -4231,14 +4231,26 @@ namespace dxvk {
   }
 
   // rtx.alphaBake.softwareOmmSelfTest.
-  void OpacityMicromapManager::softwareOmmSelfTestFrame(Rc<DxvkContext> ctx) {
+  namespace {
     struct SelfTestState {
       bool previousOption = false;
       bool pending = false;
       uint32_t dispatchFrame = 0;
       Rc<DxvkBuffer> results;
     };
-    static SelfTestState s;
+
+    SelfTestState& selfTestState() {
+      static SelfTestState s;
+      return s;
+    }
+  }
+
+  void OpacityMicromapManager::softwareOmmSelfTestOnDestroyDevice() {
+    selfTestState() = SelfTestState {};
+  }
+
+  void OpacityMicromapManager::softwareOmmSelfTestFrame(Rc<DxvkContext> ctx) {
+    SelfTestState& s = selfTestState();
     DxvkDevice* device = ctx->getDevice().ptr();
     const uint32_t frame = device->getCurrentFrameId();
 

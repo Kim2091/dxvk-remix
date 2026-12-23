@@ -19,5 +19,7 @@ namespace dxvk {
   // the per-frame readback/log step, called right after the direct integration dispatch.
   Rc<DxvkBuffer> getLightSamplingStatsBuffer(DxvkDevice* device);
   void lightSamplingStatsAfterDirect(RtxContext* ctx);
+  // Gives up the statistics buffers of a device that is being destroyed.
+  void lightSamplingStatsOnDestroyDevice();
 
 } // namespace dxvk

@@ -37,6 +37,10 @@
 #include "rtx_render/rtx_fork_fsr_framegen.h"
 #include "rtx_render/rtx_fork_rcas.h"
 #include "rtx_render/rtx_external_effects.h"
+#include "rtx_render/rtx_fork_light_bvh_pass.h"
+#include "rtx_render/rtx_opacity_micromap_manager.h"
+#include "rtx_render/rtx_photometer.h"
+#include "rtx_render/rtx_pre_exposure.h"
 #include "rtx_render/rtx_io.h"
 #include "rtx_render/rtx_gpu_breadcrumbs.h"
 #include "rtx_render/rtx_vram_budget.h"
@@ -681,6 +685,11 @@ namespace dxvk {
     m_fsrFrameGen.get().onDestroy();
     // RemixFX effects belong to a process lifetime singleton, so no member releases their images and shaders.
     RtxExternalEffects::instance().onDestroyDevice(m_device);
+    // These keep their buffers for the whole process, too.
+    PreExposure::onDestroyDevice();
+    Photometer::onDestroyDevice();
+    lightSamplingStatsOnDestroyDevice();
+    OpacityMicromapManager::softwareOmmSelfTestOnDestroyDevice();
     // NV-DXVK start: Shut down NGX after releasing its features
     m_device->waitForIdle();
     m_ngxContext.get().shutdown();

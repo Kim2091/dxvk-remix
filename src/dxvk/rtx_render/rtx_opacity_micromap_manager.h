@@ -485,6 +485,8 @@ namespace dxvk {
     // rtx.alphaBake.softwareOmmSelfTest, once per frame whether or not a manager
     // exists: dispatches the bary2index self-test when the option is switched on and logs the result when it is back.
     static void softwareOmmSelfTestFrame(Rc<DxvkContext> ctx);
+    // Gives up the self-test's buffer of a device that is being destroyed.
+    static void softwareOmmSelfTestOnDestroyDevice();
 
     // Size of the OMM build scratch buffer currently held (counted as acceleration-structure memory).
     VkDeviceSize getScratchBufferBytes() const {

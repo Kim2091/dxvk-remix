@@ -129,6 +129,12 @@ namespace dxvk {
     s.next = (s.next + 1) % kSlots;
   }
 
+  void Photometer::onDestroyDevice() {
+    for (Slot& slot : state().slots) {
+      slot = Slot {};
+    }
+  }
+
   void Photometer::showImguiSettings(float luxPerUnit) {
     collect();
     RemixGui::Checkbox("Photometer (screen centre)", &enableObject());
