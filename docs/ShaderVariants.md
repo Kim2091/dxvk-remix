@@ -67,6 +67,12 @@ The SlimPom and LeanPom kernels of the default feature set (PSR prepare with sto
 
 The ray query SHaRC kernels of the default settings (the query and the update with the deferred flush, with and without displacement) have an `unordered` twin, and each of those has a `layers` twin of its own. The ray tracing pipeline's SHaRC kernels and the kernels without SHaRC always carry the code.
 
+## Wave operations in ray query kernels
+
+On AMD GPUs the driver chooses between waves of 32 and 64 threads for each compute shader. For a shader that traces rays, RADV and AMD's own compiler choose 32, which suits rays better because neighboring threads often need different work. A shader with any wave operation (`WaveActive*`, `WaveIsFirstLane`, `WaveGetLaneCount` and so on) gets 64, even when the operation is in a branch that never runs, such as a diagnostic counter behind a constant.
+
+Do not add wave operations to code that ray query kernels share. Count with a plain `InterlockedAdd` instead, as `softOmmCountCandidate` does. Statistics that need whole waves belong in a variant of their own, as the wave counts of `[LightSamplingStats]` do (`FRAME_FEATURES_VALIDATE`).
+
 ## Slim variant tables
 
 The RayQuery G-buffer picks a slim kernel per frame from the table in `src/dxvk/rtx_render/rtx_pathtracer_gbuffer_variants.h`. A feature that changes the G-buffer's feature set (the `gbuffer_rayquery` features axis) or its mode key must either add slim entries for the new combinations or add a case to `kGbufferExpectedFull` with a one-line reason. Otherwise frames with that feature run the Full kernels without saying so.
