@@ -5241,6 +5241,7 @@ namespace dxvk {
             ImGui::Indent();
             ImGui::PushID("SHARC");
             common->metaSharc().showImguiSettings();
+            common->metaPathtracerIntegrateIndirect().showSplitQueryImguiSettings();
             ImGui::PopID();
             ImGui::Unindent();
           }

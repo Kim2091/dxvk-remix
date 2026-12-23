@@ -82,6 +82,14 @@ AMD drivers choose whether a compute shader runs in waves of 32 or 64 threads, a
 - Docs: [PtPerformance.md](../documentation/PtPerformance.md)
 - Tests: `tests/rtx/unit/test_wave_size_choice.cpp`.
 
+### Option: the SHaRC query in two passes on AMD GPUs
+The compute shader that reads the radiance cache for every pixel also samples lights and continues paths, and it needs more registers than an AMD GPU has. A new option runs a small pass first that finishes the pixels whose indirect ray ends in the sky or in a valid cache cell, and the full shader then runs for the other pixels only. The picture stays the same. A player with a Radeon RX 9070 XT proposed it and reports a gain for a similar change. It is not measured here yet, so it is off by default.
+- Options: added `rtx.integrateIndirect.splitSharcQuery` (default off). No graphics preset sets it, because the picture stays the same. It works where the query runs as a compute shader, as on GPUs other than NVIDIA.
+- Compiler statistics (RADV, RDNA2): the first pass needs 104 vector registers and spills none. The full shaders need 419 (without displacement) and 574 of the 256 there are.
+- Commits: the commit that adds this entry and the two before it.
+- Docs: [SharcRadianceCache.md](../documentation/SharcRadianceCache.md)
+- Tests: `tests/rtx/unit/test_indirect_split.cpp`.
+
 ### Fix: DLSS runs when only Ray Reconstruction is missing
 On a system that supports DLSS but not DLSS Ray Reconstruction, for example without `nvngx_dlssd.dll`, no upscaler ran while `rtx.enableRayReconstruction` was on, until the user opened the upscaler settings. The runtime now turns Ray Reconstruction off for the session, so DLSS upscales and NRD denoises with its own lighting settings. The log says so, and the saved user settings stay as they are.
 - Options: none.
