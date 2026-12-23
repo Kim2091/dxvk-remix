@@ -65,6 +65,7 @@
 #include "rtx_render/rtx_particle_system.h"
 #include "rtx_render/rtx_point_instancer_system.h"
 #include "rtx_render/rtx_raster_first_hit.h"
+#include "rtx_render/rtx_perf_overlay.h"
 #include "rtx_render/rtx_settings_sweep.h"
 #include "rtx_render/rtx_frame_export.h"
 #include "rtx_render/rtx_frame_generation_status.h"
@@ -336,6 +337,10 @@ namespace dxvk {
       return m_screenshot.get(m_device);
     }
 
+    RtxPerfOverlay& metaPerfOverlay() {
+      return m_perfOverlay.get(m_device);
+    }
+
     RtxFrameExport& metaFrameExport() {
       return m_frameExport.get(m_device);
     }
@@ -493,6 +498,7 @@ namespace dxvk {
     Lazy<RtxReflex>                         m_reflex;
     Lazy<RtxSettingsSweep>                  m_settingsSweep;
     Lazy<RtxScreenshot>                     m_screenshot;
+    Lazy<RtxPerfOverlay>                    m_perfOverlay;
     Lazy<RtxFrameExport>                    m_frameExport;
     Lazy<RtxDustParticles>                  m_dustParticles;
     Lazy<RtxRasterParticles>                m_rasterParticles;
