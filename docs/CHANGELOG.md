@@ -30,6 +30,21 @@ Entry format:
 
 ## 2026-12-22
 
+### Ray views
+The developer menu can replace the picture with colors that show where rays are expensive and why, for players who look for what costs frame rate and for mod authors who look for the mesh or texture behind it. The views are in the first section of the Rendering tab, with a legend over the picture, in D3D9 games and API games.
+- Ray Cost: how long the graphics card works on the ray of each pixel, as a heat map with a scale. It needs `VK_KHR_shader_clock`, which the runtime now enables where the driver has it. On other cards the menu says that this view does not work there.
+- Cutout Stops: how often a ray has to stop at a cutout to look for a hole in its texture. Cutouts with an opacity micromap are blue, cutouts without one are orange, and the menu says what to do about them.
+- Kind of Tree: whether each mesh shares its acceleration structure with others, has its own, is placed several times, or counts as moving, each in its own color with its share of the picture.
+- Boxes on the Way of a Ray: a button that counts how many boxes of trees and placements the camera's rays pass through, and how many the camera is inside of, with a small picture and a `[RayBoxes]` log line. It counts once for each press.
+- Write the Boxes to a File: a table of every box with its place, kind, triangle count and mesh hash, as `remix-ray-boxes-<date>-<time>.csv` in the log folder, for comparing how meshes are grouped without a graphics card.
+- The `[AccelSpatial]` log line names the same numbers. Its overlap number is gone: it compared the merged boxes with the size of the whole world, so it stayed low however much they overlapped around the camera.
+- Slow Frames: a switch for the detailed performance log, which has a new `[SpikeRest]` line after each `[Spike]` line. It says where the time of a slow frame went that no measured part covers: building shaders, waiting for the graphics card, a present or a lock, taking in the game's draws, or the game's own work.
+- Cost: nothing while off. A compute pass of its own traces the camera rays again, so no path tracing shader changed. Not measured or seen in a game yet.
+- Options: added `rtx.rayViews.view` (default 0, off), `rtx.rayViews.bounce` (off) and `rtx.rayViews.boxListFrame` (0, off). None of them is saved, and no graphics preset sets them.
+- Commits: the commit that adds this entry.
+- Docs: [PerformanceTools.md](../documentation/PerformanceTools.md)
+- Tests: `tests/rtx/unit/test_ray_views.cpp`, `tests/rtx/unit/test_frame_time.cpp`.
+
 ### Fix: DLSS runs when only Ray Reconstruction is missing
 On a system that supports DLSS but not DLSS Ray Reconstruction, for example without `nvngx_dlssd.dll`, no upscaler ran while `rtx.enableRayReconstruction` was on, until the user opened the upscaler settings. The runtime now turns Ray Reconstruction off for the session, so DLSS upscales and NRD denoises with its own lighting settings. The log says so, and the saved user settings stay as they are.
 - Options: none.
