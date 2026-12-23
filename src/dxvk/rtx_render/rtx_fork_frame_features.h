@@ -63,9 +63,10 @@ namespace dxvk {
       kModeSamplerBvh                 = 1u << 13,
       kModeBvhSelectPass              = 1u << 14,
       kModeAtmosphereNee              = 1u << 15,
-      // 1u << 16 is unused.
+      kModeReliefExtras               = 1u << 16, // SCCR with the shell march or the wall projection on
       kModeDebugView                  = 1u << 17,
-      // 1u << 18 and 1u << 19 are unused.
+      kModeIndirectUnordered          = 1u << 18, // indirect rays resolve particles and other unordered surfaces
+      // 1u << 19 is unused.
     };
 
     static constexpr uint32_t kLightTypeCount = 5; // sphere, rect, disk, cylinder, distant (light_types.h)
@@ -98,11 +99,20 @@ namespace dxvk {
     bool has(SceneBit bit) const { return (scene & bit) != 0; }
     // The kernels with the BSDF layer code are bound: the `layers` twins (docs/ShaderVariants.md, "Twins").
     bool bsdfLayers() const { return has(kSceneBsdfLayers); }
+    // The displaced G-buffer kernels with the SCCR shell march and wall projection are bound: the `relief` twins.
+    bool reliefExtras() const { return hasMode(kModeReliefExtras); }
+    // The SHaRC kernels with the unordered resolve along indirect rays are bound: the `unordered` twins.
+    bool indirectUnordered() const { return hasMode(kModeIndirectUnordered); }
     bool hasMode(ModeBit bit) const { return (mode & bit) != 0; }
   };
 
   // Builds this frame's mask from `args` (this frame's RaytraceArgs) and the scene, accel and instance managers.
   RtFrameFeatures computeFrameFeatures(RtxContext& ctx, const RaytraceArgs& args);
+
+  // The options can turn RtFrameFeatures::reliefExtras on, once the scene has a displaced material.
+  bool reliefExtrasConfigured();
+  // The options turn RtFrameFeatures::indirectUnordered on.
+  bool indirectUnorderedConfigured();
 
   // [FrameFeatures] line: when the scene bits, mode bits, light-type presence or sticky flags change, at most once per
   // 60 frames (the settled state is still logged), while any slim-variant option, liveMaterialCounts or the material

@@ -45,6 +45,26 @@ The developer menu can replace the picture with colors that show where rays are 
 - Docs: [PerformanceTools.md](../documentation/PerformanceTools.md)
 - Tests: `tests/rtx/unit/test_ray_views.cpp`, `tests/rtx/unit/test_frame_time.cpp`.
 
+### Smaller SHaRC kernels while indirect rays skip particles
+`rtx.enableUnorderedResolveInIndirectRays` is off at Medium and Low, but the SHaRC query and update kernels still carried the code that resolves particles along indirect rays. The ray query kernels, which AMD and Intel GPUs run, now compile it out, and an `unordered` twin with it is bound while the option is on. The image is the same. The idea comes from Matheus2250 (PR #163).
+- Options: none.
+- Measured: compiler statistics only, not yet run in a game. With AMD's own compiler (RX 9070, waves of 32), the query kernel without displacement needs 226 vector registers instead of 250, and the update kernel 228 instead of 255. On RADV (RDNA2) their spilled vector registers fall from 1710 to 611 and from 1389 to 478. The `unordered` twins compile to the same statistics as the kernels before.
+- Commits: the commit that adds this entry.
+- Docs: [ShaderVariants.md](ShaderVariants.md)
+
+### Bounce hits follow `rtx.displacement.enableIndirectHit` on every GPU
+With the option off, the default, the rays of indirect light still marched the relief of the displaced surfaces they hit wherever the SHaRC passes run as ray query kernels: always on AMD and Intel, and in the inline SHaRC update on NVIDIA. Those hits now skip the march there too, as the ray tracing pipeline's hit shaders already did. The start of a path keeps its displacement, and with the option on nothing changes.
+- Options: none. `rtx.integrateIndirect.sharcUpdateSerWithPom` no longer changes how the update treats displaced hits.
+- Behavior change: blurry reflections of displaced surfaces lose the relief on AMD and Intel, as the option's text says, and the cached bounce light of displaced surfaces can differ slightly on every GPU. Frames without a displaced material are the same.
+- Commits: the commit that adds this entry.
+
+### Smaller G-buffer kernels for displaced scenes
+Shell tracing (`rtx.displacement.shell.enable`) and the wall projection (`rtx.displacement.wallProjection`) are off by default, but every displaced G-buffer kernel carried their code. The displaced kernels of the default feature set now compile them out, and a `relief` twin with both is bound only while one of the two is on. The image is the same.
+- Options: none.
+- Measured: compiler statistics only, not yet run in a game. The displaced first hit kernel goes from 45,298 to 26,545 instructions on RADV (RDNA2) and from 464 bytes of scratch memory per thread to none on AMD's own compiler (RX 9070, waves of 32). The compact PSR kernel goes from 76,151 to 49,826 instructions and from 816 to 176 bytes. The `relief` twins compile to the same machine code as the kernels before.
+- Commits: the commit that adds this entry.
+- Docs: [ShaderVariants.md](ShaderVariants.md)
+
 ### Fix: DLSS runs when only Ray Reconstruction is missing
 On a system that supports DLSS but not DLSS Ray Reconstruction, for example without `nvngx_dlssd.dll`, no upscaler ran while `rtx.enableRayReconstruction` was on, until the user opened the upscaler settings. The runtime now turns Ray Reconstruction off for the session, so DLSS upscales and NRD denoises with its own lighting settings. The log says so, and the saved user settings stay as they are.
 - Options: none.

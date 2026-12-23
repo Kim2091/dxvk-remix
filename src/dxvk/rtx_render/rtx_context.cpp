@@ -798,7 +798,9 @@ namespace dxvk {
         // The frame feature mask, after the TLAS build and the light upload, before every pass that reads it.
         m_frameFeatures = computeFrameFeatures(*this, rtOutput.m_raytraceArgs);
         logFrameFeatures(m_frameFeatures);
-        ShaderManager::getInstance()->setTwinSuffix(m_frameFeatures.bsdfLayers() ? "layers" : nullptr);
+        ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Relief, m_frameFeatures.reliefExtras());
+        ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Unordered, m_frameFeatures.indirectUnordered());
+        ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Layers, m_frameFeatures.bsdfLayers());
         // The layer images, from the first frame with a material whose coat weight varies per pixel (kept: the flag is
         // sticky). Only the layers kernels use them, and that material selects those.
         if (getSceneManager().hasCreatedLayerImageMaterial() && !rtOutput.m_primaryLayers.isValid()) {
@@ -1829,12 +1831,14 @@ namespace dxvk {
     if (constants.pomMode == DisplacementMode::Off) {
       constants.pomEnableDirectLighting = false;
       constants.pomEnableIndirectLighting = false;
+      constants.pomEnableIndirectHit = false;
       constants.pomEnableNEECache = false;
       constants.pomEnableReSTIRGI = false;
       constants.pomEnablePSR = true; // enable PSR for materials with heightmaps if POM is completely disabled.
     } else {
       constants.pomEnableDirectLighting = RtxOptions::Displacement::enableDirectLighting();
       constants.pomEnableIndirectLighting = RtxOptions::Displacement::enableIndirectLighting();
+      constants.pomEnableIndirectHit = RtxOptions::Displacement::enableIndirectHit();
       constants.pomEnableNEECache = RtxOptions::Displacement::enableNEECache();
       constants.pomEnableReSTIRGI = RtxOptions::Displacement::enableReSTIRGI();
       constants.pomEnablePSR = RtxOptions::Displacement::enablePSR();
