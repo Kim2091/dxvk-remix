@@ -44,6 +44,13 @@ A bake read every texel under every micro-triangle, up to 64 each, so in scenes 
 - Docs: [OpacityMicromap.md](../documentation/OpacityMicromap.md)
 - Tests: `tests/rtx/unit/test_opacity_chain.cpp`.
 
+### Opacity micromaps are built for fast tracing
+The micromap build now sets `VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT`, which asks the driver to favor trace speed over build time. A micromap is built once and traced for as long as its mesh is visible. The size query uses the same flag, so the memory budget counts what the driver asks for. The picture does not change.
+- Options: none.
+- Measured: not yet. Trace time, build time and micromap size with the flag are unknown, and a driver may ignore it.
+- Commits: the commit that adds this entry.
+- Docs: [OpacityMicromap.md](../documentation/OpacityMicromap.md)
+
 ### Geometry that follows the wind no longer asks for opacity micromaps
 With `rtx.windDeform.enable`, leaves with holes had a micromap baked that their swaying BLAS never binds, because a BLAS with a micromap cannot be refit. It took bake time and memory from geometry that needs one. Such an instance now asks once its geometry stands still. The picture does not change.
 - Swaying geometry in a merged BLAS and software micromaps (`rtx.alphaBake.softwareOmm`) keep theirs, because both work while it sways.

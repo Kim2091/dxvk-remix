@@ -2775,7 +2775,8 @@ namespace dxvk {
 
     // Get prebuild info
     ommBuildInfo.type = VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT;
-    ommBuildInfo.flags = 0;
+    // A micromap is built once and traced for as long as its mesh is visible.
+    ommBuildInfo.flags = VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT;
     ommBuildInfo.mode = VK_BUILD_MICROMAP_MODE_BUILD_EXT;
     ommBuildInfo.dstMicromap = VK_NULL_HANDLE;
     ommBuildInfo.usageCountsCount = 1;
