@@ -2626,6 +2626,14 @@ Parameters:
 - `const remixapi_HostSettingHandle* handles`
 - `uint32_t count`
 
+### `PFN_remixapi_GetLoadingModCount`
+
+Returns: `uint32_t`
+
+Parameters:
+
+- *(none)*
+
 ### `PFN_remixapi_SetColorGradePreset`
 
 Returns: `remixapi_ErrorCode`

@@ -5992,6 +5992,10 @@ extern "C"
     return 2;
   }
 
+  REMIXAPI uint32_t REMIXAPI_CALL remixapi_GetLoadingModCount(void) {
+    return dxvk::Mod::loadingCount();
+  }
+
   REMIXAPI uint32_t REMIXAPI_CALL remixapi_GetClearCoatMaterialVersion(void) {
     return 1;
   }

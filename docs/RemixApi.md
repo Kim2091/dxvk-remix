@@ -2619,6 +2619,22 @@ texture cache growth is in plugin uploads or fork-side streaming.
 Through the bridge the call waits for the server, and the numbers are those of
 the server's process. Do not call it every frame.
 
+### `remixapi_GetLoadingModCount` (named export)
+
+```c
+uint32_t remixapi_GetLoadingModCount(void);
+```
+
+Returns how many Remix mods are being loaded, or loaded again after one of their files changed. Mods load in the
+background while frames go on, so a host can keep its loading screen up until the count is 0.
+
+- Any thread may call it, and it never waits.
+- Keep presenting while you wait: the runtime takes a finished mod over at the end of a frame.
+- A changed file is seen some frames after it was written, and the count is 0 until then. A host that writes a mod's
+  file waits for the count to rise first, with a time limit.
+- Give the whole wait a time limit too.
+- Look it up by name (`GetProcAddress`). Older runtimes and the 32-bit bridge client do not export it.
+
 ### `remixapi_GetMemoryReport` (named export, 1.20)
 
 ```c

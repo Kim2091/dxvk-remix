@@ -5,6 +5,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 2026-12-25: the named export `remixapi_GetLoadingModCount` returns how many Remix mods are
+  being loaded, or loaded again after a file change. Any thread may call it. No interface or
+  version change, and the 32-bit bridge does not forward it.
+
 ### Fixed
 - 2026-12-23: every API function returns `REMIXAPI_ERROR_CODE_GENERAL_FAILURE` when it
   runs out of memory or fails inside. Before, the C++ exception left the runtime and
