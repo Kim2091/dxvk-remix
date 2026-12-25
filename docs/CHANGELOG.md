@@ -51,6 +51,16 @@ The shadow terminator offset moves the start of a shadow ray off its triangle. W
 - Options: added `rtx.shadowTerminator.stopAtSurfaces` (default off), in Shadow Terminator Fix. It traces one very short ray per pixel whose offset is longer than 5 mm. The cost is not measured yet.
 - Commits: the commit that adds this entry.
 
+### Meshes that only change their colors keep their acceleration structure
+A host that animates the colors or texture coordinates of a mesh with `remixapi_MeshInfoRefreshGeometryEXT` (glows, mist, foam) had its BLAS refit or rebuilt and its instances built anew on every refresh, although no vertex moved. The runtime now compares the shape of the mesh with the last refresh and only copies the new vertices when it is the same.
+- Options: added `rtx.hostImport.keepBlasOnContentRefresh` (default off), in Host Integration (API). The image is the same.
+- `rtx.geometry.optimizeAnimatedTexcoords` no longer copies over the vertices of view models and of meshes with wind, whose buffers hold vertices that Remix computed.
+- `[PerfCpu] transientPerFrame` has a new last field `content`: draws of such meshes, which `builtAssets` counted before.
+- Not measured yet. In the logs of an open-world game, 15 to 40 of these refreshes per frame caused most of its 25 to 90 instance builds per frame.
+- Tests: `tests/rtx/unit/test_mesh_refresh.cpp`.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi-Performance.md](RemixApi-Performance.md)
+
 ### A limit for how far particles fade in front of surfaces
 Particles fade out in front of the surface behind them over a share of the view distance (`rtx.particleSoftnessFactor`, 5 %). At 14 m that is 70 cm, so a fire in front of its logs nearly disappeared. The new option limits that distance, for path traced particles and for those the raster particle pass draws.
 - Options: added `rtx.particleSoftnessMaxMeters` (default 0 = no limit, as before).

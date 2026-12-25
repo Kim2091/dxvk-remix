@@ -38,6 +38,7 @@
 #include "rtx_scene_manager.h"
 #include "rtx_fork_camera_origin.h"
 #include "rtx_game_lights.h"
+#include "rtx_mesh_refresh.h"
 #include "rtx_retained_scene.h"
 #include "rtx_scene_transient.h"
 #include "rtx_opacity_micromap_manager.h"
@@ -627,6 +628,51 @@ namespace dxvk {
     }
   }
 
+  bool SceneManager::canCopyVerticesInPlace(const SceneDraw& drawCall, const RasterGeometry& input,
+                                            const RaytraceGeometry& cached) const {
+    const auto sameLayout = [](const RasterBuffer& source, const RaytraceBuffer& destination) {
+      return source.defined() == destination.defined() && (!source.defined() ||
+        (source.offsetFromSlice() == destination.offsetFromSlice() &&
+         source.stride() == destination.stride() && source.vertexFormat() == destination.vertexFormat()));
+    };
+    const SkinningData& skinning = drawCall.getSkinningState();
+    const Rc<DxvkBuffer>& buffer = cached.historyBuffer[0];
+    mesh_refresh::VertexCopyInput in;
+    in.vertexShader = drawCall.usesVertexShader;
+    in.skinned = skinning.numBones != 0 || input.numBonesPerVertex != 0;
+    in.wind = skinning.wind.has_value();
+    in.smoothNormals = drawCall.getCategoryFlags().test(InstanceCategories::SmoothNormals) || cached.smoothNormalsApplied;
+    in.viewModel = drawCall.cameraType == CameraType::ViewModel;
+    in.sharedBuffer = cached.sharedVertexCopy != nullptr || (buffer != nullptr && isAliasableGeometryBuffer(*buffer));
+    in.interleaved = input.isVertexDataInterleaved() && input.areFormatsGpuFriendly();
+    in.sameLayout = sameLayout(input.positionBuffer, cached.positionBuffer) &&
+                    sameLayout(input.normalBuffer, cached.normalBuffer) &&
+                    sameLayout(input.texcoordBuffer, cached.texcoordBuffer) &&
+                    sameLayout(input.color0Buffer, cached.color0Buffer);
+    in.vertexCount = input.vertexCount;
+    in.cachedVertexCount = cached.vertexCount;
+    in.vertexBytes = align(size_t(input.positionBuffer.stride()) * input.vertexCount, CACHE_LINE_SIZE);
+    in.cachedBytes = buffer != nullptr ? size_t(buffer->info().size) : 0;
+    return mesh_refresh::canCopyVerticesInPlace(in);
+  }
+
+  void SceneManager::copyVerticesInPlace(const Rc<DxvkContext>& ctx, const RasterGeometry& input, RaytraceGeometry& cached) {
+    const uint32_t frame = m_device->getCurrentFrameId();
+    if (m_vertexCopyFrame != frame) {
+      m_vertexCopyFrame = frame;
+      // Shaders read these buffers through the bindless table, which the context's own barriers do not follow.
+      static_cast<RtxContext*>(ctx.ptr())->suspendRenderPass();
+      ctx->emitMemoryBarrier(0,
+        VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_SHADER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
+    RtxGeometryUtils::cacheVertexDataOnGPU(ctx, input, cached);
+    cached.contentSerial = input.contentSerial;
+  }
+
   template<bool isNew>
   SceneManager::ObjectCacheState SceneManager::processGeometryInfo(Rc<DxvkContext> ctx, const SceneDraw& drawCallState, BlasEntry* pBlas) {
     ScopedCpuProfileZone();
@@ -644,6 +690,8 @@ namespace dxvk {
 
     const bool texcoordsChanged = !isNew &&
       input.hashes[HashComponents::VertexTexcoord] != inOutGeometry.hashes[HashComponents::VertexTexcoord];
+    // rtx.hostImport.keepBlasOnContentRefresh: a refresh that kept the positions also kept their hash.
+    const bool contentRefreshed = !isNew && input.contentSerial != inOutGeometry.contentSerial;
 
     // Determine the optimal object state for this geometry
     if (!isNew) {
@@ -677,9 +725,11 @@ namespace dxvk {
 
     // Puts back what identifies the cached vertices, so the next draw finds the same difference and tries again.
     const auto rejectForMemory = [&output, lastHashes = output.hashes, lastBoneHash = output.lastBoneHash,
+                                  lastContentSerial = output.contentSerial,
                                   hadSmoothNormals = output.smoothNormalsApplied] {
       output.hashes = lastHashes;
       output.lastBoneHash = lastBoneHash;
+      output.contentSerial = lastContentSerial;
       output.smoothNormalsApplied = hadSmoothNormals;
       return ObjectCacheState::kOutOfMemory;
     };
@@ -692,6 +742,7 @@ namespace dxvk {
 
     // Copy the hashes over
     output.hashes = input.hashes;
+    output.contentSerial = input.contentSerial;
 
     // Set to 1 if inspection of the GeometryData structures contents on CPU is desired
     #define DEBUG_GEOMETRY_MEMORY 0
@@ -728,29 +779,13 @@ namespace dxvk {
       ? input.positionBuffer.stride()
       : RtxGeometryUtils::computeOptimalVertexStride(input, forceNormals);
 
-    if (result == ObjectCacheState::kUpdateInstance && texcoordsChanged) {
-      const auto sameLayout = [](const RasterBuffer& source, const RaytraceBuffer& cached) {
-        return source.defined() == cached.defined() && (!source.defined() ||
-          (source.offsetFromSlice() == cached.offsetFromSlice() &&
-           source.stride() == cached.stride() && source.vertexFormat() == cached.vertexFormat()));
-      };
-      // In-place copies must preserve BLAS position addresses and any post-processed vertex data.
-      const bool canRefreshInPlace = optimizeAnimatedTexcoords() &&
-        !drawCallState.usesVertexShader && drawCallState.getSkinningState().numBones == 0 &&
-        !drawCallState.getSkinningState().wind.has_value() &&
-        input.numBonesPerVertex == 0 && !needsSmoothNormals &&
-        (!m_opacityMicromapManager || !m_opacityMicromapManager->isActive()) &&
-        input.isVertexDataInterleaved() && input.areFormatsGpuFriendly() &&
-        input.vertexCount == output.vertexCount &&
-        output.historyBuffer[0]->info().size == align(vertexStride * input.vertexCount, CACHE_LINE_SIZE) &&
-        !isAliasableGeometryBuffer(*output.historyBuffer[0]) &&
-        sameLayout(input.positionBuffer, output.positionBuffer) &&
-        sameLayout(input.normalBuffer, output.normalBuffer) &&
-        sameLayout(input.texcoordBuffer, output.texcoordBuffer) &&
-        sameLayout(input.color0Buffer, output.color0Buffer);
-
-      if (canRefreshInPlace) {
-        RtxGeometryUtils::cacheVertexDataOnGPU(ctx, input, output);
+    if (result == ObjectCacheState::kUpdateInstance && (texcoordsChanged || contentRefreshed)) {
+      // New texture coordinates have a new hash, so an active opacity micromap has to be bound again, which needs a build.
+      // A refresh keeps the hash, and its micromaps with it.
+      const bool blasStays = !texcoordsChanged ||
+        (optimizeAnimatedTexcoords() && (!m_opacityMicromapManager || !m_opacityMicromapManager->isActive()));
+      if (blasStays && canCopyVerticesInPlace(drawCallState, input, output)) {
+        copyVerticesInPlace(ctx, input, output);
         m_instanceManager.notifySceneChanged();
       } else {
         result = ObjectCacheState::kUpdateBVH;
@@ -6562,6 +6597,7 @@ namespace dxvk {
       XXH64_hash_t retainedTransform;
       // A host that refreshes or registers the mesh again changes its vertices or its submesh list.
       XXH64_hash_t vertexPositions;
+      uint64_t contentSerial;
       uint64_t submeshes;
       // The draw's own material, which also shades the parts of a mesh replacement that bring none.
       XXH64_hash_t material;
@@ -6575,6 +6611,7 @@ namespace dxvk {
       data.retainedTransform = XXH3_64bits(&objectToWorld, sizeof(objectToWorld));
     }
     data.vertexPositions = submeshes[0].hashes[HashComponents::VertexPosition];
+    data.contentSerial = submeshes[0].contentSerial;
     data.submeshes = reinterpret_cast<uint64_t>(submeshes.data());
     if (const MaterialData* material = resolveExternalDrawMaterial(state, submeshes[0])) {
       data.material = material->getHash();

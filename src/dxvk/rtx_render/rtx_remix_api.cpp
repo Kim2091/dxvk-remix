@@ -2447,6 +2447,7 @@ namespace {
     bool blendIndexFixed = false;
     const bool refreshInPlace = refreshGeometry && dxvk::RtxOptions::HostImport::refreshGeometryInPlace();
     const bool deviceLocalStatic = dxvk::RtxOptions::HostImport::deviceLocalStaticMeshes();
+    const bool compareShape = refreshGeometry && dxvk::RtxOptions::HostImport::keepBlasOnContentRefresh();
 
     for (size_t i = 0; i < info->surfaces_count && info->surfaces_values != nullptr; i++) {
       const remixapi_MeshInfoSurfaceTriangles& src = info->surfaces_values[i];
@@ -2650,6 +2651,13 @@ namespace {
         dst.hashes[dxvk::HashComponents::GeometryDescriptor] = hack_getNextGeomHash();
         dst.hashes[dxvk::HashComponents::VertexLayout] = hack_getNextGeomHash();
         dst.hashes.precombine();
+        if (compareShape && !src.skinning_hasvalue) {
+          constexpr size_t kShapeBytes = offsetof(remixapi_HardcodedVertex, texcoord);
+          static_assert(offsetof(remixapi_HardcodedVertex, position) == 0 &&
+                        offsetof(remixapi_HardcodedVertex, normal) + sizeof(remixapi_HardcodedVertex::normal) == kShapeBytes);
+          dst.shapeHash = dxvk::mesh_refresh::shapeHash(src.vertices_values, sizeof(remixapi_HardcodedVertex), kShapeBytes,
+                                                        src.vertices_count, src.indices_values, src.indices_count);
+        }
       }
       allocatedSurfaces.push_back(std::move(dst));
     }

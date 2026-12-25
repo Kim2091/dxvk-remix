@@ -1351,6 +1351,7 @@ namespace dxvk {
       const RasterGeometry& input = drawCall.getGeometryData();
       const RasterGeometry& built = blas.input.getGeometryData();
       if (input.getHashForRule<rules::FullGeometryHash>() == built.getHashForRule<rules::FullGeometryHash>() &&
+          input.contentSerial == blas.modifiedGeometryData.contentSerial &&
           drawCall.getSkinningState().boneHash == blas.input.getSkinningState().boneHash) {
         if (geometry->isStripped) {
           useAgain(*geometry, drawCall);
@@ -1591,6 +1592,34 @@ namespace dxvk {
     m_scene.m_accelManager.queueWindRefit(&blas);
     ++m_scene.m_windRetainedUpdates;
     return true;
+  }
+
+  bool RetainedScene::contentInPlaceReady(const Geometry& geometry, const RasterGeometry& submesh, uint32_t frame) const {
+    const BlasEntry& blas = geometry.blas;
+    const RasterGeometry& built = blas.input.getGeometryData();
+    // Another material on the mesh may read the vertex colors in another way.
+    if (geometry.retired || geometry.key.owner != 0 || submesh.externalMaterial != built.externalMaterial ||
+        submesh.getHashForRule<rules::FullGeometryHash>() != built.getHashForRule<rules::FullGeometryHash>()) {
+      return false;
+    }
+    if (submesh.contentSerial == blas.modifiedGeometryData.contentSerial) {
+      return true;
+    }
+    // A second version of the mesh in one frame: the draws before it keep the first one.
+    return geometry.frameUpdated != frame && m_scene.canCopyVerticesInPlace(blas.input, submesh, blas.modifiedGeometryData);
+  }
+
+  void RetainedScene::updateContentInPlace(const Rc<DxvkContext>& ctx, Geometry& geometry,
+                                           const std::shared_ptr<const std::vector<RasterGeometry>>& submeshes, size_t index) {
+    BlasEntry& blas = geometry.blas;
+    const RasterGeometry& submesh = (*submeshes)[index];
+    if (submesh.contentSerial == blas.modifiedGeometryData.contentSerial) {
+      return;
+    }
+    // The hashes, the layout and the buffers stay, so neither the BLAS nor a surface sees a change.
+    m_scene.copyVerticesInPlace(ctx, submesh, blas.modifiedGeometryData);
+    blas.input.overrideGeometryData(std::shared_ptr<const RasterGeometry>(submeshes, &submesh));
+    geometry.frameUpdated = m_scene.device()->getCurrentFrameId();
   }
 
   void RetainedScene::notifySceneChanged() {

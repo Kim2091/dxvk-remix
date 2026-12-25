@@ -453,6 +453,12 @@ namespace dxvk {
     // bindless slots stay), and the BLAS is refit on the unchanged-scene path (AccelManager::queueWindRefit).
     // False: nothing was queued (windInPlaceReady was not checked first).
     bool updateWindInPlace(Geometry& geometry, const WindDeformState& wind);
+    // rtx.hostImport.keepBlasOnContentRefresh: whether geometry shared by API draws can take this version of its mesh with
+    // a copy of the vertices alone: the same shape, with other colors or texture coordinates at most.
+    bool contentInPlaceReady(const Geometry& geometry, const RasterGeometry& submesh, uint32_t frame) const;
+    // Gives the geometry this version of its mesh. Another draw of the frame may have done it already.
+    void updateContentInPlace(const Rc<DxvkContext>& ctx, Geometry& geometry,
+                              const std::shared_ptr<const std::vector<RasterGeometry>>& submeshes, size_t index);
     // An in-place update changed what an instance uploads (its surface): the frame takes the full path, which uploads it.
     void notifySceneChanged();
     // Smooth normals and skinning after the geometry was built or its vertices / pose updated (result: build/update).

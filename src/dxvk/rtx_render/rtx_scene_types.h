@@ -144,6 +144,12 @@ struct RasterGeometry {
   remixapi_MaterialHandle externalMaterial = nullptr;
   remixapi_MeshHandle externalMesh = nullptr;
 
+  // Set by a refresh under rtx.hostImport.keepBlasOnContentRefresh (mesh_refresh::shapeHash). 0 = not known.
+  XXH64_hash_t shapeHash = kEmptyHash;
+  // Counts the refreshes of an API mesh. A refresh that keeps the shape keeps every hash, so this alone tells that the
+  // colors or texture coordinates are new.
+  uint64_t contentSerial = 0;
+
   template<uint32_t rule>
   const XXH64_hash_t getHashForRule() const {
     return hashes.getHashForRule<rule>();

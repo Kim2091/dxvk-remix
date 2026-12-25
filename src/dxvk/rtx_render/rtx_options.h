@@ -2016,6 +2016,13 @@ namespace dxvk {
                  "ones. Each buffer keeps a few copies in rotation, so the GPU never reads a copy that is being written. "
                  "Skinned surfaces, refreshes while rtx.hostImport.deviceLocalStaticMeshes is on, and refreshes with "
                  "other sizes take the usual path. The image is the same. Takes effect immediately.");
+      RTX_OPTION("rtx.hostImport", bool, keepBlasOnContentRefresh, false,
+                 "Saves GPU and CPU time for meshes whose colors or texture coordinates the host refreshes every frame "
+                 "with remixapi_MeshInfoRefreshGeometryEXT while their positions stay the same, such as glows, mist and "
+                 "scrolling foam. The runtime compares the positions, normals and indices with the last refresh. When "
+                 "they are the same, it only copies the new vertices and keeps the acceleration structure and the "
+                 "instances. Skinned surfaces, meshes that sway in the wind, generated smooth normals and view models "
+                 "take the usual path. The image is the same. Takes effect with the second refresh of a mesh.");
       RTX_OPTION("rtx.hostImport", bool, deviceLocalStaticMeshes, false,
                  "Uploads static (non-skinned, indexed) Remix API meshes to GPU memory when they are created, and uses "
                  "those buffers directly, instead of keeping a CPU-visible copy and a second GPU copy. Saves system "

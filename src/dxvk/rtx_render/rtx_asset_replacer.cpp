@@ -26,6 +26,7 @@
 #include "dxvk_context.h"
 #include "rtx_context.h"
 #include "rtx_initializer.h"
+#include "rtx_mesh_refresh.h"
 #include "rtx_options.h"
 #include "rtx_utils.h"
 #include "rtx_asset_data_manager.h"
@@ -402,14 +403,20 @@ bool AssetReplacer::registerExternalMesh(remixapi_MeshHandle handle, std::vector
       const GeometryHashes& prev = (*existing->second)[i].hashes;
       GeometryHashes& next = submeshes[i].hashes;
 
-      // Carry over every hash except VertexPosition. DrawCallCache::get buckets on TopologicalHash
+      // Carry over every hash except VertexPosition (see below). DrawCallCache::get buckets on TopologicalHash
       // (Indices | GeometryDescriptor), so it returns the same BlasEntry. SceneManager::processGeometryInfo
       // then sees equal Indices and a new VertexPosition and takes kUpdateBVH, which gives motion vectors.
       next[HashComponents::Indices]            = prev[HashComponents::Indices];
       next[HashComponents::GeometryDescriptor] = prev[HashComponents::GeometryDescriptor];
       next[HashComponents::VertexTexcoord]     = prev[HashComponents::VertexTexcoord];
       next[HashComponents::VertexLayout]       = prev[HashComponents::VertexLayout];
+      // rtx.hostImport.keepBlasOnContentRefresh: the positions are the same, so their hash is too. contentSerial says
+      // that the other vertex data may be new.
+      if (mesh_refresh::sameShape((*existing->second)[i].shapeHash, submeshes[i].shapeHash)) {
+        next[HashComponents::VertexPosition] = prev[HashComponents::VertexPosition];
+      }
       next.precombine();
+      submeshes[i].contentSerial = (*existing->second)[i].contentSerial + 1;
 
       submeshes[i].externalMesh = handle;
     }
