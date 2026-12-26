@@ -2983,7 +2983,16 @@ namespace dxvk {
       return texture.isValid() && (!texture.isImageEmpty() || (texture.getManagedTexture() != nullptr &&
                                                                texture.getManagedTexture()->m_state != ManagedTexture::State::kFailed));
     };
-    if (!usable(albedo) || !TextureUtils::isSRGB(albedo.getFormat())) {
+    if (!usable(albedo)) {
+      return std::nullopt;
+    }
+    // The mix takes the values the game's shader reads: linear ones from an sRGB texture, else display values.
+    // An albedo without the sRGB mark holds display values, which only the second kind of paint can use.
+    const bool linearAlbedo = TextureUtils::isSRGB(albedo.getFormat());
+    const bool linearPaint = TextureUtils::isSRGB(gamePaint.getImageView()->info().format);
+    if (!linearAlbedo && linearPaint) {
+      ONCE(Logger::warn(str::format("[ShaderLayers] The albedo that replaces texture ", std::hex, gamePaint.getImageHash(),
+                                    " needs an sRGB format. The game's texture is shown.")));
       return std::nullopt;
     }
     auto& textureManager = m_device->getCommon()->getTextureManager();
@@ -3009,7 +3018,7 @@ namespace dxvk {
     paint.normalXY = material.getNormalTexture().getHostEncoding() == HostTextureEncoding::NormalTangentXY;
     paint.roughness = track(material.getRoughnessTexture());
     paint.roughnessConstant = material.getRoughnessConstant();
-    paint.encode = !TextureUtils::isSRGB(gamePaint.getImageView()->info().format);
+    paint.encode = linearAlbedo && !linearPaint;
     return paint;
   }
 
