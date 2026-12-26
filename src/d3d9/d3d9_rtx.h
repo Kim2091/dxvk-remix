@@ -3971,6 +3971,10 @@ namespace dxvk {
     // Leaves out a pass that ended before ray tracing when it was last prepared and ends the same way now.
     unchanged_draw::Reason lookUpEndedDraw(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
                                            const DrawContext& drawContext, const UnchangedShader& shader, PrepareDrawFlags& flags);
+    // As lookUpEndedDraw, for a pass whose place and constants do not decide its end.
+    unchanged_draw::Reason lookUpUnplacedPass(EndedDraw& draw, PrepareDrawFlags& flags);
+    // Returns true when the skip is checked with this pass, so it is prepared in full.
+    bool checksEndedDraw(const EndedDraw& draw);
     // Records how the draw just prepared ended, or compares it with its record for the check.
     void noteEndedDraw(const VertexContext vertexContext[caps::MaxStreams], const DrawContext& drawContext, PrepareDrawFlags flags);
     // The material a draw was recorded with still stands. The probe chooses among the draws that ask in every frame, so an
@@ -3982,6 +3986,8 @@ namespace dxvk {
     XXH64_hash_t unchangedMeshKey(const UnchangedShader& shader, XXH64_hash_t rangeKey) const;
     // What every skipped draw does that later draws depend on.
     void noteSkippedCamera(const UnchangedShader& shader);
+    // The part of it that needs no camera of the draw.
+    void noteSkippedPicture();
     bool unchangedOptionsFit() const;
     // Every input of the preparation but the placement and the float constants. Returns 0 for a draw that is never skipped.
     XXH64_hash_t unchangedDrawKey(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],

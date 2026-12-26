@@ -116,6 +116,14 @@ namespace {
     require(!endsAlike(PassEnd::RepeatedLight, lit) && !endsAlike(PassEnd::NoAlbedo, lit), "the light rule is asked before the others");
     require(endsAlike(PassEnd::AddsNothing, black) && !endsAlike(PassEnd::AddsNothing, lit), "a light that is on again is prepared");
     require(!endsAlike(PassEnd::LightingOnly, black) && !endsAlike(PassEnd::RepeatedPass, black), "a black pass is asked about first");
+
+    PassState textured;
+    textured.texturedMesh = true;
+    require(endsAlike(PassEnd::NoSurface, plain) && endsAlike(PassEnd::NoSurface, textured), "fog and shadows over the picture always end");
+    require(endsAlike(PassEnd::OverTextured, textured) && !endsAlike(PassEnd::OverTextured, plain),
+            "an untextured pass is prepared when nothing draws the mesh with its texture any more");
+    require(endsAnywhere(PassEnd::NoSurface) && endsAnywhere(PassEnd::OverTextured) && !endsAnywhere(PassEnd::RepeatedPass) &&
+            !endsAnywhere(PassEnd::AddsNothing) && !endsAnywhere(PassEnd::None), "only two ends need no place");
   }
 
   void testAccount() {

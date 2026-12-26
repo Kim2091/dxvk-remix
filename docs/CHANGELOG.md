@@ -64,6 +64,13 @@ A skinned mesh captured in world space took its place from the first constant th
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 - Tests: `test_shader_matrix.cpp`, `test_capture_plan.cpp`.
 
+### Fog and reflection passes over people are left out before they are prepared
+With `rtx.worldSpaceCapture.skipUnchangedDraws`, a pass that ends before ray tracing is left out once it is known how it ends. That did not cover distance fog, untextured passes that multiply the picture and untextured passes over a textured mesh, nor any pass of a skinned mesh. These are now left out as well.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_unchanged_draw.cpp`.
+
 ### Signs and windows with a measured glow are prepared only when they change
 With `rtx.worldSpaceCapture.skipUnchangedDraws`, a draw whose emission map the material probe measures was prepared in full in every frame, also long after its glow was known. It is now left out like any other unchanged draw. The `[UnchangedDraws]` report names draws without a color texture, draws whose opacity is measured and draws whose glow is measured apart from each other.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

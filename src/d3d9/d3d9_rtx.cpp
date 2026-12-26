@@ -7215,7 +7215,8 @@ namespace dxvk {
       const bool standsAlone = followsPasses && passBlend(rs) != ShaderPassBlend::Modulate && !draw.glowOnly &&
         (!m_untexturedDraw || (rs[D3DRS_ALPHABLENDENABLE] && !rs[D3DRS_ZWRITEENABLE] && !addsOnlyReflection()));
       const bool writesDepth = rs[D3DRS_ZENABLE] && rs[D3DRS_ZWRITEENABLE];
-      if (placedAlone && standsAlone && rs[D3DRS_CLIPPLANEENABLE] == 0 && (!writesDepth || end == unchanged_draw::PassEnd::RepeatedPass)) {
+      if (((placedAlone && standsAlone) || unchanged_draw::endsAnywhere(end)) && rs[D3DRS_CLIPPLANEENABLE] == 0 &&
+          (!writesDepth || end == unchanged_draw::PassEnd::RepeatedPass)) {
         m_endedPass.end = end;
         static_assert(sizeof(m_endedPass.placement) == sizeof(draw.placement));
         std::memcpy(m_endedPass.placement.data(), &draw.placement, sizeof(draw.placement));
@@ -7324,8 +7325,7 @@ namespace dxvk {
                                      *distanceFog ? " is distance fog: left out of ray tracing" : str::format(" is not fog: ", fogBreak)));
           }
           if (*distanceFog) {
-            m_worldSpaceDraw.reset();
-            return prepareFlagsForIgnoredDraws;
+            return endPass(unchanged_draw::PassEnd::NoSurface, prepareFlagsForIgnoredDraws);
           }
         }
         // An untextured multiply pass darkens what is behind it with the game's own shadow or occlusion, which the
@@ -7373,8 +7373,9 @@ namespace dxvk {
             noteLightingBase(surface);
             surface.passes.noteLightingBase();
           }
-          m_worldSpaceDraw.reset();
-          return prepareFlagsForIgnoredDraws;
+          return endPass(multiply ? unchanged_draw::PassEnd::NoSurface
+                         : drop && !targetOnly ? unchanged_draw::PassEnd::OverTextured
+                         : unchanged_draw::PassEnd::None, prepareFlagsForIgnoredDraws);
         }
       }
     }
@@ -16879,7 +16880,8 @@ namespace dxvk {
     // The names of the camera constants are read by the first full preparation, so a shader is judged when a draw is
     // recorded.
     const auto shader = m_unchangedShaders.find(d3d9State().vertexShader->GetCommonShader()->GetBytecodeHash());
-    if (shader != m_unchangedShaders.end() && !shader->second.eligible) {
+    const bool shaderFits = shader == m_unchangedShaders.end() || shader->second.eligible;
+    if (!shaderFits && writesDepth) {
       return Reason::Shader;
     }
     ShaderSceneViewport::Extent targetExtent;
@@ -16894,6 +16896,12 @@ namespace dxvk {
     }
     // A draw without depth writes that is ray traced depends on the draws below it, so it is only left out as a pass.
     if (!writesDepth) {
+      if (const auto pass = m_endedDraws.find(m_unchanged.endKey); pass != m_endedDraws.end() && unchanged_draw::endsAnywhere(pass->second.end)) {
+        return lookUpUnplacedPass(pass->second, flags);
+      }
+      if (!shaderFits) {
+        return Reason::Shader;
+      }
       const Reason ended = shader != m_unchangedShaders.end()
         ? lookUpEndedDraw(indexContext, vertexContext, drawContext, shader->second, flags) : Reason::New;
       return ended == Reason::New ? Reason::NotSimple : ended;
@@ -17052,6 +17060,10 @@ namespace dxvk {
     m_worldSpaceWorldToView = camera.worldToView;
     m_worldSpaceViewToProjection = camera.viewToProjection;
     m_worldSpaceHasCamera = true;
+    noteSkippedPicture();
+  }
+
+  void D3D9Rtx::noteSkippedPicture() {
     ShaderSceneViewport::Extent targetExtent;
     ShaderSceneViewport::Extent viewportExtent;
     if (drawViewport(targetExtent, viewportExtent)) {
@@ -17064,6 +17076,40 @@ namespace dxvk {
       m_worldSpaceDraw = WorldSpaceCaptureDraw();
     }
     m_reportPlanned = true;
+  }
+
+  unchanged_draw::Reason D3D9Rtx::lookUpUnplacedPass(EndedDraw& draw, PrepareDrawFlags& flags) {
+    using unchanged_draw::Reason;
+    if (int32_t(m_d3d9FrameIndex - draw.refreshFrame) >= 0) {
+      return Reason::Refresh;
+    }
+    if (!frameCameraKnown()) {
+      return Reason::Camera;
+    }
+    unchanged_draw::PassState state;
+    state.texturedMesh = m_texturedRangesPrevious.count(draw.rangeKey) != 0;
+    if (!unchanged_draw::endsAlike(draw.end, state)) {
+      return Reason::PassOrder;
+    }
+    if (checksEndedDraw(draw)) {
+      return Reason::Check;
+    }
+    draw.lastFrame = m_d3d9FrameIndex;
+    noteSkippedPicture();
+    m_activeDrawCallState.categories = draw.categories;
+    flags = draw.flags;
+    return Reason::SkippedPass;
+  }
+
+  bool D3D9Rtx::checksEndedDraw(const EndedDraw& draw) {
+    const int interval = WorldSpaceCapture::skipUnchangedCheckInterval();
+    if (interval <= 0 || ++m_unchangedCheckCounter < uint32_t(interval)) {
+      return false;
+    }
+    m_unchangedCheckCounter = 0;
+    m_unchanged.checkedEnd = draw.end;
+    m_unchanged.checkedFlags = draw.flags;
+    return true;
   }
 
   unchanged_draw::Reason D3D9Rtx::lookUpEndedDraw(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
@@ -17113,10 +17159,7 @@ namespace dxvk {
         return Reason::Probe;
       }
     }
-    if (const int interval = WorldSpaceCapture::skipUnchangedCheckInterval(); interval > 0 && ++m_unchangedCheckCounter >= uint32_t(interval)) {
-      m_unchangedCheckCounter = 0;
-      m_unchanged.checkedEnd = draw.end;
-      m_unchanged.checkedFlags = draw.flags;
+    if (checksEndedDraw(draw)) {
       return Reason::Check;
     }
 
@@ -17155,15 +17198,24 @@ namespace dxvk {
     if (m_unchanged.endKey == 0 || m_endedPass.end == PassEnd::None) {
       return;
     }
-    const UnchangedShader& shader = unchangedShader(*d3d9State().vertexShader->GetCommonShader());
-    std::array<float, 16> placement;
-    if (!shader.eligible || !frameCameraKnown() || !unchangedPlacement(shader, placement)) {
-      return;
-    }
-    const float step = m_unchangedCamera.placementStep;
-    if (placement != m_endedPass.placement &&
-        !(step > 0.f && capture_reuse::placementsAdjacent(placement, m_endedPass.placement, step))) {
-      return;
+    const MaterialProbe::DrawDesc& desc = m_probeDraw.desc;
+    const bool measured = !m_probeDraw.active || desc.candidates == 0 || m_parent->GetDXVKDevice()->getCommon()->metaMaterialProbe().settled(desc);
+    if (unchanged_draw::endsAnywhere(m_endedPass.end)) {
+      // Its measurement can still find the texture of the mesh in it.
+      if (!measured) {
+        return;
+      }
+    } else {
+      const UnchangedShader& shader = unchangedShader(*d3d9State().vertexShader->GetCommonShader());
+      std::array<float, 16> placement;
+      if (!shader.eligible || !frameCameraKnown() || !unchangedPlacement(shader, placement)) {
+        return;
+      }
+      const float step = m_unchangedCamera.placementStep;
+      if (placement != m_endedPass.placement &&
+          !(step > 0.f && capture_reuse::placementsAdjacent(placement, m_endedPass.placement, step))) {
+        return;
+      }
     }
     const LegacyMaterialData& material = m_activeDrawCallState.materialData;
     EndedDraw& draw = m_endedDraws[m_unchanged.endKey];
@@ -17181,8 +17233,7 @@ namespace dxvk {
     draw.pixelConstants.take(d3d9State().psConsts.fConsts[0].data, drawn ? caps::MaxFloatConstantsPS : 0, m_pixelConstantsRead);
     draw.probeRequest.reset();
     draw.probeRecipe = nullptr;
-    const MaterialProbe::DrawDesc& desc = m_probeDraw.desc;
-    if (m_probeDraw.active && desc.candidates != 0 && !m_parent->GetDXVKDevice()->getCommon()->metaMaterialProbe().settled(desc)) {
+    if (!measured) {
       draw.probeRequest = desc;
       draw.probeTextures = m_probeDraw.textureIds;
       draw.probeRecipe = m_probeDraw.recipe;
