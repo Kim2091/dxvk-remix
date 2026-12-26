@@ -28,6 +28,7 @@
 #pragma warning(disable:30816)
 
 #include "surface_shared.h"
+#include "rtx/utility/shared_constants.h"
 #include "rtx/utility/packing.slangh"
 
 struct Surface
@@ -158,6 +159,19 @@ struct Surface
   {
     get { return packedFlagGet(data2.w, 1 << 30); }
     set { data2.w = newValue ? packedFlagSet(data2.w, 1 << 30) : packedFlagUnset(data2.w, 1 << 30); }
+  }
+
+  // The surface's material has a layered albedo (documentation/ShaderLayers.md, "Coordinates").
+  property bool hasShaderLayers
+  {
+    get { return packedFlagGet(data2.w, 1u << 31); }
+  }
+
+  // The blend leaves the destination as it is and only adds to it. Always false without isEmissiveBlend.
+  property bool isAdditiveBlend
+  {
+    get { return packedFlagGet(data2.z, SURFACE_ADDITIVE_BLEND_FLAG << 24); }
+    set { data2.z = newValue ? packedFlagSet(data2.z, SURFACE_ADDITIVE_BLEND_FLAG << 24) : packedFlagUnset(data2.z, SURFACE_ADDITIVE_BLEND_FLAG << 24); }
   }
 
   // Matrices
@@ -375,8 +389,8 @@ struct Surface
 
   property uint8_t indexStride
   {
-    get { return (uint8_t) (data2.z >> 24) & 0xFF; }
-    set { data2.z = (data2.z & 0x00FFFFFF) | (uint32_t(newValue & 0xFF) << 24); }
+    get { return uint8_t((data2.z >> 24) & SURFACE_INDEX_STRIDE_MASK); }
+    set { data2.z = (data2.z & ~(SURFACE_INDEX_STRIDE_MASK << 24)) | ((uint32_t(newValue) & SURFACE_INDEX_STRIDE_MASK) << 24); }
   }
 
   // Sprite sheets
@@ -483,8 +497,8 @@ struct Surface
   // (see cb.viewModelDistanceScale).
   property bool isViewModel
   {
-    get { return packedFlagGet(data13.z, 1 << 22); }
-    set { data13.z = newValue ? packedFlagSet(data13.z, 1 << 22) : packedFlagUnset(data13.z, 1 << 22); }
+    get { return (uint(data0b.z) & SURFACE_VIEW_MODEL_FLAG) != 0; }
+    set { data0b.z = newValue ? packedFlagSet(data0b.z, SURFACE_VIEW_MODEL_FLAG) : packedFlagUnset(data0b.z, SURFACE_VIEW_MODEL_FLAG); }
   }
 
   // Set on surfaces whose textures are read through random hexagonal cells (rtx.hexTiling, documentation/HexTiling.md).
@@ -497,16 +511,16 @@ struct Surface
   // Set when rays that cull back faces pass through the back of this surface (RtSurface::isOneSided).
   property bool isOneSided
   {
-    get { return packedFlagGet(data13.z, 1 << 23); }
-    set { data13.z = newValue ? packedFlagSet(data13.z, 1 << 23) : packedFlagUnset(data13.z, 1 << 23); }
+    get { return packedFlagGet(data2.z, SURFACE_ONE_SIDED_FLAG << 24); }
+    set { data2.z = newValue ? packedFlagSet(data2.z, SURFACE_ONE_SIDED_FLAG << 24) : packedFlagUnset(data2.z, SURFACE_ONE_SIDED_FLAG << 24); }
   }
 
   // The front is the side the world space cross product of the edges (p1 - p0, p2 - p0) points to, or the other one when
   // this is set.
   property bool isFrontFaceFlipped
   {
-    get { return packedFlagGet(data13.z, 1 << 24); }
-    set { data13.z = newValue ? packedFlagSet(data13.z, 1 << 24) : packedFlagUnset(data13.z, 1 << 24); }
+    get { return packedFlagGet(data2.z, SURFACE_FRONT_FACE_FLIPPED_FLAG << 24); }
+    set { data2.z = newValue ? packedFlagSet(data2.z, SURFACE_FRONT_FACE_FLIPPED_FLAG << 24) : packedFlagUnset(data2.z, SURFACE_FRONT_FACE_FLIPPED_FLAG << 24); }
   }
 
   property uint tFactor
@@ -541,8 +555,47 @@ struct Surface
     get { return asfloat(data15.xyz); }
   }
 
+  // A texture cutout, documentation/OpacityCutout.md. Its mask coordinates are the second texture coordinate set.
+  property bool hasCutout
+  {
+    get { return (uint(data0b.z) & SURFACE_CUTOUT_FLAG) != 0; }
+  }
+
+  property bool cutoutNegate
+  {
+    get { return (uint(data0b.z) & SURFACE_CUTOUT_NEGATE_FLAG) != 0; }
+  }
+
+  // The draw was opaque, so the cutout alone decides the opacity.
+  property bool cutoutOpaque
+  {
+    get { return (uint(data0b.z) & SURFACE_CUTOUT_OPAQUE_FLAG) != 0; }
+  }
+
+  // The cutout terms' offset from the first texture coordinates, in dwords.
+  property int cutoutTermsDwordOffset
+  {
+    get { return int(uint(data0b.z) << (28u - SURFACE_CUTOUT_TERMS_OFFSET_SHIFT)) >> 28; }
+  }
+
+  property uint cutoutChannel
+  {
+    get { return (data13.z >> SURFACE_CUTOUT_CHANNEL_SHIFT) & 0x3u; }
+  }
+
+  property uint cutoutSamplerIndex
+  {
+    get { return ((data13.z >> SURFACE_CUTOUT_SAMPLER_LOW_SHIFT) & 0x3FFu) | ((data13.z & SURFACE_CUTOUT_SAMPLER_HIGH_BIT) != 0 ? 0x400u : 0u); }
+  }
+
+  // The high 16 bits of data15.w.
+  property uint cutoutMaskTextureIndex
+  {
+    get { return data15.w >> 16; }
+  }
+
   // Bindless slot of the geometry's SCCR shell data (sccr_shell_args.h), BINDING_INDEX_INVALID when it has none.
-  // The low 16 bits of data15.w. The high 16 bits are reserved.
+  // The low 16 bits of data15.w.
   property uint16_t shellBufferIndex
   {
     get { return uint16_t(data15.w & 0xFFFFu); }
@@ -586,6 +639,18 @@ struct SurfaceInteraction : MinimalSurfaceInteraction
   vec2 textureCoordinates1 = 0..xx;
   vec2 textureGradient1X = 0..xx;
   vec2 textureGradient1Y = 0..xx;
+  // A texture cutout's mask and gate terms at the hit. They are set only where the surface has a cutout.
+  vec2 cutoutTerms = 0..xx;
+#if OPAQUE_MATERIAL_SHADER_LAYERS
+  // The hit in object space and the object-space axes of its footprint, which layered albedo maps over positions read.
+  // See documentation/ShaderLayers.md, "Coordinates".
+  vec3 objectPosition = 0.f;
+  vec3 positionGradientX = 0.f;
+  vec3 positionGradientY = 0.f;
+  // The vertex weights of a layered albedo's paints, interpolated. They have a meaning only where the layers' record says so.
+  vec4 layerWeights0 = 0.f;
+  vec4 layerWeights1 = 0.f;
+#endif
   vec3 rawTangent = 0.f;
   vec3 rawBitangent = 0.f;
   vec4 vertexColor = 0.0f;
