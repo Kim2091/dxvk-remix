@@ -2044,6 +2044,18 @@ namespace {
     require(!shaderBonePlace(boneRows(Matrix4()).data()).has_value(), "A bone that moves nothing has a place.");
     const Vector4 empty[3] = {};
     require(!shaderBonePlace(empty).has_value(), "Registers without a bone have a place.");
+    // A mirrored or evenly scaled bone still has a place. A bone scaled to nothing, as for a hidden limb, has none.
+    Matrix4 mirrored = rigid;
+    mirrored[0] = mirrored[0] * -1.f;
+    require(shaderBonePlace(boneRows(mirrored).data()) == bonePlace, "A mirrored bone has no place.");
+    Matrix4 larger = rigid;
+    Matrix4 hidden = rigid;
+    for (uint32_t axis = 0; axis < 3; ++axis) {
+      larger[axis] = larger[axis] * 1.2f;
+      hidden[axis] = Vector4(0.f);
+    }
+    require(shaderBonePlace(boneRows(larger).data()) == bonePlace, "An evenly scaled bone has no place.");
+    require(!shaderBonePlace(boneRows(hidden).data()).has_value(), "A bone scaled to nothing has a place.");
   }
 
   void testFrameCameras() {

@@ -102,6 +102,11 @@ namespace dxvk::capture_plan {
         declared[constant.registerIndex + row] = true;
       }
     }
+    for (uint32_t reg = 0; reg < 256; ++reg) {
+      if (hasRegister(plan.undeclared, reg) != (!declared.empty() && !declared[reg])) {
+        return "the registers the shader does not declare";
+      }
+    }
     for (const bool gatesOn : { false, true }) {
       std::vector<bool> left(256, false);
       const auto leaveOut = [&left](const Constant& constant) {
@@ -254,6 +259,16 @@ namespace dxvk::capture_plan {
     if (plan.cutSamplers != dxsoCutSamplers(reach) || plan.leafSamplers != dxsoLeafSamplers(reach) ||
         plan.colouredCutSamplers != dxsoColouredCutSamplers(reach)) {
       return "the samplers the cut reads";
+    }
+    const auto isFloat = [](const Constant& constant) { return constant.registerSet == 2 && !constant.traced; };
+    const bool declaresFloats = std::any_of(ctab.begin(), ctab.end(), isFloat);
+    for (uint32_t reg = 0; reg < 256; ++reg) {
+      const bool declared = std::any_of(ctab.begin(), ctab.end(), [&](const Constant& constant) {
+        return isFloat(constant) && reg >= constant.registerIndex && reg < constant.registerIndex + constant.registerCount;
+      });
+      if (hasRegister(plan.undeclared, reg) != (declaresFloats && !declared)) {
+        return "the registers the shader does not declare";
+      }
     }
     return nullptr;
   }

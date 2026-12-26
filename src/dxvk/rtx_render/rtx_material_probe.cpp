@@ -195,6 +195,11 @@ namespace dxvk {
     return true;
   }
 
+  bool MaterialProbe::measuresEmission(const DrawDesc& draw) const {
+    std::lock_guard lock(m_mutex);
+    return draw.emissionCandidate >= 0 && !(emissionPattern() && m_litEmissionMaps.count(draw.key) != 0);
+  }
+
   bool MaterialProbe::emissionSettled(const DrawDesc& draw) const {
     if (draw.emissionCandidate < 0) {
       return true;

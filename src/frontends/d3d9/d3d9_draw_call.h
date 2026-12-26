@@ -215,11 +215,13 @@ namespace dxvk {
     // Where the vertex shader draws a world-space captured draw. Its vertices are in world space, so its world matrix
     // and its input positions do not show the place. vertexPlacement: the mesh's world matrix, or the identity when the
     // place is not one matrix. placedMesh: the key of the mesh range, or 0 when the place is not known. placedList: a hash of
-    // the places of a batch, or 0 for one place. bonePlace: where the bones of a skinned mesh put it.
+    // the places of a batch, or 0 for one place. bonePlace: where the bones of a skinned mesh put it. posedByBones: the
+    // vertex shader poses the mesh with bones, so the vertices hold one pose and no matrix says where it stands.
     Matrix4 vertexPlacement;
     uint64_t placedMesh = 0;
     uint64_t placedList = 0;
     std::optional<Vector3> bonePlace;
+    bool posedByBones = false;
     // The vertices are those of other objects than at the same indices in the object's last draw (Decision::otherPlaces).
     bool otherPlaces = false;
 

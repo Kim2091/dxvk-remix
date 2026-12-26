@@ -39,6 +39,8 @@ Some games tint their finished picture for every place and weather, and with `rt
 
 ### Ground keeps its layers above distant land seen before
 The ground bake left out a surface that lay above any other candidate, also one that was too steep for the bake. Games draw distant land as coarse blocks whose sides reach far down, so ground the player came to after seeing it from afar counted as stacked above such a block. It then showed only its first texture, such as gravel in place of a cracked road. Only surfaces the bake can hold count as below now.
+- Options: none.
+- Commits: 3b49ab2e4.
 - Docs: [ShaderMaterialProbe.md](../documentation/ShaderMaterialProbe.md)
 
 ### Still objects need not be drawn in every frame
@@ -73,6 +75,8 @@ With `rtx.worldSpaceCapture.skipUnchangedDraws`, a pass that ends before ray tra
 
 ### Signs and windows with a measured glow are prepared only when they change
 With `rtx.worldSpaceCapture.skipUnchangedDraws`, a draw whose emission map the material probe measures was prepared in full in every frame, also long after its glow was known. It is now left out like any other unchanged draw. The `[UnchangedDraws]` report names draws without a color texture, draws whose opacity is measured and draws whose glow is measured apart from each other.
+- Options: none.
+- Commits: 61b42e557 and the commit that gives this line.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 - Tests: `test_material_probe.cpp`.
 

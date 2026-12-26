@@ -1105,7 +1105,7 @@ namespace dxvk {
           const auto range = createdMeshes.equal_range(object.placed.mesh);
           for (auto it = range.first; it != range.second; ++it) {
             const auto found = objects.find(it->second);
-            if (found == objects.end() || found->second.releasing || found->second.placed.places != 0 ||
+            if (found == objects.end() || found->second.releasing || found->second.skinned || found->second.placed.places != 0 ||
                 !samePlace(object.objectToWorld * object.vertexPlacement,
                            found->second.objectToWorld * found->second.vertexPlacement, object.bounds)) {
               continue;
@@ -1119,13 +1119,14 @@ namespace dxvk {
         // A still object that the game draws only every few frames is collected after its first draw, since nothing tells it
         // from an effect of one frame yet. Its next draw at the same place does, so the object is then as old as the first.
         void rememberDrawnOnce(const Object& object) {
-          if (object.solid && object.placed.mesh != 0 && object.placed.places == 0 && object.frameLastSeen <= object.frameCreated) {
+          if (object.solid && !object.skinned && object.placed.mesh != 0 && object.placed.places == 0 &&
+              object.frameLastSeen <= object.frameCreated) {
             drawnOnce.emplace(object.placed.mesh, DrawnOnce { object.objectToWorld * object.vertexPlacement, object.frameLastSeen });
           }
         }
 
         void resumeStill(Object& object) {
-          if (object.placed.mesh == 0 || object.placed.places != 0 || drawnOnce.empty()) {
+          if (object.skinned || object.placed.mesh == 0 || object.placed.places != 0 || drawnOnce.empty()) {
             return;
           }
           const Matrix4 place = object.objectToWorld * object.vertexPlacement;
@@ -1546,7 +1547,7 @@ namespace dxvk {
           desc.resolvedMaterial = std::make_shared<const MaterialData>(std::move(material));
           // Geometry that changes between descriptions (skinned, dynamic / user-pointer data, or an object updated in
           // place) is owned by the entry.
-          object.skinned = kept.getSkinningState().numBones > 0;
+          object.skinned = kept.getSkinningState().numBones > 0 || kept.posedByBones;
           object.refilled = kept.dynamicSource;
           object.solid = !kept.getMaterialData().blendMode.enableBlending && !object.refilled;
           object.placedByShader = placedByShader;

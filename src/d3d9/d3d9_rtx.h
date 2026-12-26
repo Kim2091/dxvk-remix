@@ -2607,6 +2607,8 @@ namespace dxvk {
       std::optional<Vector3> relativeEye;
       // The draw's fit failed, and it takes the last frame's vertices of its slot.
       bool keepAfterFailedFit = false;
+      // With keepAfterFailedFit: where the bones put the mesh when those vertices were captured.
+      std::optional<Vector3> keptBonePlace;
       // The draw's own capture goes to the scratch buffer, which nothing reads: a replay writes its vertices, or it takes
       // kept ones. Without pixel work the draw then produces nothing.
       bool ownCaptureUnused = false;
@@ -3770,6 +3772,7 @@ namespace dxvk {
       std::vector<std::pair<uint32_t, Vector4>> stableRegisters;
       std::vector<std::pair<uint32_t, Vector4>> keptRegisters;
       Matrix4 placement;
+      std::optional<Vector3> bonePlace;
       uint32_t tagFirst = 0;
       uint32_t tagCount = 0;
       // The slot, the draw's snapshot among the slot's copies, and the last frame that drew it, for restCaptures.

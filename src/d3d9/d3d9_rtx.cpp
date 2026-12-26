@@ -2180,7 +2180,7 @@ namespace dxvk {
       const perf::ApiScope perfEyeScope { perf::Api::D3D9EyeRegisters }; // [PerfApi] rtx.profile.detailedLogging
       if (m_eyeRegisters.stabilize(pShader->GetBytecodeHash(), XXH3_64bits(sourceParts, sizeof(sourceParts)),
                                    chosen.objectToWorld[3].xyz(), registers.data(), readRegisters,
-                                   &m_worldSpaceDraw.stableRegisters, plan.unhashed) != 0) {
+                                   &m_worldSpaceDraw.stableRegisters, plan.undeclared) != 0) {
         ++m_relativeClip.stabilized;
       }
     }
@@ -2263,6 +2263,7 @@ namespace dxvk {
     m_worldSpaceDraw.stableRegisters = slot.stableRegisters;
     m_worldSpaceDraw.keptRegisters = slot.keptRegisters;
     m_worldSpaceDraw.placement = slot.placement;
+    m_worldSpaceDraw.keptBonePlace = slot.bonePlace;
     if (slot.tagCount != 0) {
       // The kept vertices stand for the matrix, which is not known.
       m_worldSpaceDraw.setTag(slot.tagFirst, slot.tagCount, Matrix4());
@@ -7166,6 +7167,7 @@ namespace dxvk {
     m_activeDrawCallState.placedMesh = 0;
     m_activeDrawCallState.placedList = 0;
     m_activeDrawCallState.bonePlace.reset();
+    m_activeDrawCallState.posedByBones = false;
     m_activeDrawCallState.otherPlaces = false;
     m_activeDrawCallState.placesReplacement = false;
     m_activeDrawCallState.meshPlace.reset();
@@ -10522,18 +10524,28 @@ namespace dxvk {
       }
     }
     // The inputs of the emission path: the shader's constants without the added-only ones, which the measurement sets
-    // itself, and the texture set. A change, such as a lamp switched on, measures the surface again.
+    // itself, and without the undeclared ones, which other draws set, and the texture set. A change, such as a lamp
+    // switched on, measures the surface again.
     const uint32_t constantCount = (std::min)(shader->GetMeta().maxConstIndexF + 1, uint32_t(caps::MaxFloatConstantsPS));
     std::array<Vector4, caps::MaxFloatConstantsPS> inputs;
     std::copy_n(&d3d9State().psConsts.fConsts[0], constantCount, inputs.begin());
     for (const uint32_t constant : desc.addedConstants) {
       inputs[constant] = Vector4(0.f);
     }
+    MaterialProbe& probe = m_parent->GetDXVKDevice()->getCommon()->metaMaterialProbe();
+    const bool measured = probe.measuresEmission(desc);
+    for (uint32_t constant = 0; constant < constantCount; ++constant) {
+      if (capture_plan::hasRegister(pixelPlan().undeclared, constant)) {
+        inputs[constant] = Vector4(0.f);
+      } else if (measured && std::find(desc.addedConstants.begin(), desc.addedConstants.end(), constant) == desc.addedConstants.end()) {
+        notePixelConstant(constant);
+      }
+    }
     desc.emissionInputs = XXH3_64bits_withSeed(inputs.data(), constantCount * sizeof(Vector4), desc.textureSet);
     // Emission sits inside the game's light sum, so it is the colour texture times the measured amount. Until the
     // surface is measured, and while its amount is about zero (a lamp switched off), it emits nothing.
     std::array<float, 3> amount;
-    if (!m_parent->GetDXVKDevice()->getCommon()->metaMaterialProbe().emission(desc.key, desc.surface, amount)) {
+    if (!probe.emission(desc.key, desc.surface, amount)) {
       return;
     }
     const material_probe::EmissionColour glow = material_probe::emissionColour(amount);
@@ -17590,6 +17602,7 @@ namespace dxvk {
     // when the mesh holds no place, from its constants. documentation/WorldSpaceShaderCapture.md, "The place of a draw".
     translator::PlaceList places;
     std::optional<Vector3> bonePlace;
+    bool posedByBones = false;
     bool placeKnown = false;
     if (m_worldSpaceDraw.active) {
       // The captured positions are written on the GPU after this, so the buffer still holds another draw's.
@@ -17602,12 +17615,23 @@ namespace dxvk {
       if (!placeKnown) {
         const capture_plan::VertexPlan& plan = vertexPlan();
         m_drawPlaces.clear();
-        if (plan.pBones != nullptr && plan.pBones->registerIndex + 3 <= caps::MaxFloatConstantsVS) {
+        posedByBones = plan.pBones != nullptr;
+        // Only behind a matrix that takes the camera's position back out do the bones hold places in the world, relative
+        // to the camera. A draw that keeps its last vertices after a failed fit stands where they were captured.
+        if (m_worldSpaceDraw.keepAfterFailedFit) {
+          bonePlace = m_worldSpaceDraw.keptBonePlace;
+        } else if (posedByBones && m_worldSpaceDraw.followsCamera && plan.pBones->registerIndex + 3 <= caps::MaxFloatConstantsVS) {
           bonePlace = shaderBonePlace(&d3d9State().vsConsts.fConsts[plan.pBones->registerIndex]);
-          placeKnown = bonePlace.has_value();
-          if (placeKnown) {
-            in.anchor = *bonePlace + (m_worldSpaceDraw.followsCamera ? eye : Vector3(0.f));
-            bonePlace = in.anchor;
+          if (bonePlace.has_value()) {
+            bonePlace = *bonePlace + eye;
+          }
+        }
+        if (bonePlace.has_value()) {
+          placeKnown = true;
+          in.anchor = *bonePlace;
+          if (const auto slot = m_captureInputsCurrent.find(m_worldSpaceDraw.captureSlot);
+              m_worldSpaceDraw.hasCaptureSlot && slot != m_captureInputsCurrent.end()) {
+            slot->second.bonePlace = bonePlace;
           }
         } else {
           for (const auto& stable : m_worldSpaceDraw.stableRegisters) {
@@ -17685,6 +17709,7 @@ namespace dxvk {
       m_activeDrawCallState.placedMesh = placeKnown ? meshRangeKey(vertexContext, drawContext) : 0;
       m_activeDrawCallState.placedList = places.key();
       m_activeDrawCallState.bonePlace = bonePlace;
+      m_activeDrawCallState.posedByBones = posedByBones;
       m_activeDrawCallState.otherPlaces = m_frontendDecision.otherPlaces;
       m_activeDrawCallState.keepsLastVertices = m_worldSpaceDraw.keepAfterFailedFit;
       // Finding the place costs time for every prepared draw, so it waits for a mod that replaces a mesh. The scene hands
