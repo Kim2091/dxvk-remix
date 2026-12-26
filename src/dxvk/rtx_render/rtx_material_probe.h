@@ -124,7 +124,8 @@ namespace dxvk {
                "With rtx.materialProbe.bakeGround: how far, in meters (see rtx.sceneScale), a ground candidate must lie above "
                "another candidate to keep its own material instead of the terrain cascades, such as a floor over the terrain "
                "under a house or a storey over a floor. A candidate counts as stacked when another candidate's whole box lies "
-               "more than this below it, under at least half of its box across the up axis.");
+               "more than this below it, under at least half of its box across the up axis. Surfaces too steep or too small "
+               "for the cascades do not count as below.");
     RTX_OPTION("rtx.materialProbe", bool, groundStackByTriangles, false,
                "With rtx.materialProbe.groundStackGap: compares the triangles of two candidates, seen from above, instead of their "
                "bounding boxes. A tile then no longer counts as stacked above a distant slope whose box reaches under it, "

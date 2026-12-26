@@ -37,6 +37,10 @@ Some games tint their finished picture for every place and weather, and with `rt
 - Options: added `rtx.tonemap.gameColorGrading` (on, as before).
 - Docs: [RemixGradeAPI.md](../documentation/RemixGradeAPI.md)
 
+### Ground keeps its layers above distant land seen before
+The ground bake left out a surface that lay above any other candidate, also one that was too steep for the bake. Games draw distant land as coarse blocks whose sides reach far down, so ground the player came to after seeing it from afar counted as stacked above such a block. It then showed only its first texture, such as gravel in place of a cracked road. Only surfaces the bake can hold count as below now.
+- Docs: [ShaderMaterialProbe.md](../documentation/ShaderMaterialProbe.md)
+
 ### Still objects need not be drawn in every frame
 A mod or a wrapper that controls what the engine draws can now draw objects that stand still only every few frames. The scene keeps them in between, also in view, so neither the game nor Remix spends time on draws that change nothing. Captured vertices last as long as the objects, so nothing is captured anew when an object is drawn again. The runtime tells the game while its picture is not path traced and everything has to be drawn (`__world.framesToKeepStillObjects`). The option saves time without a change of the picture, so the graphics presets leave it alone.
 - Options: added `rtx.antiCulling.object.framesToKeepStillObjects` (0, off).

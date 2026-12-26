@@ -3259,7 +3259,6 @@ namespace dxvk {
       constexpr size_t kMaxGroundSurfaces = 1 << 16;
       if (m_groundSurfaces.size() >= kMaxGroundSurfaces) {
         m_groundSurfaces.clear();
-        m_judgedSurfaces.clear();
         m_flatSurfaces.clear();
         m_newGroundSurfaces.clear();
         m_groundStackedCounts.clear();
@@ -3750,10 +3749,6 @@ namespace dxvk {
     if (surface.verdict == GroundVerdict::Unmeasured) {
       return;
     }
-    if (!surface.judged) {
-      surface.judged = true;
-      m_judgedSurfaces.emplace_back(key, &surface);
-    }
     if (!surface.flat && (surface.line || surface.verdict == GroundVerdict::Ground)) {
       surface.flat = true;
       m_flatSurfaces.emplace_back(key, &surface);
@@ -3763,34 +3758,30 @@ namespace dxvk {
   void D3D9Rtx::updateStacking(uint64_t key) {
     GroundSurface& surface = m_groundSurfaces[key];
     listGroundSurface(key, surface);
-    // Lines and solid objects are never the ground below another candidate.
-    const auto measured = [](const GroundSurface& candidate) {
-      return !candidate.line && candidate.verdict != GroundVerdict::Unmeasured;
-    };
     if (surface.line) {
       updateLineStacking(surface);
       return;
     }
-    if (!measured(surface)) {
+    if (surface.verdict == GroundVerdict::Unmeasured) {
       return;
     }
-    // Only a ground surface can become stacked, so any other one is compared with those alone.
-    for (const auto& [otherKey, pOther] : surface.verdict == GroundVerdict::Ground ? m_judgedSurfaces : m_flatSurfaces) {
-      GroundSurface& other = *pOther;
-      if (otherKey == key) {
-        continue;
-      }
-      if (!measured(other)) {
-        continue;
-      }
-      if (surface.verdict == GroundVerdict::Ground && stackedOver(surface, other)) {
-        surface.verdict = GroundVerdict::Stacked;
-        setStackedOn(surface, otherKey);
-      }
-      if (other.verdict == GroundVerdict::Ground && stackedOver(other, surface)) {
-        other.verdict = GroundVerdict::Stacked;
-        setStackedOn(other, key);
-        m_groundSurfaceCount -= m_groundSurfaceCount > 0 ? 1 : 0;
+    // Only ground, and what lies stacked over it, counts as below another candidate. The cascades hold nothing of a steep
+    // or small one, such as a block of distant land whose sides reach far down, so ground above it can bake.
+    if (surface.verdict == GroundVerdict::Ground) {
+      for (const auto& [otherKey, pOther] : m_flatSurfaces) {
+        GroundSurface& other = *pOther;
+        if (otherKey == key || other.line || (other.verdict != GroundVerdict::Ground && other.verdict != GroundVerdict::Stacked)) {
+          continue;
+        }
+        if (surface.verdict == GroundVerdict::Ground && stackedOver(surface, other)) {
+          surface.verdict = GroundVerdict::Stacked;
+          setStackedOn(surface, otherKey);
+        }
+        if (other.verdict == GroundVerdict::Ground && stackedOver(other, surface)) {
+          other.verdict = GroundVerdict::Stacked;
+          setStackedOn(other, key);
+          m_groundSurfaceCount -= m_groundSurfaceCount > 0 ? 1 : 0;
+        }
       }
     }
     m_groundSurfaceCount += surface.verdict == GroundVerdict::Ground ? 1 : 0;
@@ -3861,7 +3852,6 @@ namespace dxvk {
     const auto erased = [&moved](const std::pair<uint64_t, GroundSurface*>& entry) {
       return moved.count(entry.first) != 0;
     };
-    m_judgedSurfaces.erase(std::remove_if(m_judgedSurfaces.begin(), m_judgedSurfaces.end(), erased), m_judgedSurfaces.end());
     m_flatSurfaces.erase(std::remove_if(m_flatSurfaces.begin(), m_flatSurfaces.end(), erased), m_flatSurfaces.end());
     for (const auto& [key, pSurface] : m_flatSurfaces) {
       if (pSurface->stackedOn != 0 && moved.count(pSurface->stackedOn) != 0) {

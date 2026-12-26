@@ -2374,17 +2374,15 @@ namespace dxvk {
       bool base = false;
       // rtx.materialProbe.groundWholeMesh: another piece of its mesh is ground with an opaque pass (m_groundMeshes).
       bool part = false;
-      // Whether m_judgedSurfaces and m_flatSurfaces name it.
-      bool judged = false;
+      // Whether m_flatSurfaces names it.
       bool flat = false;
       // The verdict and kind its passes follow (see groundClass), which trail the measured ones by
       // rtx.materialProbe.groundFlipDelayFrames.
       HeldClass shown;
     };
     fast_unordered_map<GroundSurface> m_groundSurfaces;
-    // The candidates that have a verdict, and of those the lines and the ones that were ground at some time. Every step of a
-    // moving layered mesh is a candidate of its own, so the map holds thousands that no comparison needs to visit.
-    std::vector<std::pair<uint64_t, GroundSurface*>> m_judgedSurfaces;
+    // The candidates with a verdict that are lines or were ground at some time. Every step of a moving layered mesh is a
+    // candidate of its own, so the map holds thousands that no comparison needs to visit.
     std::vector<std::pair<uint64_t, GroundSurface*>> m_flatSurfaces;
     void listGroundSurface(uint64_t key, GroundSurface& surface);
     // How many surfaces name each surface as the one below them (GroundSurface::stackedOn).
@@ -2394,11 +2392,11 @@ namespace dxvk {
     // where it is, so it becomes a candidate when it is drawn there again in the next frame. A particle never is.
     fast_unordered_map<uint32_t> m_groundLineSightings;
     bool seenAsLine(uint64_t surface);
-    // rtx.materialProbe.groundStackGap: another measured candidate lies more than the gap below the surface, under at least
+    // rtx.materialProbe.groundStackGap: another ground candidate lies more than the gap below the surface, under at least
     // half of it: their triangles with rtx.materialProbe.groundStackByTriangles, else their whole boxes.
     bool stackedOver(const GroundSurface& upper, const GroundSurface& lower) const;
-    // A candidate got its verdict: a ground surface above another candidate becomes stacked, and ground surfaces above
-    // the new one do too.
+    // A candidate got its verdict: a ground surface above another one becomes stacked, and ground surfaces above the new
+    // one do too.
     void updateStacking(uint64_t key);
     // A line is stacked when candidates lie under it and no ground surface among them reaches within the gap of it, so a
     // decal on a raised surface that keeps its own material is not painted onto the ground below.
