@@ -10972,7 +10972,13 @@ namespace dxvk {
     LegacyMaterialData& material = m_activeDrawCallState.materialData;
     const float intensity = WorldSpaceCapture::materialGlowIntensity();
     if (!(intensity > 0.f) || !m_worldSpaceDraw.active || material.hasShaderEmission || material.emissiveTexture.isValid() ||
-        !material.getColorTexture().isValid() || d3d9State().renderStates[D3DRS_ALPHABLENDENABLE]) {
+        !material.getColorTexture().isValid()) {
+      return;
+    }
+    const auto& rs = d3d9State().renderStates;
+    // The opacity of an ordinary alpha blend also weights the emission.
+    if (rs[D3DRS_ALPHABLENDENABLE] && (rs[D3DRS_BLENDOP] != D3DBLENDOP_ADD || rs[D3DRS_SRCBLEND] != D3DBLEND_SRCALPHA ||
+                                       rs[D3DRS_DESTBLEND] != D3DBLEND_INVSRCALPHA)) {
       return;
     }
     const D3DCOLORVALUE& glow = d3d9State().material.Emissive;

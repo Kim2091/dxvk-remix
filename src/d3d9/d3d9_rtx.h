@@ -378,11 +378,12 @@ namespace dxvk {
                  "Without it such a layer has only the texture's own colour, so raindrops are grey and hard to see by day. Only "
                  "layers with an ordinary alpha blend change.");
       RTX_OPTION("rtx.worldSpaceCapture", float, materialGlowIntensity, 0.f,
-                 "Above 0, solid world-space captured draws glow in the emissive colour of Direct3D's material state "
+                 "Above 0, world-space captured draws glow in the emissive colour of Direct3D's material state "
                  "(IDirect3DDevice9::SetMaterial), with this emissive intensity where that colour is 1. The surface emits its "
                  "texture in that colour and is lit as before. A game or its proxy sets the state for surfaces with a glow of "
                  "their own, such as light bulbs, wall lamps and neon signs, whose shader adds the glow to the light in the "
-                 "room, where it cannot be told apart. 0 does not read the state.");
+                 "room, where it cannot be told apart. Of the blended draws, only those with an ordinary alpha blend glow. "
+                 "0 does not read the state.");
       RTX_OPTION("rtx.worldSpaceCapture", float, clearColorIntensity, 0.f,
                  "Above 0, camera rays that leave the scene show the colour the game cleared its picture to, with this emissive "
                  "intensity, while the game draws no sky, as in rooms. Many games clear a room's picture to its fog colour and "
@@ -1810,7 +1811,7 @@ namespace dxvk {
     void applyAddedColour(uint32_t albedoStage);
     // rtx.worldSpaceCapture.brightenedLayers: adds the constant of DxsoSurfaceColour::brightened to a blended layer's colour.
     void applyBrightenedLayer(uint32_t albedoStage);
-    // rtx.worldSpaceCapture.materialGlowIntensity: a solid, lit draw emits its texture in the material state's emissive colour.
+    // rtx.worldSpaceCapture.materialGlowIntensity: a lit draw emits its texture in the material state's emissive colour.
     void applyMaterialGlow();
     fast_unordered_set m_materialGlowLogged;
     fast_unordered_set m_sceneCopyLogged;
