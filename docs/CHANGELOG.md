@@ -61,6 +61,10 @@ The game's colour grading can also brighten the image past the display's peak, t
 The colour that `rtx.worldSpaceCapture.clearColorIntensity` shows past the windows of a room is now limited by `rtx.hostCalibration.seenEmissiveDisplayLevel`, as glowing surfaces are. Before, auto exposure lifted it in a dark room, and a nearly black background turned into a bright blue.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 
+### Dark unlit surfaces stay dark
+With `rtx.worldSpaceCapture.unlitTextures`, an unlit surface whose colour comes from its texture or its vertex colours took the strength of that colour as light without the display's gamma, unlike the other glowing surfaces. A plate behind a window that shows the dark blue of the night was about eight times too bright. White and stronger colours look the same as before.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### Bulbs with soft edges glow by their material colour
 With `rtx.worldSpaceCapture.materialGlowIntensity` above 0, a surface drawn with an ordinary alpha blend now also glows in the material state's emissive colour, in the measure of its opacity. Before, every blended draw stayed dark, for example a sign whose bulbs are cut out with soft edges.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

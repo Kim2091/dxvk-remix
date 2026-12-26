@@ -10881,7 +10881,9 @@ namespace dxvk {
       material.hasShaderEmission = true;
       material.emissiveTexture = paint.sampler >= 0 ? material.getColorTexture() : TextureRef();
       material.shaderEmissionColor = Vector3(1.f);
-      material.emissiveIntensity = peak * WorldSpaceCapture::unlitColorIntensity();
+      // The colour is a display value, so a dark one gives off far less light than its number says. A colour above white is a
+      // strength.
+      material.emissiveIntensity = (peak < 1.f ? std::pow(peak, 2.2f) : peak) * WorldSpaceCapture::unlitColorIntensity();
       // The surface's combiner multiplies the emission by the vertex colour and by this tint. A blended draw's opacity can
       // be in the alpha (applyShaderOpacity).
       const uint32_t alpha = blended && material.textureAlphaArg2Source == RtTextureArgSource::TFactor ? material.tFactor & 0xff000000u : 0xff000000u;
