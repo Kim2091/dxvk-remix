@@ -2180,7 +2180,7 @@ namespace dxvk {
       const perf::ApiScope perfEyeScope { perf::Api::D3D9EyeRegisters }; // [PerfApi] rtx.profile.detailedLogging
       if (m_eyeRegisters.stabilize(pShader->GetBytecodeHash(), XXH3_64bits(sourceParts, sizeof(sourceParts)),
                                    chosen.objectToWorld[3].xyz(), registers.data(), readRegisters,
-                                   &m_worldSpaceDraw.stableRegisters) != 0) {
+                                   &m_worldSpaceDraw.stableRegisters, plan.unhashed) != 0) {
         ++m_relativeClip.stabilized;
       }
     }
@@ -7165,6 +7165,7 @@ namespace dxvk {
     m_activeDrawCallState.vertexPlacement = Matrix4();
     m_activeDrawCallState.placedMesh = 0;
     m_activeDrawCallState.placedList = 0;
+    m_activeDrawCallState.bonePlace.reset();
     m_activeDrawCallState.otherPlaces = false;
     m_activeDrawCallState.placesReplacement = false;
     m_activeDrawCallState.meshPlace.reset();
@@ -17535,8 +17536,9 @@ namespace dxvk {
     in.objectToWorld = camera.objectToWorld;
     in.anchor = camera.objectToWorld[3].xyz();
     // A world-space captured draw's world matrix is the identity, so its place comes from the matrix the replay writes or,
-    // for a batch, whose mesh holds no place, from the world places among its constants.
+    // when the mesh holds no place, from its constants. documentation/WorldSpaceShaderCapture.md, "The place of a draw".
     translator::PlaceList places;
+    std::optional<Vector3> bonePlace;
     bool placeKnown = false;
     if (m_worldSpaceDraw.active) {
       // The captured positions are written on the GPU after this, so the buffer still holds another draw's.
@@ -17546,9 +17548,25 @@ namespace dxvk {
         in.axes[i] = m_worldSpaceDraw.placement[i].xyz();
       }
       const Vector3 eye = translator::viewEye(camera.worldToView);
-      if (!placeKnown && !m_worldSpaceDraw.stableRegisters.empty()) {
-        places.pPlaces = m_worldSpaceDraw.stableRegisters.data();
-        places.count = m_worldSpaceDraw.stableRegisters.size();
+      if (!placeKnown) {
+        const capture_plan::VertexPlan& plan = vertexPlan();
+        m_drawPlaces.clear();
+        if (plan.pBones != nullptr && plan.pBones->registerIndex + 3 <= caps::MaxFloatConstantsVS) {
+          bonePlace = shaderBonePlace(&d3d9State().vsConsts.fConsts[plan.pBones->registerIndex]);
+          placeKnown = bonePlace.has_value();
+          if (placeKnown) {
+            in.anchor = *bonePlace + (m_worldSpaceDraw.followsCamera ? eye : Vector3(0.f));
+            bonePlace = in.anchor;
+          }
+        } else {
+          for (const auto& stable : m_worldSpaceDraw.stableRegisters) {
+            if (!plan.positionAnalyzed || capture_plan::hasRegister(plan.position, stable.first)) {
+              m_drawPlaces.push_back(stable);
+            }
+          }
+        }
+        places.pPlaces = m_drawPlaces.data();
+        places.count = m_drawPlaces.size();
         places.eye = eye;
         for (size_t i = 0; i < places.count && !placeKnown; ++i) {
           const Vector3 place = places.pPlaces[i].second.xyz();
@@ -17557,8 +17575,8 @@ namespace dxvk {
         }
       }
       // A coarse key is shared by look-alike objects and says nothing about the place, and a draw that waits for its
-      // camera has a key of its own.
-      if (placeKnown && !in.usesCoarseKey() && !m_worldSpaceDraw.deferSubmission) {
+      // camera has a key of its own. A character starts to move faster than a thing that stood still.
+      if (placeKnown && !bonePlace.has_value() && !in.usesCoarseKey() && !m_worldSpaceDraw.deferSubmission) {
         in.reach = translator::startReach(in.anchor, eye);
       }
     } else if (in.usesCoarseKey()) {
@@ -17615,6 +17633,7 @@ namespace dxvk {
       m_activeDrawCallState.vertexPlacement = m_worldSpaceDraw.placement;
       m_activeDrawCallState.placedMesh = placeKnown ? meshRangeKey(vertexContext, drawContext) : 0;
       m_activeDrawCallState.placedList = places.key();
+      m_activeDrawCallState.bonePlace = bonePlace;
       m_activeDrawCallState.otherPlaces = m_frontendDecision.otherPlaces;
       m_activeDrawCallState.keepsLastVertices = m_worldSpaceDraw.keepAfterFailedFit;
       // Finding the place costs time for every prepared draw, so it waits for a mod that replaces a mesh. The scene hands

@@ -986,8 +986,19 @@ Drawn after the first UI draw, such a view is drawn over the ray traced picture 
 The captured vertices are in world space, so a captured object's world matrix is always the identity. Its motion comes from the vertices of its last draw, and its identity from where the shader places it:
 
 - **One object.** The placement is the matrix the replay writes. Copies of one mesh are told apart by it, also when one of them leaves the view or comes into it. An object that stood still is not matched to a draw farther away than 2 % of its distance from the camera. An object that moves is matched by its last movement.
+- **A skinned mesh.** Its vertices hold no place and its placement is the identity, so its place is that of its first bone (see The place of a draw).
 - **A batch.** Some shaders draw several objects at once and read their places from an array of constants, such as the trees of a plot. When one tree leaves the array, the ones after it move up, and the vertices at one index belong to another tree. The last places are compared with the new ones, register by register. When one of them went farther than its object can have moved, the draw's last vertices give no motion: the previous positions are the new ones, so only the camera moves the picture, and the object keeps its identity and its denoised history. A batch whose places are unchanged keeps the motion its shader gives it, such as wind.
 - **Another shader or texture.** An object drawn by the same mesh range at the same place is the same object, so it keeps its history when the game changes its vertex shader or its texture. A batch has to hold the same places.
+
+#### The place of a draw
+
+`observeFrontendInputs` looks for the place of a captured draw in this order:
+
+1. The placement, unless it is the identity.
+2. The first bone of a skinned mesh, when the shader takes blend indices and its position reads the largest constant array. The first three registers of the array are taken as the rows of a transform (`shaderBonePlace`). The bones of an engine that places its characters relative to the camera get the camera's position added. Registers that hold no rigid transform with a translation give no place.
+3. The registers that hold a world place, or a place relative to the camera (`ShaderEyeRegisters`), as long as the vertex position reads them.
+
+A register the shader does not read holds what the draw before left there. A place taken from it would change with the order of the draws, so such registers are never learned and never used. A draw without any place is told apart by its key and its order alone. A skinned mesh has no limit on how far it can have gone since the last frame, as a character starts to walk at once and first-person arms go with the camera. Its last vertices always give its motion.
 
 `rtx.d3d9v2.log` counts the changed batches: `otherPlaces` on the side of the draws, `otherVertices` on the side of the scene. Draws that are not captured in world space are matched by their world matrix as before.
 

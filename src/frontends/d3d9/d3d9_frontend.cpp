@@ -1500,6 +1500,7 @@ namespace dxvk {
           } else {
             object.placed.centre = kept.vertexPlacement[3].xyz();
           }
+          object.placed.centre = kept.bonePlace.value_or(object.placed.centre);
           object.categories = kept.getCategoryFlags().raw();
           object.frameCreated = frame;
           object.frameLastSeen = frame;

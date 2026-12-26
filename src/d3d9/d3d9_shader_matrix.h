@@ -236,6 +236,10 @@ namespace dxvk {
   // True when the transform's linear part is a rotation with one uniform scale, as a rigid object placement is.
   bool isRigidPlacement(const Matrix4& transform);
 
+  // Where a bone takes the origin of its mesh, from the three registers that hold the rows of its transform.
+  // Returns nothing when they hold no rigid transform with a translation, as in another register layout.
+  std::optional<Vector3> shaderBonePlace(const Vector4* pRows);
+
   // The camera of a clip matrix that projects positions relative to an eye point: clip times translate(-eye), split
   // into a view and a projection. Returns false when the product has no perspective or does not split.
   bool shaderRelativeOwnCamera(const Matrix4& clip, const Vector3& eye, Matrix4& worldToView, Matrix4& viewToProjection);
@@ -405,9 +409,11 @@ namespace dxvk {
     // Draws of one source in a frame are told apart by their order until the shader's registers that follow the camera
     // are known. Then a draw is matched to the sample whose world values its own equal within rounding, so copies drawn
     // in another order each find their own sample. pRewritten receives the registers whose value changed, with the new
-    // value. Returns the number of registers rewritten.
+    // value. unread names the registers the shader does not read. They hold the values of other draws and are left alone.
+    // Returns the number of registers rewritten.
     uint32_t stabilize(uint64_t shader, uint64_t source, const Vector3& eye, Vector4* pRegisters, uint32_t count,
-                       std::vector<std::pair<uint32_t, Vector4>>* pRewritten = nullptr);
+                       std::vector<std::pair<uint32_t, Vector4>>* pRewritten = nullptr,
+                       const std::array<uint64_t, 4>& unread = {});
     void finishFrame();
     void reset();
 

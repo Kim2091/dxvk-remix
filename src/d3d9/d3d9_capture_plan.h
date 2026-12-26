@@ -352,6 +352,8 @@ namespace dxvk::capture_plan {
     bool namesNoMatrix = false;
     // The largest float array of more than four registers, such as bones.
     const Constant* pLargestArray = nullptr;
+    // The largest array, when the position reads it and the shader takes blend indices, so it holds a mesh's bones.
+    const Constant* pBones = nullptr;
 
     // The outputs the shader writes, one bit per usage index below 32.
     uint32_t texcoordOutputs = 0;
@@ -486,6 +488,10 @@ namespace dxvk::capture_plan {
       const DxsoSemantic& semantic = shader.inputs.elems[i].semantic;
       plan.readsNormal |= semantic.usage == DxsoUsage::Normal && semantic.usageIndex == 0;
       plan.readsFrame |= semantic.usage == DxsoUsage::Normal || semantic.usage == DxsoUsage::Tangent || semantic.usage == DxsoUsage::Binormal;
+      if (semantic.usage == DxsoUsage::BlendIndices && plan.pLargestArray != nullptr && plan.pLargestArray->registerIndex < kFloatRegisters &&
+          hasRegister(plan.position, plan.pLargestArray->registerIndex)) {
+        plan.pBones = plan.pLargestArray;
+      }
     }
     return plan;
   }

@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <limits>
 #include <cstddef>
@@ -613,6 +614,29 @@ namespace {
     require(hashRegisters(registers, kCount) != firstStable, "A plant that moved kept its identity.");
     require(std::abs(registers[5].x - (plants[1].x + 0.5f)) < 1e-2f, "A camera-relative register was not rewritten as its world value.");
     require(registers[3].x == 0.8f && registers[4].x == 1.f, "A register that does not follow the camera was rewritten.");
+  }
+
+  // A register the shader does not read holds what the draw before left there, which may follow the camera.
+  void testEyeRegistersLeaveUnreadOnesAlone() {
+    using namespace dxvk;
+    constexpr uint32_t kCount = 8;
+    const std::array<uint64_t, 4> unread = { uint64_t(1) << 5, 0, 0, 0 };
+    const Vector3 plant(803.1f, 40.2f, -590.7f);
+    ShaderEyeRegisters eyes;
+    for (uint32_t frame = 0; frame < 6; ++frame) {
+      const Vector3 eye(812.25f + 0.37f * frame, 41.5f, -603.75f - 0.29f * frame);
+      const Vector3 offset = plant - eye;
+      Vector4 registers[kCount] = {};
+      registers[2] = Vector4(offset.x, offset.y, offset.z, 1.f);
+      registers[5] = registers[2];
+      std::vector<std::pair<uint32_t, Vector4>> rewritten;
+      eyes.stabilize(7, 42, eye, registers, kCount, &rewritten, unread);
+      if (frame > 1) {
+        require(rewritten.size() == 1 && rewritten[0].first == 2, "The list of rewritten registers is not the one register the shader reads.");
+        require(registers[5].x == offset.x, "A register the shader does not read was rewritten.");
+      }
+      eyes.finishFrame();
+    }
   }
 
   // Copies drawn in a changing order keep their identities, since each is matched to its sample by place.
@@ -2005,6 +2029,21 @@ namespace {
     Matrix4 flat = rigid;
     flat[2] = Vector4(0.f);
     require(!isRigidPlacement(flat), "A flat transform is not rigid.");
+
+    // Three registers with the rows of a bone say where it takes the origin.
+    const auto boneRows = [](const Matrix4& bone) {
+      std::array<Vector4, 3> rows;
+      for (uint32_t row = 0; row < 3; ++row) {
+        rows[row] = Vector4(bone[0][row], bone[1][row], bone[2][row], bone[3][row]);
+      }
+      return rows;
+    };
+    const std::optional<Vector3> bonePlace = shaderBonePlace(boneRows(rigid).data());
+    require(bonePlace.has_value() && *bonePlace == Vector3(812.f, 31.f, 1040.f), "The place of a bone was not read from its rows.");
+    require(!shaderBonePlace(boneRows(sheared).data()).has_value(), "A sheared bone has a place.");
+    require(!shaderBonePlace(boneRows(Matrix4()).data()).has_value(), "A bone that moves nothing has a place.");
+    const Vector4 empty[3] = {};
+    require(!shaderBonePlace(empty).has_value(), "Registers without a bone have a place.");
   }
 
   void testFrameCameras() {
@@ -2773,6 +2812,7 @@ int main() {
     testRelativeClipResidual();
     testUnprojectedCapture();
     testEyeRegistersStableIdentity();
+    testEyeRegistersLeaveUnreadOnesAlone();
     testEyeRegistersCopiesInAnyOrder();
     testCaptureCheck();
     testHiddenTag();

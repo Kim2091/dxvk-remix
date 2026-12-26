@@ -227,6 +227,11 @@ namespace dxvk::capture_plan {
         plan.capturesNormal != (shader.takesNormal && declares(shader.outputs, shader.normalUsage, shader.normalIndex))) {
       return "the normals";
     }
+    const bool bones = pLargest != nullptr && declares(shader.inputs, DxsoUsage::BlendIndices, 0) && pLargest->registerIndex < 256 &&
+                       ((plan.position[pLargest->registerIndex / 64] >> (pLargest->registerIndex % 64)) & 1u) != 0;
+    if (plan.pBones != (bones ? pLargest : nullptr)) {
+      return "the bones";
+    }
     return nullptr;
   }
 

@@ -937,6 +937,16 @@ namespace dxvk {
            std::abs(dot(axes[1], axes[2])) <= limit;
   }
 
+  std::optional<Vector3> shaderBonePlace(const Vector4* pRows) {
+    Matrix4 transform;
+    for (uint32_t column = 0; column < 3; ++column) {
+      transform[column] = Vector4(pRows[0][column], pRows[1][column], pRows[2][column], 0.f);
+    }
+    const Vector3 place(pRows[0].w, pRows[1].w, pRows[2].w);
+    const float distance = length(place);
+    return isRigidPlacement(transform) && std::isfinite(distance) && distance > 0.f ? std::optional<Vector3>(place) : std::nullopt;
+  }
+
   bool shaderRelativeOwnCamera(const Matrix4& clip, const Vector3& eye, Matrix4& worldToView, Matrix4& viewToProjection) {
     Matrix4 toEye;
     toEye[3] = Vector4(-eye.x, -eye.y, -eye.z, 1.f);
@@ -1325,7 +1335,9 @@ namespace dxvk {
   }
 
   uint32_t ShaderEyeRegisters::stabilize(uint64_t shader, uint64_t source, const Vector3& eye, Vector4* pRegisters, uint32_t count,
-                                         std::vector<std::pair<uint32_t, Vector4>>* pRewritten) {
+                                         std::vector<std::pair<uint32_t, Vector4>>* pRewritten,
+                                         const std::array<uint64_t, 4>& unread) {
+    static_assert(kRegisters == 64 * std::tuple_size_v<std::array<uint64_t, 4>>, "One bit per register.");
     count = std::min(count, kRegisters);
     Learned& learned = m_shaders[shader];
     // The camera position comes from a float solve, so it carries rounding that grows with its distance from the origin.
@@ -1350,6 +1362,9 @@ namespace dxvk {
           }
           const Vector3 change = current.xyz() - previous.xyz();
           const uint64_t bit = uint64_t(1) << (reg % 64);
+          if ((unread[reg / 64] & bit) != 0) {
+            continue;
+          }
           const bool known = ((learned.minus[reg / 64] | learned.plus[reg / 64]) & bit) != 0;
           if (length(change + move) <= tolerance) {
             learned.minus[reg / 64] |= bit;

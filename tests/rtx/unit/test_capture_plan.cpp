@@ -172,6 +172,22 @@ namespace {
     require(plan.literals == registers({ { 100, 1 }, { 255, 1 } }), "The literals are wrong.");
   }
 
+  void testBones() {
+    const OptionValues options = allOptions();
+    Shader shader;
+    declare(shader.inputs, DxsoUsage::BlendIndices, 0);
+    require(buildVertexPlan(shader.view(), Names(options)).pBones == nullptr, "An array the position does not read holds the bones.");
+    shader.outputConstants.outputs[0].registers = registers({ { 0, 4 }, { 30, 60 } });
+    const VertexPlan plan = buildVertexPlan(shader.view(), Names(options));
+    requireSame(findDifference(plan, shader.view(), options), "The plan of a skinned shader differs from the searches.");
+    require(plan.pBones == &shader.ctab[7], "The bones of a skinned shader were not found.");
+    VertexPlan wrong = plan;
+    wrong.pBones = nullptr;
+    require(findDifference(wrong, shader.view(), options) != nullptr, "The check does not see missing bones.");
+    shader.inputs.elemCount -= 1;
+    require(buildVertexPlan(shader.view(), Names(options)).pBones == nullptr, "A shader without blend indices has bones.");
+  }
+
   void testLeftOutRegisters() {
     const Shader shader;
     const VertexPlan plan = buildVertexPlan(shader.view(), Names(allOptions()));
@@ -272,6 +288,7 @@ namespace {
       { "positionMatrices", [&](VertexPlan& p) { p.positionMatrices.pop_back(); } },
       { "namesNoMatrix", [&](VertexPlan& p) { p.namesNoMatrix = true; } },
       { "pLargestArray", [&](VertexPlan& p) { p.pLargestArray = nullptr; } },
+      { "pBones", [&](VertexPlan& p) { p.pBones = pOther; } },
       { "texcoordOutputs", [&](VertexPlan& p) { p.texcoordOutputs ^= 2; } },
       { "colorOutputs", [&](VertexPlan& p) { p.colorOutputs ^= 1; } },
       { "writesNormal", [&](VertexPlan& p) { p.writesNormal = true; } },
@@ -387,6 +404,7 @@ int main() {
   try {
     testLists();
     testVertexPlan();
+    testBones();
     testLeftOutRegisters();
     testLimits();
     testPixelPlan();

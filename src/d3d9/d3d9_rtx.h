@@ -2906,6 +2906,8 @@ namespace dxvk {
     ShaderSceneMotion m_sceneMotion;
     // rtx.worldSpaceCapture.relativeClipMatrices: registers that follow the camera, and the counts of the last log period.
     ShaderEyeRegisters m_eyeRegisters;
+    // The world places among the constants of the draw being prepared (observeFrontendInputs).
+    std::vector<std::pair<uint32_t, Vector4>> m_drawPlaces;
     // The register each vertex shader's exact camera-relative fit found the camera position in, by shader hash.
     fast_unordered_map<uint32_t> m_relativeEyeRegisters;
     // The cameras this frame's draws gave exactly, which confirm a camera-relative draw's own camera.
