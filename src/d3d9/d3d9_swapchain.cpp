@@ -1459,13 +1459,15 @@ namespace dxvk {
       if (m_presentsScene) {
         DxvkToneMapping::setHdrOutputActive(hdr10);
       }
-      m_blitter->setHdr10Output(hdr10, DxvkToneMapping::hdrUiNitsClamped());
+      // The tone curve ends at the display's peak, but the game's own effects work on its result.
+      const float highlightPeak = D3D9Rtx::WorldSpaceCapture::gameScreenEffects() ? DxvkToneMapping::hdrPeakToUiWhite() : 0.0f;
+      m_blitter->setHdr10Output(hdr10, DxvkToneMapping::hdrUiNitsClamped(), highlightPeak);
 
       auto& gui = m_device->getCommon()->getImgui();
 
       // Screenshots copy the back buffer before the HUD and the Remix menu are drawn into it.
       if (i == 0 && m_presentsScene) {
-        m_device->getCommon()->metaScreenshot().capture(m_context.ptr(), swapImage, hdr10);
+        m_device->getCommon()->metaScreenshot().capture(m_context.ptr(), swapImage, hdr10, highlightPeak);
       }
 
       if (hdr10) {

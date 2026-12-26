@@ -340,7 +340,7 @@ Hands and weapon have a field of view of their own, so they do not fit the scene
 | `objectsOverLivePicture = True` | Ray traces an object held in front of the live scene, such as a device in the hand | The device has the light of the room |
 | `offscreenScene = True` | For games that draw cutscenes into a picture of another size | Cutscenes are ray traced |
 
-`gameScreenEffects` needs a game that draws its scene into a render target and then copies it to the screen. Turn off the game's own HDR or tone mapping, because the picture is already mapped. Turn off `rtx.bloom.enable` when you use the game's glow. With HDR output the picture stays HDR through these effects, as long as their shaders do not limit the colours themselves. Switch HDR on in Windows before you start the game. A game that starts every frame with a full-screen copy of the last one is not ray traced with this option. If the original picture comes back, turn it off.
+`gameScreenEffects` needs a game that draws its scene into a render target and then copies it to the screen. Turn off the game's own HDR or tone mapping, because the picture is already mapped. Turn off `rtx.bloom.enable` when you use the game's glow. With HDR output the picture stays HDR through these effects, as long as their shaders do not limit the colours themselves. Highlights that the effects brighten roll off to `rtx.tonemap.hdrPeakNits`, so set it to the peak of your display. Switch HDR on in Windows before you start the game. A game that starts every frame with a full-screen copy of the last one is not ray traced with this option. If the original picture comes back, turn it off.
 
 If the interface is missing, tag its textures as UI (see [Texture categories](../wiki/modders/texture-categories.md)).
 

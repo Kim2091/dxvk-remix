@@ -38,7 +38,9 @@ A mod or a wrapper that controls what the engine draws can now draw objects that
 - Docs: [AntiCullingSystem.md](../documentation/AntiCullingSystem.md), [RemixWorldAPI.md](../documentation/RemixWorldAPI.md)
 
 ### HDR output through the game's own screen effects
-With `rtx.worldSpaceCapture.gameScreenEffects` the ray traced image passes through render targets of the game. Their 8-bit formats cut off everything brighter than the white of a page, so an HDR screen showed highlights of ordinary range. While HDR output is on, render targets of the screen's size now hold a 16-bit float image. The game still sees its own format, and what it reads back or uploads is converted.
+With `rtx.worldSpaceCapture.gameScreenEffects` the ray traced image passes through render targets of the game. Their 8-bit formats cut off everything brighter than the white of a page, so an HDR screen showed highlights of ordinary range. While HDR output is on, render targets of the screen's size now hold a 16-bit float image. The game still sees its own format, and what it reads back or uploads is converted. In one test scene at night the brightest lamps went from 460 to 2,130 nits.
+
+The game's colour grading can also brighten the image past the display's peak, to which it was tone mapped. Highlights above half of `rtx.tonemap.hdrPeakNits` now roll off towards it as the last step, on the screen and in screenshots, only with `gameScreenEffects` on.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 
 ### Unchanged draws stay cheap after an option changes

@@ -84,7 +84,8 @@ namespace dxvk {
     // Records the copy of the back buffer when a screenshot is asked for, and queues the files to be written.
     // Call it at present, after the frame's own rendering and before the Remix menu or the DXVK HUD is drawn
     // into the back buffer. hdrOutput tells whether the back buffer holds HDR10 output (rtx_tone_mapping.h).
-    void capture(DxvkContext* ctx, const Rc<DxvkImage>& backBuffer, bool hdrOutput);
+    // highlightPeak is the peak that highlights roll off to at present (rtx_highlight_roll_off.h).
+    void capture(DxvkContext* ctx, const Rc<DxvkImage>& backBuffer, bool hdrOutput, float highlightPeak = 0.0f);
 
     // Returns the message the HUD shows while a screenshot is saved and shortly after.
     // Returns false when there is none.

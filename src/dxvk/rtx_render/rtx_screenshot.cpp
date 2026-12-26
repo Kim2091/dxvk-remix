@@ -33,6 +33,7 @@
 #include <objbase.h>
 #include <wincodec.h>
 
+#include "rtx_highlight_roll_off.h"
 #include "rtx_image_clipboard.h"
 #include "rtx_imgui.h"
 #include "rtx_screenshot_pq_icc.h"
@@ -366,6 +367,7 @@ namespace dxvk {
     // Set when the back buffer holds HDR10 output, which gets an HDR file and a converted SDR file.
     bool hdr = false;
     float uiNits = 0.0f;
+    float highlightPeak = 0.0f;
     SdrConversion conversion;
     // Set for a screenshot from the hotkey or the menu, which is saved as files.
     bool user = false;
@@ -453,7 +455,7 @@ namespace dxvk {
     return str::fromws(path.lexically_normal().c_str());
   }
 
-  void RtxScreenshot::capture(DxvkContext* ctx, const Rc<DxvkImage>& backBuffer, bool hdrOutput) {
+  void RtxScreenshot::capture(DxvkContext* ctx, const Rc<DxvkImage>& backBuffer, bool hdrOutput, float highlightPeak) {
     const bool user = m_requested.exchange(false);
     const bool copy = m_copyRequested.exchange(false);
     const std::string markPath = RtxSessionLog::takeScreenshotRequest();
@@ -492,6 +494,7 @@ namespace dxvk {
     // The tone mapping state is read now, so a menu change while the files are written does not affect them.
     if (job->hdr) {
       job->uiNits = DxvkToneMapping::hdrUiNitsClamped();
+      job->highlightPeak = highlightPeak;
       job->conversion.sceneScale = DxvkToneMapping::hdrSceneToBackBufferScale();
       job->conversion.toneMapped = DxvkToneMapping::tonemappingEnabled();
     }
@@ -582,8 +585,12 @@ namespace dxvk {
           linear[c] = std::pow(std::max(glm::unpackHalf1x16(pHalf[i * 4 + c]), 0.0f), kDisplayGamma);
         }
 
+        Vector3 linear2020 = multiply(kBt709ToBt2020, linear);
+        const float rollOff = highlightRollOffScale(std::max(linear2020.x, std::max(linear2020.y, linear2020.z)), job.highlightPeak);
+        linear = linear * rollOff;
+        linear2020 = linear2020 * rollOff;
+
         if (!hdr.empty()) {
-          const Vector3 linear2020 = multiply(kBt709ToBt2020, linear);
           double pixelMax = 0.0;
           for (uint32_t c = 0; c < 3; ++c) {
             hdr[i * 3 + c] = encodePq(std::max(linear2020[c], 0.0f), job.uiNits);

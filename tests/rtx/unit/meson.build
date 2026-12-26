@@ -230,6 +230,10 @@ exe = executable('test_color_grade',  files('test_color_grade.cpp'), win_subsyst
 test('test_color_grade', exe, env: test_env)
 tests += exe
 
+exe = executable('test_highlight_roll_off',  files('test_highlight_roll_off.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_highlight_roll_off', exe, env: test_env)
+tests += exe
+
 exe = executable('test_decal_rank',  files('test_decal_rank.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_decal_rank', exe, env: test_env)
 tests += exe
