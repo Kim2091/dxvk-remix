@@ -86,7 +86,8 @@ namespace dxvk {
             D3D9DeviceEx*             pDevice,
       const D3D9_COMMON_TEXTURE_DESC* pDesc,
             D3DRESOURCETYPE           ResourceType,
-            HANDLE*                   pSharedHandle);
+            HANDLE*                   pSharedHandle,
+            bool                      Lockable = false);
 
     ~D3D9CommonTexture();
 
@@ -115,6 +116,14 @@ namespace dxvk {
      */
     const D3D9_VK_FORMAT_MAPPING& GetFormatMapping() const {
       return m_mapping;
+    }
+
+    /**
+     * \brief High range image
+     * \returns Whether the image is a float image although Desc names a format that ends at 1
+     */
+    bool HasHighRangeImage() const {
+      return m_highRangeImage;
     }
 
     /**
@@ -550,6 +559,7 @@ namespace dxvk {
       uint64_t>                   m_readBackSeqs = { };
 
     D3D9_VK_FORMAT_MAPPING        m_mapping;
+    bool                          m_highRangeImage = false;
 
     bool                          m_shadow; //< Depth Compare-ness
     bool                          m_supportsFetch4;

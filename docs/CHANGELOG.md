@@ -32,6 +32,10 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### HDR output through the game's own screen effects
+With `rtx.worldSpaceCapture.gameScreenEffects` the ray traced image passes through render targets of the game. Their 8-bit formats cut off everything brighter than the white of a page, so an HDR screen showed highlights of ordinary range. While HDR output is on, render targets of the screen's size now hold a 16-bit float image. The game still sees its own format, and what it reads back or uploads is converted.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### Unchanged draws stay cheap after an option changes
 `rtx.worldSpaceCapture.skipUnchangedDraws` dropped all its records with every change of an option. A game that draws the objects out of view in turns, two frames in a row out of several, then never got new ones, and every such draw was prepared in full and captured again. The records now stay and are refreshed when their draw comes again.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

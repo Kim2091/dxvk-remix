@@ -561,7 +561,8 @@ namespace dxvk {
                  "everything the game drew before its interface. A picture the game saves of its scene, as for the background "
                  "of a menu, then holds the ray traced image too, and what the game draws in front of such a picture, such as a "
                  "lock or a terminal, is drawn by the game itself. Needs a game that draws its scene into a render target "
-                 "before the screen. The game's own colour grading then also changes the image.");
+                 "before the screen. The game's own colour grading then also changes the image. With HDR output, render targets of "
+                 "the screen's size are kept in a high range format, so bright highlights survive these effects.");
       RTX_OPTION("rtx.worldSpaceCapture", bool, objectsOverLivePicture, false,
                  "With rtx.worldSpaceCapture.gameScreenEffects: ray traces an object that the game draws in front of a picture "
                  "of its scene, such as a device in the player's hands, together with that scene. This needs a game or mod that "
@@ -3842,9 +3843,9 @@ namespace dxvk {
 
     // rtx.worldSpaceCapture.skipUnchangedDraws. See documentation/WorldSpaceShaderCapture.md, "Draws that did not change".
     struct UnchangedShader {
-      // The shader is placed by one combined camera matrix alone.
       // The option state the shader was judged with (m_unchangedGeneration).
       uint64_t generation = 0;
+      // The shader is placed by one combined camera matrix alone.
       bool eligible = false;
       // The matrix is fitted to the frame's camera (resolveRelativeClip), not divided by the draw's own.
       bool relative = false;

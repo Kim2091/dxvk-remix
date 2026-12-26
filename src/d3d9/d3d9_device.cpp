@@ -35,6 +35,7 @@
 #include "d3d9_spec_constants.h"
 #include "d3d9_names.h"
 #include "d3d9_format_helpers.h"
+#include "d3d9_rtx_utils.h"
 
 #include "../dxvk/dxvk_adapter.h"
 #include "../dxvk/dxvk_instance.h"
@@ -786,7 +787,8 @@ namespace dxvk {
     if (unlikely(srcTextureInfo->Desc()->Format != dstTextureInfo->Desc()->Format))
       return D3DERR_INVALIDCALL;
 
-    const DxvkFormatInfo* formatInfo = imageFormatInfo(dstTextureInfo->GetFormatMapping().FormatColor);
+    // The format of the source's bytes, which a high range image does not have.
+    const DxvkFormatInfo* formatInfo = imageFormatInfo(LookupFormat(dstTextureInfo->Desc()->Format).FormatColor);
 
     VkOffset3D srcBlockOffset = { 0u, 0u, 0u };
     VkOffset3D dstOffset = { 0u, 0u, 0u };
@@ -857,17 +859,21 @@ namespace dxvk {
       dstTextureInfo->SetupForRtxFrom(srcTextureInfo);
     }
 
-    EmitCs([
-      cDstImage   = std::move(dstImage),
-      cSrcSlice   = slice.slice,
-      cDstLayers  = dstSubresource,
-      cDstOffset  = dstOffset,
-      cCopyExtent = copyExtent
-    ] (DxvkContext* ctx) {
-      ctx->copyBufferToImage(
-        cDstImage, cDstLayers, cDstOffset, cCopyExtent,
-        cSrcSlice.buffer(), cSrcSlice.offset(), 0, 0);
-    });
+    if (dstTextureInfo->HasHighRangeImage()) {
+      EmitUploadInFormat(dstImage, dstSubresource, dstOffset, copyExtent, slice.slice, LookupFormat(dstTextureInfo->Desc()->Format).FormatColor);
+    } else {
+      EmitCs([
+        cDstImage   = std::move(dstImage),
+        cSrcSlice   = slice.slice,
+        cDstLayers  = dstSubresource,
+        cDstOffset  = dstOffset,
+        cCopyExtent = copyExtent
+      ] (DxvkContext* ctx) {
+        ctx->copyBufferToImage(
+          cDstImage, cDstLayers, cDstOffset, cCopyExtent,
+          cSrcSlice.buffer(), cSrcSlice.offset(), 0, 0);
+      });
+    }
 
     dstTextureInfo->SetWrittenByGPU(dst->GetSubresource(), true);
 
@@ -903,7 +909,8 @@ namespace dxvk {
       return D3DERR_INVALIDCALL;
 
     const Rc<DxvkImage> dstImage  = dstTexInfo->GetImage();
-    const DxvkFormatInfo* formatInfo = imageFormatInfo(dstTexInfo->GetFormatMapping().FormatColor);
+    // The format of the source's bytes, which a high range image does not have.
+    const DxvkFormatInfo* formatInfo = imageFormatInfo(LookupFormat(dstTexInfo->Desc()->Format).FormatColor);
     uint32_t mipLevels = dstTexInfo->IsAutomaticMip() ? 1 : dstTexInfo->Desc()->MipLevels;
     uint32_t arraySlices = std::min(srcTexInfo->Desc()->ArraySize, dstTexInfo->Desc()->ArraySize);
 
@@ -972,18 +979,23 @@ namespace dxvk {
         scaledAlignedBoxExtent.height = std::min<uint32_t>(texLevelExtent.height, scaledAlignedBoxExtent.height);
         scaledAlignedBoxExtent.depth  = std::min<uint32_t>(texLevelExtent.depth, scaledAlignedBoxExtent.depth);
 
-        EmitCs([
-          cDstImage  = dstImage,
-          cSrcSlice  = slice.slice,
-          cDstLayers = dstLayers,
-          cExtent    = scaledAlignedBoxExtent,
-          cOffset    = scaledBoxOffset
-        ] (DxvkContext* ctx) {
-          ctx->copyBufferToImage(
-            cDstImage,  cDstLayers,
-            cOffset, cExtent,
-            cSrcSlice.buffer(), cSrcSlice.offset(), 0, 0);
-        });
+        if (dstTexInfo->HasHighRangeImage()) {
+          EmitUploadInFormat(dstImage, dstLayers, scaledBoxOffset, scaledAlignedBoxExtent, slice.slice,
+                             LookupFormat(dstTexInfo->Desc()->Format).FormatColor);
+        } else {
+          EmitCs([
+            cDstImage  = dstImage,
+            cSrcSlice  = slice.slice,
+            cDstLayers = dstLayers,
+            cExtent    = scaledAlignedBoxExtent,
+            cOffset    = scaledBoxOffset
+          ] (DxvkContext* ctx) {
+            ctx->copyBufferToImage(
+              cDstImage,  cDstLayers,
+              cOffset, cExtent,
+              cSrcSlice.buffer(), cSrcSlice.offset(), 0, 0);
+          });
+        }
 
         dstTexInfo->SetWrittenByGPU(dstTexInfo->CalcSubresource(a, dstMip), true);
       }
@@ -996,6 +1008,87 @@ namespace dxvk {
     ConsiderHintFlush(GpuFlushType::ImplicitWeakHint);
 
     return D3D_OK;
+  }
+
+
+  Rc<DxvkImage> D3D9DeviceEx::CreateCopyImage(VkExtent3D Extent, VkFormat Format) {
+    DxvkImageCreateInfo info;
+    info.type        = VK_IMAGE_TYPE_2D;
+    info.format      = Format;
+    info.flags       = 0;
+    info.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+    info.extent      = Extent;
+    info.numLayers   = 1;
+    info.mipLevels   = 1;
+    info.usage       = VK_IMAGE_USAGE_SAMPLED_BIT
+                     | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                     | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                     | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    info.stages      = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                     | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                     | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    info.access      = VK_ACCESS_SHADER_READ_BIT
+                     | VK_ACCESS_TRANSFER_READ_BIT
+                     | VK_ACCESS_TRANSFER_WRITE_BIT
+                     | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                     | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    info.tiling      = VK_IMAGE_TILING_OPTIMAL;
+    info.layout      = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    return m_dxvkDevice->createImage(
+      info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::AppTexture, "copy for a high range target");
+  }
+
+
+  void D3D9DeviceEx::EmitUploadInFormat(
+    const Rc<DxvkImage>&            Image,
+    const VkImageSubresourceLayers& Layers,
+          VkOffset3D                Offset,
+          VkExtent3D                Extent,
+    const DxvkBufferSlice&          Source,
+          VkFormat                  Format) {
+    const VkImageSubresourceLayers copyLayers = { Layers.aspectMask, 0, 0, 1 };
+    VkImageBlit region;
+    region.srcSubresource = copyLayers;
+    region.srcOffsets[0]  = VkOffset3D { 0, 0, 0 };
+    region.srcOffsets[1]  = VkOffset3D { int32_t(Extent.width), int32_t(Extent.height), 1 };
+    region.dstSubresource = Layers;
+    region.dstOffsets[0]  = VkOffset3D { Offset.x, Offset.y, 0 };
+    region.dstOffsets[1]  = VkOffset3D { Offset.x + int32_t(Extent.width), Offset.y + int32_t(Extent.height), 1 };
+    EmitCs([
+      cImage      = Image,
+      cCopy       = CreateCopyImage(Extent, Format),
+      cCopyLayers = copyLayers,
+      cExtent     = Extent,
+      cSource     = Source,
+      cRegion     = region
+    ] (DxvkContext* ctx) {
+      ctx->copyBufferToImage(cCopy, cCopyLayers, VkOffset3D { 0, 0, 0 }, cExtent, cSource.buffer(), cSource.offset(), 0, 0);
+      ctx->blitImage(cImage, VkComponentMapping(), cCopy, VkComponentMapping(), cRegion, VK_FILTER_NEAREST);
+    });
+  }
+
+
+  Rc<DxvkImage> D3D9DeviceEx::EmitCopyInFormat(
+    const Rc<DxvkImage>&            Image,
+    const VkImageSubresourceLayers& Layers,
+          VkExtent3D                Extent,
+          VkFormat                  Format) {
+    const Rc<DxvkImage> copy = CreateCopyImage(Extent, Format);
+    VkImageBlit region;
+    region.srcSubresource = Layers;
+    region.srcOffsets[0]  = VkOffset3D { 0, 0, 0 };
+    region.srcOffsets[1]  = VkOffset3D { int32_t(Extent.width), int32_t(Extent.height), 1 };
+    region.dstSubresource = { Layers.aspectMask, 0, 0, 1 };
+    region.dstOffsets[0]  = region.srcOffsets[0];
+    region.dstOffsets[1]  = region.srcOffsets[1];
+    EmitCs([
+      cCopy   = copy,
+      cImage  = Image,
+      cRegion = region
+    ] (DxvkContext* ctx) {
+      ctx->blitImage(cCopy, VkComponentMapping(), cImage, VkComponentMapping(), cRegion, VK_FILTER_NEAREST);
+    });
+    return copy;
   }
 
 
@@ -1040,6 +1133,13 @@ namespace dxvk {
       srcSubresource.arrayLayer, 1 };
 
     VkExtent3D srcExtent = srcTexInfo->GetExtentMip(src->GetMipLevel());
+
+    // The game reads the bytes of its own format.
+    if (srcTexInfo->HasHighRangeImage()) {
+      srcImage = EmitCopyInFormat(srcImage, srcSubresourceLayers, srcExtent, dstTexInfo->GetFormatMapping().FormatColor);
+      srcFormatInfo = imageFormatInfo(srcImage->info().format);
+      srcSubresourceLayers = { srcSubresourceLayers.aspectMask, 0, 0, 1 };
+    }
 
     VkExtent3D texLevelExtentBlockCount = util::computeBlockCount(srcExtent, srcFormatInfo->blockSize);
     VkDeviceSize pitch = align(texLevelExtentBlockCount.width * uint32_t(srcFormatInfo->elementSize), 4);
@@ -1135,7 +1235,8 @@ namespace dxvk {
 
     // We may only fast path copy non identicals one way!
     // We don't know what garbage could be in the X8 data.
-    bool similar = AreFormatsSimilar(srcFormat, dstFormat);
+    bool similar = AreFormatsSimilar(srcFormat, dstFormat) &&
+                   srcTextureInfo->HasHighRangeImage() == dstTextureInfo->HasHighRangeImage();
 
     // Copies are only supported on similar formats.
     fastPath &= similar;
@@ -3948,7 +4049,7 @@ namespace dxvk {
       return D3DERR_INVALIDCALL;
 
     try {
-      const Com<D3D9Surface> surface = new D3D9Surface(this, &desc, nullptr, pSharedHandle);
+      const Com<D3D9Surface> surface = new D3D9Surface(this, &desc, nullptr, pSharedHandle, Lockable);
       m_initializer->InitTexture(surface->GetCommonTexture());
       *ppSurface = surface.ref();
       return D3D_OK;
@@ -4644,6 +4745,26 @@ namespace dxvk {
 
   bool D3D9DeviceEx::ShouldRecord() {
     return m_recorder != nullptr && !m_recorder->IsApplying();
+  }
+
+
+  bool D3D9DeviceEx::WantsHighRangeImage(const D3D9_COMMON_TEXTURE_DESC& Desc) const {
+    // The back buffers are created together with their swap chain, before the device knows it.
+    if (Desc.IsBackBuffer || Desc.Pool != D3DPOOL_DEFAULT || !(Desc.Usage & D3DUSAGE_RENDERTARGET) ||
+        m_implicitSwapchain == nullptr || !m_implicitSwapchain->HasHdrBackBuffer() || !D3D9Rtx::WorldSpaceCapture::gameScreenEffects()) {
+      return false;
+    }
+    switch (Desc.Format) {
+      case D3D9Format::A8R8G8B8:
+      case D3D9Format::X8R8G8B8:
+      case D3D9Format::A8B8G8R8:
+      case D3D9Format::X8B8G8R8:
+      case D3D9Format::A2R10G10B10:
+      case D3D9Format::A2B10G10R10:
+        return isRenderTargetPrimary(*m_implicitSwapchain->GetPresentParams(), &Desc);
+      default:
+        return false;
+    }
   }
 
 
