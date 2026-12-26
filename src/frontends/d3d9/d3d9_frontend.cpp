@@ -625,6 +625,12 @@ namespace dxvk {
         std::vector<uint64_t> createdThisFrame;
         // The same objects by the mesh they draw, filled when an object that is kept asks for one (isDrawnAnew).
         std::unordered_multimap<XXH64_hash_t, uint64_t> createdMeshes;
+        // Solid objects that were collected after a single draw, by the mesh they drew (resumeStill).
+        struct DrawnOnce {
+          Matrix4 place;
+          uint32_t frame = 0;  // of that draw
+        };
+        std::unordered_multimap<XXH64_hash_t, DrawnOnce> drawnOnce;
         // Objects whose scene entry has a merged pass (SceneInterface::setMergedPass).
         fast_unordered_set mergedPasses;
         // A draw of each fog state, which the backend makes a fog replacement material from (FrameInfo::fog).
@@ -1063,6 +1069,29 @@ namespace dxvk {
             return true;
           }
           return false;
+        }
+
+        // A still object that the game draws only every few frames is collected after its first draw, since nothing tells it
+        // from an effect of one frame yet. Its next draw at the same place does, so the object is then as old as the first.
+        void rememberDrawnOnce(const Object& object) {
+          if (object.solid && object.placed.mesh != 0 && object.placed.places == 0 && object.frameLastSeen <= object.frameCreated) {
+            drawnOnce.emplace(object.placed.mesh, DrawnOnce { object.objectToWorld * object.vertexPlacement, object.frameLastSeen });
+          }
+        }
+
+        void resumeStill(Object& object) {
+          if (object.placed.mesh == 0 || object.placed.places != 0 || drawnOnce.empty()) {
+            return;
+          }
+          const Matrix4 place = object.objectToWorld * object.vertexPlacement;
+          const auto range = drawnOnce.equal_range(object.placed.mesh);
+          for (auto it = range.first; it != range.second; ++it) {
+            if (samePlace(it->second.place, place, object.bounds)) {
+              object.frameCreated = std::min(object.frameCreated, it->second.frame);
+              drawnOnce.erase(it);
+              return;
+            }
+          }
         }
 
         // The scene's copy of the object goes, with the lights and graphs of its mesh replacement.
@@ -1521,6 +1550,7 @@ namespace dxvk {
               object.frameMoved = still ? previous->second.frameMoved : frame;
               totals.updated++;
             } else {
+              resumeStill(object);
               totals.accepted++;
               totals.replacedAccepted += object.replaced ? 1 : 0;
               createdThisFrame.push_back(handle);
@@ -2049,8 +2079,14 @@ namespace dxvk {
               noteDropped(object, reason != nullptr ? reason : drawnAnew ? "drawn anew" : object.refilled ? "refilled" :
                                   !object.solid ? "see-through" : "not drawn for too long");
             }
+            if (lifetime.framesToKeepStillObjects > 0) {
+              rememberDrawnOnce(object);
+            }
             requestRelease(handle, object, ReleaseReason::Aged);
             retireStale(sceneInterface, handle, object, frame, drawnAnew);
+          }
+          for (auto it = drawnOnce.begin(); it != drawnOnce.end();) {
+            it = it->second.frame + lifetime.framesToKeepStillObjects <= frame ? drawnOnce.erase(it) : std::next(it);
           }
           createdThisFrame.clear();
           createdMeshes.clear();
