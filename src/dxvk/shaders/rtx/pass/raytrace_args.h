@@ -60,6 +60,9 @@ struct TerrainArgs {
   float lastCascadeScale;
   float displaceIn;
   uint pad0;
+  // Each level's center minus level 0's, in level 0's texture space, two levels per entry (xy, zw). Zero unless the
+  // levels snap to a grid (rtx.terrainBaker.bakeOnlyChangedLevels).
+  vec4 cascadeOffsets[8];
 };
 
 struct NeeCacheArgs {
@@ -158,6 +161,13 @@ struct ShadowTerminatorArgs
 #define INDIRECT_SPECULAR_FIREFLY_FILTER_PER_CHANNEL 1u
 // The luminance, with the channels scaled together.
 #define INDIRECT_SPECULAR_FIREFLY_FILTER_LUMINANCE 2u
+
+// Values of RaytraceArgs::underwaterEnable.
+#define UNDERWATER_OFF 0
+// Surfaces that the primary ray reached inside a medium.
+#define UNDERWATER_MEDIUM 1
+// Surfaces below the water's surface, while the game reports that the camera is under water.
+#define UNDERWATER_CAMERA 2
 
 // Constant buffer
 struct RaytraceArgs {
@@ -505,6 +515,7 @@ struct RaytraceArgs {
   float wboitEnergyLossCompensation;
   float wboitDepthWeightTuning;
   uint wboitEnabled;
+  uint wboitAdditiveBlending;
 
   // True only when NRD will actually consume these this frame; the GBuffer skips the writes otherwise.
   uint writePrimaryDenoisingNormal;
@@ -562,7 +573,8 @@ struct RaytraceArgs {
   // integrate_direct_sun_rayquery adds a separate distant-light sample (LightBvh::dedicatedSunActive()).
   uint lightBvhDedicatedSun;
 
-  // rtx.underwater.*, see integrator_direct.slangh. underwaterEnable gates the whole block before the medium read.
+  // rtx.underwater.*, see integrator_direct.slangh. underwaterEnable gates the whole block before the medium read and is
+  // one of the UNDERWATER constants.
   // underwaterMetersPerUnit converts world units to metres for the depth murk and the caustic frequency.
   uint underwaterEnable;
   float underwaterSurfaceHeight;
@@ -656,6 +668,41 @@ struct RaytraceArgs {
 
   // INDIRECT_SPECULAR_FIREFLY_FILTER_* from rtx.integrateIndirect.specularFireflyFilterMode.
   uint indirectSpecularFireflyFilter;
+
+  // rtx.displacement.enableIndirectHit: 1 = the rays of the indirect passes march the relief of the displaced surfaces
+  // they hit (opaqueSurfaceMaterialInteractionCreate). 0 while pomMode is Off.
+  uint pomEnableIndirectHit;
+
+  // rtx.worldSpaceCapture.clearColorIntensity: the colour (gamma) the game cleared its picture to while it draws no sky.
+  // Camera rays that leave the scene show it instead of the sky. backdropIntensity includes the pre-exposure.
+  // 0 = the sky is shown.
+  vec3 backdropColor;
+  float backdropIntensity;
+
+  // rtx.hostCalibration.emissiveBlendsKeepShading: 1 = emissiveBlendExposureScale is the level of white in a blended
+  // emitter, so its darker and fainter parts stay below it.
+  uint emissiveBlendsKeepShading;
+
+  // rtx.viewModel.minLightDistance: a light nearer to a view model than this lights it as from this distance
+  // (limitViewModelLightDistance in lighting.slangh), and so does a light at the camera with the air around it
+  // (limitCarriedLightInAir in rtxdi_application_bridge_ext.slangh). 0 = off.
+  float viewModelMinLightDistance;
+
+  // rtx.hostCalibration.seenEmissiveDisplayLevel: the G-buffer passes multiply the emission of solid emitters by this
+  // (opaqueSurfaceMaterialCalcEmissiveRadiance). 1 = unchanged.
+  float seenEmissiveScale;
+
+  // rtx.di.distantLightVisibility: 1 = RTXDI initial sampling traces the distant light candidate before it competes with
+  // the local lights (rtxdi_distant_lights.slangh).
+  uint enableRtxdiDistantLightVisibility;
+
+  // rtx.wboitAdditiveBackgroundLevel: one over the display level of the background behind additive effects
+  // (additiveBackgroundGain in resolve.slangh). 0 = the background is left as it is.
+  float wboitAdditiveBackgroundScale;
+
+  // rtx.hostCalibration.emissiveBlendsFollowExposure: with emissiveBlendsKeepShading, the emissive intensity from which
+  // a blended emitter's white is at emissiveBlendExposureScale, whether that brightens or dims it. 0 = only dimmed.
+  float emissiveBlendReferenceIntensity;
 
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
