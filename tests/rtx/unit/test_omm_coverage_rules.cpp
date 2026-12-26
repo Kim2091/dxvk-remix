@@ -188,6 +188,15 @@ namespace {
   }
 }
 
+namespace {
+  void testTrianglesUsingMicromap() {
+    check(trianglesUsingMicromap(52, false, 0) == 52, "without the compact pass every triangle has an entry");
+    check(trianglesUsingMicromap(52, true, 9) == 9, "uniform triangles of a compact micromap have no entry");
+    check(trianglesUsingMicromap(52, true, 0) == 0, "a mesh of uniform triangles uses no entry");
+    check(trianglesUsingMicromap(52, true, 60) == 52, "never more than the mesh has");
+  }
+}
+
 int main() {
   try {
     testTapBound();
@@ -196,6 +205,7 @@ int main() {
     testPickOldest();
     testLargeMeshIsNotStarved();
     testTally();
+    testTrianglesUsingMicromap();
     std::cout << "All passed\n";
   } catch (const dxvk::DxvkError& error) {
     std::cerr << error.message() << std::endl;

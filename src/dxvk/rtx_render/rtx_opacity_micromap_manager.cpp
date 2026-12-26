@@ -3396,6 +3396,14 @@ namespace dxvk {
       ommBlasDesc.indexBuffer.deviceAddress = ommCacheItem.blasOmmBuffers->opacityMicromapTriangleIndexBuffer->getDeviceAddress();
       ommBlasDesc.indexStride = numBytesPerIndexElement;
       ommBlasDesc.baseTriangle = 0;
+
+      // Vulkan sizes the BLAS and its scratch memory from these counts, and they have to match the index buffer.
+      VkMicromapUsageEXT& blasUsage = ommCacheItem.blasOmmBuffers->blasUsage;
+      blasUsage.count = OmmCoverageRules::trianglesUsingMicromap(numTriangles, compact, numMixed);
+      blasUsage.subdivisionLevel = ommCacheItem.subdivisionLevel;
+      blasUsage.format = ommCacheItem.ommFormat;
+      ommBlasDesc.usageCountsCount = blasUsage.count != 0 ? 1 : 0;
+      ommBlasDesc.pUsageCounts = blasUsage.count != 0 ? &blasUsage : nullptr;
     }
 
     // The budget was reserved for a micromap of every triangle;

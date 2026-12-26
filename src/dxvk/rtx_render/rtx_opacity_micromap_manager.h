@@ -251,6 +251,7 @@ namespace dxvk {
   class DxvkOpacityMicromap : public DxvkResource {
   public:
     VkAccelerationStructureTrianglesOpacityMicromapEXT blasDesc {}; // Desc passed to BLAS
+    VkMicromapUsageEXT blasUsage {}; // Triangles of the mesh that use the micromap, blasDesc points at it
     Rc<DxvkBuffer> opacityMicromapTriangleIndexBuffer;
     Rc<DxvkBuffer> opacityMicromapBuffer;
     VkMicromapEXT opacityMicromap = VK_NULL_HANDLE;      // Built micromap handle

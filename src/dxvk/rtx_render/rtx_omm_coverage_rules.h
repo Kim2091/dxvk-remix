@@ -67,6 +67,12 @@ namespace OmmCoverageRules {
     return maxLevel;
   }
 
+  // How many triangles of a mesh use an entry of its micromap. A BLAS build has to be told: its memory size is worked out
+  // from it. In a compact micromap a uniform triangle has a special index instead of an entry.
+  inline uint32_t trianglesUsingMicromap(uint32_t numTriangles, bool isCompact, uint32_t numMixedTriangles) {
+    return isCompact ? std::min(numMixedTriangles, numTriangles) : numTriangles;
+  }
+
   // Whether the budget can ever hold a mesh's micromap at a level. The bake reserves two bits per micro-triangle for the
   // baked array and as much for the micromap, and its micro-triangle count has to fit in 32 bits.
   inline bool canEverFit(uint32_t numTriangles, uint32_t level, uint64_t budgetBytes) {
