@@ -545,9 +545,9 @@ namespace {
     std::vector<std::pair<uint64_t, int>> woken;
     const auto take = [&](RestingCaptures<int>::Copy&& copy) { woken.push_back({ copy.entry, copy.capture }); };
     constexpr uint32_t kFrames = 10;
-    resting.rest(1, { 11, 100, 7 });
-    resting.rest(1, { 12, 100, 8 });
-    resting.rest(2, { 21, 104, 9 });
+    resting.rest(1, { 11, 96, 7 });
+    resting.rest(1, { 12, 96, 8 });
+    resting.rest(2, { 21, 100, 9 });
     resting.endFrame(100, kFrames);
     require(resting.size() == 3, "A copy that rests is forgotten at once.");
     resting.wake(3, take);
@@ -557,9 +557,9 @@ namespace {
             "A slot does not hand out its own copies.");
     resting.wake(1, take);
     require(woken.size() == 2, "A copy is handed out twice.");
-    resting.endFrame(104 + kFrames, kFrames);
+    resting.endFrame(100 + kFrames, kFrames);
     require(resting.size() == 1, "A copy is forgotten while the scene keeps the object.");
-    resting.endFrame(105 + kFrames, kFrames);
+    resting.endFrame(101 + kFrames, kFrames);
     require(resting.size() == 0, "A copy that no draw takes up again is never forgotten.");
   }
 
