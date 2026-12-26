@@ -621,6 +621,14 @@ namespace dxvk {
           std::string examples;
         };
         std::map<std::string, DroppedObjects> droppedObjects;
+        // How often one mesh was collected at one place without a new object in its stead. Several times is an object that
+        // blinks in the picture.
+        struct BlinkingObject {
+          uint32_t count = 0;
+          std::string name;
+          const char* reason = nullptr;
+        };
+        fast_unordered_map<BlinkingObject> blinkingObjects;
         // The objects the scene accepted this frame, for the pairing with the objects that went stale (endFrame).
         std::vector<uint64_t> createdThisFrame;
         // The same objects by the mesh they draw, filled when an object that is kept asks for one (isDrawnAnew).
@@ -978,14 +986,51 @@ namespace dxvk {
         }
 
         // Counts an object that rtx.antiCulling.object.framesToKeepStillObjects did not keep, with the places of the first ones.
-        void noteDropped(const Object& object, const char* reason) {
+        // drawnAnew: isDrawnAnew found the object that takes its place.
+        void noteDropped(const Object& object, const char* reason, bool drawnAnew) {
           DroppedObjects& dropped = droppedObjects[reason];
           constexpr uint32_t kExamples = 6;
-          if (dropped.count++ < kExamples) {
-            const Vector3 place = (object.objectToWorld * object.vertexPlacement * Vector4(object.bounds.getCentroid(), 1.f)).xyz();
-            dropped.examples += str::format(dropped.examples.empty() ? "" : ", ", "0x", std::hex, object.placed.mesh, std::dec,
-                                            " (", int(place.x), " ", int(place.y), " ", int(place.z), ")");
+          const bool example = dropped.count++ < kExamples;
+          const bool mayBlink = !drawnAnew && object.placed.mesh != 0 && object.placed.places == 0 && !object.skinned;
+          if (!example && !mayBlink) {
+            return;
           }
+          const Vector3 place = (object.objectToWorld * object.vertexPlacement * Vector4(object.bounds.getCentroid(), 1.f)).xyz();
+          const int32_t rounded[3] = { int32_t(place.x), int32_t(place.y), int32_t(place.z) };
+          const auto name = [&] {
+            return str::format("0x", std::hex, object.placed.mesh, std::dec, " (", rounded[0], " ", rounded[1], " ", rounded[2], ")");
+          };
+          if (example) {
+            dropped.examples += (dropped.examples.empty() ? "" : ", ") + name();
+          }
+          if (mayBlink) {
+            BlinkingObject& blinking = blinkingObjects[XXH3_64bits_withSeed(rounded, sizeof(rounded), object.placed.mesh)];
+            if (blinking.count++ == 0) {
+              blinking.name = name();
+            }
+            blinking.reason = reason;
+          }
+        }
+
+        // The objects that were collected most often at one place, for the log.
+        std::string takeBlinkingObjects() {
+          constexpr uint32_t kOften = 4;
+          constexpr size_t kShown = 12;
+          std::vector<const BlinkingObject*> often;
+          for (const auto& [key, blinking] : blinkingObjects) {
+            if (blinking.count >= kOften) {
+              often.push_back(&blinking);
+            }
+          }
+          std::sort(often.begin(), often.end(), [](const BlinkingObject* a, const BlinkingObject* b) {
+            return a->count != b->count ? a->count > b->count : a->name < b->name;
+          });
+          std::string line = often.empty() ? std::string() : str::format(often.size(), ":");
+          for (size_t i = 0; i < std::min(often.size(), kShown); i++) {
+            line += str::format(i == 0 ? " " : ", ", often[i]->name, " ", often[i]->count, "x ", often[i]->reason);
+          }
+          blinkingObjects.clear();
+          return line;
         }
 
         // Hides the object until it is drawn again.
@@ -2077,7 +2122,7 @@ namespace dxvk {
             if (D3D9V2Options::log() && lifetime.framesToKeepStillObjects > 0) {
               const char* reason = translator::LifetimePolicy::collectReason(unseen, lifetime);
               noteDropped(object, reason != nullptr ? reason : drawnAnew ? "drawn anew" : object.refilled ? "refilled" :
-                                  !object.solid ? "see-through" : "not drawn for too long");
+                                  !object.solid ? "see-through" : "not drawn for too long", drawnAnew);
             }
             if (lifetime.framesToKeepStillObjects > 0) {
               rememberDrawnOnce(object);
@@ -2152,6 +2197,9 @@ namespace dxvk {
               }
               Logger::info(line);
               droppedObjects.clear();
+              if (const std::string blinking = takeBlinkingObjects(); !blinking.empty()) {
+                Logger::info(str::format("[D3D9v2] objects that come and go at one place over ", logFrames, " frames: ", blinking));
+              }
             }
             totals = Totals();
             rejectReasons.clear();

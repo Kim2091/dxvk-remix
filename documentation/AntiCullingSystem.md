@@ -32,6 +32,7 @@ Every draw costs processor time in the game and in Remix, also when nothing abou
 - An object that the game removes stays for the rest of its frames. With 8 frames at 60 fps that is about a tenth of a second.
 - After a jump of the camera, a loading screen or a menu without a scene, draw everything for some frames.
 - The game's own picture has gaps in these frames. While nothing is path traced, everything has to be drawn, and so it has while an effect of the game reads the depth of the scene, such as depth of field. The runtime tells the game when to draw everything, see [RemixWorldAPI.md](RemixWorldAPI.md#objects-the-game-need-not-draw-in-every-frame).
+- To find an object that blinks, turn on `rtx.d3d9v2.log` and hold the camera still. Every 300 frames the line `objects that come and go at one place` names the mesh, its place, how often it was collected and why. `objects not kept` counts all of them by reason. People and effects show up there too.
 
 Debugging:
 Enable debugging view [Is Inside Frustum](../RtxOptions.md) or [rtx.debugView.debugViewIdx = 700](../src/dxvk/shaders/rtx/utility/debug_view_indices.h), green means inside frustum, red means outside. All pixels that the ray is not missing are expected to be green. Please report bug if find any artifacts or wrong results on the debugging view.
