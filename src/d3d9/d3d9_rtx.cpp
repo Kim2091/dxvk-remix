@@ -2247,7 +2247,9 @@ namespace dxvk {
     if (m_slotVertices == nullptr || m_slotDraw == nullptr) {
       return false;
     }
-    const auto previous = latestPreviousCapture(captureSlotKey(m_slotVertices, *m_slotDraw));
+    const XXH64_hash_t slotKey = captureSlotKey(m_slotVertices, *m_slotDraw);
+    wakeCaptures(slotKey);
+    const auto previous = latestPreviousCapture(slotKey);
     if (previous == m_captureInputsPrevious.end() || !previous->second.relativeFit || !previous->second.vertices.defined() ||
         previous->second.patchRegisters.empty()) {
       return false;
@@ -16814,8 +16816,16 @@ namespace dxvk {
   void D3D9Rtx::wakeCaptures(XXH64_hash_t slot) {
     m_restingCaptures.wake(slot, [&](capture_reuse::RestingCaptures<RestingCapture>::Copy&& copy) {
       const auto [entry, added] = m_captureInputsPrevious.try_emplace(copy.entry, std::move(copy.capture.slot));
-      if (added) {
-        entry->second.snapshot = copy.capture.snapshot.has_value() ? addPreviousSnapshot(slot, *copy.capture.snapshot) : UINT32_MAX;
+      if (!added) {
+        return;
+      }
+      entry->second.snapshot = copy.capture.snapshot.has_value() ? addPreviousSnapshot(slot, *copy.capture.snapshot) : UINT32_MAX;
+      if (WorldSpaceCapture::keepEveryCopy()) {
+        const auto [latest, first] = m_captureLatestPrevious.try_emplace(slot, copy.entry);
+        const auto known = m_captureInputsPrevious.find(latest->second);
+        if (!first && (known == m_captureInputsPrevious.end() || known->second.lastFrame < entry->second.lastFrame)) {
+          latest->second = copy.entry;
+        }
       }
     });
   }

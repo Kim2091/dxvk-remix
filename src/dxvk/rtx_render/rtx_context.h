@@ -494,7 +494,7 @@ namespace dxvk {
     InternalUpscaler m_previousUpscaler = InternalUpscaler::None;
 
     uint32_t m_frameLastInjected = kInvalidFrameIndex;
-    uint32_t m_publishedFramesToKeep = 0;
+    uint32_t m_publishedFramesToKeep = ~0u;  // None yet. The value store outlives the context.
     bool m_captureStateForRTX = true;
 
     Rc<DxvkImage> m_skyProbeImage;
