@@ -226,11 +226,15 @@ A captured mesh is turned into world-space triangles, so it has no place of its 
 - Tests: `test_mesh_place.cpp`, `test_table_copies.cpp`.
 
 ### Mesh replacements follow the colours of the game's variants
-A game can draw one mesh in several colours that differ only in the vertices. One replacement for all of them now takes the colour of each variant. A replacement can also use its own vertex colours, and plants can differ a little from place to place.
+A game can draw one mesh in several colours that differ only in the vertices. One replacement for all of them now takes the colour of each variant. A replacement can also use its own vertex colours, and plants can differ a little from place to place. A mesh whose vertex colours the game does not use is never tinted, since the game may not even have filled them.
 - Options: added `rtx.replacementMeshVertexColor` and `rtx.replacementFoliageColorVariation` (0).
 - Commits: 1954ee1e7e7, 3ece05e3ce4.
 - Docs: [MeshReplacementTints.md](../documentation/MeshReplacementTints.md)
 - Tests: `test_vertex_color_tint.cpp`, `test_foliage_tint.cpp`.
+
+### Replacements come back at once when they are switched on in play
+`rtx.enableReplacementAssets`, `rtx.enableReplacementMeshes` and `rtx.enableReplacementMaterials` now have every captured draw translated again. Before, an object that was already described kept the game's own mesh until something else about it changed.
+- Commits: the commit that adds this entry.
 
 ### Light through leaves
 A cut-out surface can pass a share of the light that falls on it to its other side, in the colour of the leaf including its vertex colours. Leaves no longer select the slow kernels for layered materials or for shadows through glass.

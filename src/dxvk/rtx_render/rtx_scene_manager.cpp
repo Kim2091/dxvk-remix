@@ -1434,6 +1434,20 @@ namespace dxvk {
     return entry.composed;
   }
 
+  namespace {
+    // Returns whether the vertex colors are part of the color a draw gives its texture.
+    bool drawsVertexColor(const LegacyMaterialData& legacy) {
+      const bool first = legacy.textureColorArg1Source == RtTextureArgSource::VertexColor0;
+      const bool second = legacy.textureColorArg2Source == RtTextureArgSource::VertexColor0;
+      switch (legacy.textureColorOperation) {
+      case DxvkRtTextureOperation::Disable: return false;
+      case DxvkRtTextureOperation::SelectArg1: return first;
+      case DxvkRtTextureOperation::SelectArg2: return second;
+      default: return first || second;
+      }
+    }
+  }
+
   void SceneManager::applyReplacementColor(LegacyMaterialData& legacy, const MaterialData& material, const Vector3& place,
                                            const std::array<float, 3>& tint) {
     const auto multiplyFactor = [&legacy](const std::array<float, 3>& color) {
@@ -1446,7 +1460,8 @@ namespace dxvk {
       legacy.tFactor = factor;
       legacy.isTextureFactorBlend = true;
     };
-    if (tint != std::array<float, 3> { 1.f, 1.f, 1.f }) {
+    // The vertices can hold any color when the game's draw does not use it.
+    if (drawsVertexColor(legacy) && tint != std::array<float, 3> { 1.f, 1.f, 1.f }) {
       multiplyFactor(tint);
     }
     if (RtxOptions::replacementMeshVertexColor()) {
