@@ -167,6 +167,25 @@ namespace {
     require(translator::continuedDistanceSqr(last, now, true) < 0.f, "A batch of other trees took over the history.");
   }
 
+  void testStandsStill() {
+    using namespace dxvk;
+    const Vector3 minPos(-50.f, -10.f, 0.f);
+    const Vector3 maxPos(50.f, 10.f, 200.f);
+    Matrix4 place;
+    place[3] = Vector4(-70000.f, 20000.f, 8000.f, 1.f);
+    Matrix4 rounded = place;
+    rounded[3] = Vector4(-70000.3f, 20000.2f, 7999.9f, 1.f);
+    require(translator::standsStill(place, rounded, minPos, maxPos), "Rounding far from the origin counted as a move.");
+    Matrix4 moved = place;
+    moved[3] = Vector4(-70000.f, 20004.f, 8000.f, 1.f);
+    require(!translator::standsStill(place, moved, minPos, maxPos), "A move was taken for rounding.");
+    Matrix4 turned = place;
+    const float angle = 0.05f;
+    turned[0] = Vector4(std::cos(angle), std::sin(angle), 0.f, 0.f);
+    turned[1] = Vector4(-std::sin(angle), std::cos(angle), 0.f, 0.f);
+    require(!translator::standsStill(place, turned, minPos, maxPos), "A door that opens counted as still.");
+  }
+
   void testViewEye() {
     using namespace dxvk;
     const float c = std::cos(0.7f);
@@ -187,6 +206,7 @@ int main() {
     testCopiesFarFromTheirOccurrence();
     testBatchPlaces();
     testContinuedPlace();
+    testStandsStill();
     testViewEye();
   } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;

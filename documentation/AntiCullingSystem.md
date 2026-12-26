@@ -21,6 +21,17 @@ World-space captured draws:
 - The vertex shader of a captured draw holds its place, so its bounding box is tested where the shader draws it.
 - A mesh its shader draws at several places, such as a person posed by bones or a batch of plants, has no single box. It is dropped as soon as the game stops drawing it, so no one is left standing in an old pose.
 
+### Still objects drawn only every few frames
+
+Every draw costs processor time in the game and in Remix, also when nothing about it has changed. A mod or a wrapper that controls what the engine draws can save most of it: it draws an object that stands still only every few frames. [rtx.antiCulling.object.framesToKeepStillObjects](../RtxOptions.md) then keeps the object in the scene between two draws, in view or not. It counts from the frame of the last draw, so it has to be at least the number of frames from one draw to the next. It works without `rtx.antiCulling.object.enable`.
+
+- An object is kept when it is solid, has been drawn at least twice and did not move at its last draw. Rounding is no move.
+- Not kept are see-through draws, draws from vertex buffers that the game rewrites, skinned meshes, meshes their shader draws at several places, and draws of another camera, such as the weapon in the player's hands. The game has to draw them in every frame.
+- A draw can come back under a new identity, as after a change of its shader. The new object takes the place of the old one at once.
+- An object that the game removes stays for the rest of its frames. With 8 frames at 60 fps that is about a tenth of a second.
+- After a jump of the camera, a loading screen or a menu without a scene, draw everything for some frames.
+- The game's own picture has gaps in these frames. While nothing is path traced, everything has to be drawn, and so it has while an effect of the game reads the depth of the scene, such as depth of field. The runtime tells the game when to draw everything, see [RemixWorldAPI.md](RemixWorldAPI.md#objects-the-game-need-not-draw-in-every-frame).
+
 Debugging:
 Enable debugging view [Is Inside Frustum](../RtxOptions.md) or [rtx.debugView.debugViewIdx = 700](../src/dxvk/shaders/rtx/utility/debug_view_indices.h), green means inside frustum, red means outside. All pixels that the ray is not missing are expected to be green. Please report bug if find any artifacts or wrong results on the debugging view.
 

@@ -49,6 +49,7 @@
 #include "../translator/instance_matcher.h"
 #include "../translator/lifetime.h"
 #include "../translator/material_translator.h"
+#include "../translator/place_history.h"
 #include "../translator/placed_copies.h"
 #include "../translator/sky_rules.h"
 #include "d3d9_camera.h"
@@ -516,6 +517,11 @@ namespace dxvk {
           return std::memcmp(&a, &b, sizeof(Matrix4)) == 0;
         }
 
+        // Whether an object with these bounds is at the same place under both matrices, but for rounding.
+        bool samePlace(const Matrix4& last, const Matrix4& now, const AxisAlignedBoundingBox& bounds) {
+          return sameMatrix(last, now) || (bounds.isValid() && translator::standsStill(last, now, bounds.minPos, bounds.maxPos));
+        }
+
         // The vertex layout of a geometry, which stays the same while its vertex data changes.
         XXH64_hash_t layoutKey(const RasterGeometry& geometry) {
           const uint32_t layout[4] = { uint32_t(geometry.topology), uint32_t(geometry.indexBuffer.indexType()),
@@ -588,6 +594,7 @@ namespace dxvk {
           uint32_t lights = 0;
           uint32_t decalParts = 0;      // the replacement's decal instances (InstanceFeedback::decalParts)
           bool skinned = false;         // Never kept unseen (LifetimePolicy), as the tracker does for skinned instances
+          bool solid = false;           // translator::UnseenObject::solid
           bool nonMainCamera = false;   // Never kept unseen either (the anti-culling frustum is the main camera's)
           // A 3D-skybox object, described as a Main-camera entry. skyTransforms are its latest sky-camera transforms,
           // reprojected at every flush.
@@ -608,6 +615,8 @@ namespace dxvk {
         fast_unordered_map<Object> objects;
         // The objects the scene accepted this frame, for the pairing with the objects that went stale (endFrame).
         std::vector<uint64_t> createdThisFrame;
+        // The same objects by the mesh they draw, filled when an object that is kept asks for one (isDrawnAnew).
+        std::unordered_multimap<XXH64_hash_t, uint64_t> createdMeshes;
         // Objects whose scene entry has a merged pass (SceneInterface::setMergedPass).
         fast_unordered_set mergedPasses;
         // A draw of each fog state, which the backend makes a fog replacement material from (FrameInfo::fog).
@@ -694,6 +703,8 @@ namespace dxvk {
           uint64_t updated = 0;          // Objects described and built again in place
           uint64_t unchangedUpdates = 0; // Updates whose description matched the scene's, kept as they were
           uint64_t recreations = 0;      // new objects that took over the motion history of a stale object
+          uint64_t keptStill = 0;        // still objects the game did not draw this frame (framesToKeepStillObjects)
+          uint64_t drawnAnew = 0;        // kept objects replaced by a new object of the same mesh at the same place
           uint64_t hiddenUnseen = 0;     // stale objects hidden in the frame the game stopped drawing them
           uint64_t historyResets = 0;    // rebuilds of deforming geometry that lost its previous positions
           uint64_t historyJumps = 0;     // the resets for a draw that did not continue its geometry's last draw
@@ -938,6 +949,20 @@ namespace dxvk {
           }
         }
 
+        // The mesh hashes that a drawn object reports, and the graphs of its mesh replacement.
+        static void reportUse(frontend::SceneInterface& scene, uint64_t handle, const Object& object) {
+          scene.reportAssetUse(frontend::AssetUse::Mesh, object.assetHash);
+          if (object.legacyHash0 != 0) {
+            scene.reportAssetUse(frontend::AssetUse::Mesh, object.legacyHash0);
+          }
+          if (object.legacyHash1 != 0) {
+            scene.reportAssetUse(frontend::AssetUse::Mesh, object.legacyHash1);
+          }
+          if (object.replaced) {
+            scene.markDrawn(handle);
+          }
+        }
+
         // Hides the object until it is drawn again.
         void hideUnseen(frontend::SceneInterface& scene, uint64_t handle, Object& object) {
           if (!object.hiddenUnseen) {
@@ -952,10 +977,11 @@ namespace dxvk {
         // to be the same object under a new key, so it takes over the stale object's motion history. World-space captured
         // objects are compared by where their shader places them (translator::continuedDistanceSqr), and a change of the
         // vertex shader or a texture leaves the mesh and the place the same.
-        void retireStale(frontend::SceneInterface& scene, uint64_t handle, Object& object, uint32_t frame) {
+        // drawnAnew: isDrawnAnew found it.
+        void retireStale(frontend::SceneInterface& scene, uint64_t handle, Object& object, uint32_t frame, bool drawnAnew) {
           object.agedOut = true;
           hideUnseen(scene, handle, object);
-          if (object.frameLastSeen + 1 != frame) {
+          if (object.frameLastSeen + 1 != frame && !drawnAnew) {
             return;  // Not drawn in the last frame, so no draw of this frame continues it.
           }
           const Vector3 centre = (object.objectToWorld * Vector4(object.bounds.getCentroid(), 1.f)).xyz();
@@ -990,6 +1016,34 @@ namespace dxvk {
             totals.recreations++;
             createdThisFrame.erase(std::find(createdThisFrame.begin(), createdThisFrame.end(), best));
           }
+        }
+
+        // Whether a new object of this frame draws the mesh of an object that was not drawn, at the same place: the same
+        // object under a new key, as after a change of its shader. The new object is as old as the one it replaces, so it
+        // is kept like that one.
+        bool isDrawnAnew(const Object& object) {
+          if (object.placed.mesh == 0 || object.placed.places != 0 || createdThisFrame.empty()) {
+            return false;
+          }
+          if (createdMeshes.empty()) {
+            for (const uint64_t created : createdThisFrame) {
+              if (const auto found = objects.find(created); found != objects.end()) {
+                createdMeshes.emplace(found->second.placed.mesh, created);
+              }
+            }
+          }
+          const auto range = createdMeshes.equal_range(object.placed.mesh);
+          for (auto it = range.first; it != range.second; ++it) {
+            const auto found = objects.find(it->second);
+            if (found == objects.end() || found->second.releasing || found->second.placed.places != 0 ||
+                !samePlace(object.objectToWorld * object.vertexPlacement,
+                           found->second.objectToWorld * found->second.vertexPlacement, object.bounds)) {
+              continue;
+            }
+            found->second.frameCreated = std::min(found->second.frameCreated, object.frameCreated);
+            return true;
+          }
+          return false;
         }
 
         // The scene's copy of the object goes, with the lights and graphs of its mesh replacement.
@@ -1399,6 +1453,7 @@ namespace dxvk {
           // Geometry that changes between descriptions (skinned, dynamic / user-pointer data, or an object updated in
           // place) is owned by the entry.
           object.skinned = kept.getSkinningState().numBones > 0;
+          object.solid = !kept.getMaterialData().blendMode.enableBlending && !kept.dynamicSource;
           object.placedByShader = placedByShader;
           object.nonMainCamera = kept.cameraType != translator::CameraClass::Main;
           object.skybox3d = skybox;
@@ -1441,9 +1496,9 @@ namespace dxvk {
               // The scene's copy stays hidden through the rebuild, so the flush still has to show it.
               object.hiddenUnseen = previous->second.hiddenUnseen;
               // An update that moves the object counts as a move, so it is not anti-culled mid-motion.
-              const bool samePlace = sameMatrix(previous->second.objectToWorld, object.objectToWorld) &&
-                                     sameMatrix(previous->second.vertexPlacement, object.vertexPlacement);
-              object.frameMoved = samePlace ? previous->second.frameMoved : frame;
+              const bool still = samePlace(previous->second.objectToWorld * previous->second.vertexPlacement,
+                                           object.objectToWorld * object.vertexPlacement, object.bounds);
+              object.frameMoved = still ? previous->second.frameMoved : frame;
               totals.updated++;
             } else {
               totals.accepted++;
@@ -1838,8 +1893,10 @@ namespace dxvk {
             } else if (found != objects.end()) {
               // The lights of a mesh replacement follow the object.
               sceneInterface.setTransform(move.handle, move.objectToWorld);
+              if (!samePlace(found->second.objectToWorld, move.objectToWorld, found->second.bounds)) {
+                found->second.frameMoved = frame;
+              }
               found->second.objectToWorld = move.objectToWorld;
-              found->second.frameMoved = frame;
             }
           }
           // Decal order after this frame's builds (a rebuilt entry has taken its creation order meanwhile).
@@ -1867,17 +1924,7 @@ namespace dxvk {
               sceneInterface.setVisible(handle, true);
               object.hiddenUnseen = false;
             }
-            // The mesh hashes a per-frame draw reports.
-            sceneInterface.reportAssetUse(frontend::AssetUse::Mesh, object.assetHash);
-            if (object.legacyHash0 != 0) {
-              sceneInterface.reportAssetUse(frontend::AssetUse::Mesh, object.legacyHash0);
-            }
-            if (object.legacyHash1 != 0) {
-              sceneInterface.reportAssetUse(frontend::AssetUse::Mesh, object.legacyHash1);
-            }
-            if (object.replaced) {
-              sceneInterface.markDrawn(handle);
-            }
+            reportUse(sceneInterface, handle, object);
           }
           // An object drawn this frame without its merged pass is the first draw's alone again, as on the per-draw path.
           for (auto it = mergedPasses.begin(); it != mergedPasses.end();) {
@@ -1960,13 +2007,28 @@ namespace dxvk {
             unseen.objectToWorld = &object.objectToWorld;
             unseen.vertexPlacement = &object.vertexPlacement;
             unseen.severalPlaces = object.placed.places != 0;
-            if (!translator::LifetimePolicy::isStale(unseen, lifetime) || translator::LifetimePolicy::keepUnseen(unseen, lifetime)) {
+            unseen.solid = object.solid;
+            bool drawnAnew = false;
+            if (!translator::LifetimePolicy::isStale(unseen, lifetime)) {
               continue;
             }
+            if (translator::LifetimePolicy::keepUnseen(unseen, lifetime)) {
+              drawnAnew = isDrawnAnew(object);
+              if (!drawnAnew) {
+                // To the scene's other systems an object that is drawn only every few frames is there in all of them.
+                if (object.frameLastSeen + lifetime.framesToKeepStillObjects > frame) {
+                  reportUse(sceneInterface, handle, object);
+                  totals.keptStill++;
+                }
+                continue;
+              }
+              totals.drawnAnew++;
+            }
             requestRelease(handle, object, ReleaseReason::Aged);
-            retireStale(sceneInterface, handle, object, frame);
+            retireStale(sceneInterface, handle, object, frame, drawnAnew);
           }
           createdThisFrame.clear();
+          createdMeshes.clear();
           const frontend::HistoryStats history = sceneInterface.takeHistoryStats();
           totals.historyResets += history.resets;
           totals.historyJumps += history.jumps;
@@ -2004,6 +2066,7 @@ namespace dxvk {
               " mods ", totals.resetsBy[uint32_t(ResetReason::Mods)], ")", " reprepares=", totals.reprepares,
               " lightsCreated=", totals.lightsCreated, " updated=", totals.updated,
               " unchangedUpdates=", totals.unchangedUpdates, " recreations=", totals.recreations,
+              " keptStill=", totals.keptStill, " drawnAnew=", totals.drawnAnew,
               " verified=", totals.verified, " verifyMismatches=", totals.verifyMismatches,
               " skippedCaptureUpdates=", totals.skippedCaptureUpdates, " (updated from kept vertices: no copy ",
               totals.skippedUpdated[uint32_t(SkipMismatch::NoObject)], " description ",

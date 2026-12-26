@@ -922,6 +922,10 @@ namespace dxvk {
         RTX_OPTION("rtx.antiCulling.object", bool, hashInstanceWithBoundingBoxHash, true, "Hash instances with bounding box hash for object duplication check.\n Disable this when the game using primitive culling which may cause flickering.");
         // TODO: This should be a threshold of memory size
         RTX_OPTION("rtx.antiCulling.object", uint32_t, numObjectsToKeep, 10000, "The maximum number of RayTracing instances to keep when Anti-Culling is enabled.");
+        RTX_OPTION("rtx.antiCulling.object", uint32_t, framesToKeepStillObjects, 0,
+                   "How many frames a solid object that stands still stays in the scene, counted from the frame the game last drew it in, also while it is in view.\n"
+                   "For games, mods and wrappers that save time by drawing objects that do not change only every few frames. Set it to at least the number of frames between two draws.\n"
+                   "An object the game removes disappears that many frames later. 0 removes it at once.");
         RTX_OPTION("rtx.antiCulling.object", float, fovScale, 1.0f, "Scale applied to the FOV of Anti-Culling Frustum for matching the culling frustum in the original game.");
         RTX_OPTION("rtx.antiCulling.object", float, farPlaneScale, 10.0f, "Scale applied to the far plane for Anti-Culling Frustum for matching the culling frustum in the original game.");
       };
