@@ -3742,11 +3742,14 @@ namespace dxvk {
     }
 
     if (buildItemCount > 0) {
-      // Add a barrier needed for Micromap build reading the triangleArrayBuffer's and triangleIndexBuffer's
+      // The builds read what the bake wrote with compute shaders and the uploaded triangle arrays, and reuse the
+      // scratch memory of the last frame's builds. BLAS builds read the uploaded index buffers.
       {
         VkMemoryBarrier2 memoryBarrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, nullptr,
-          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-          VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT, VK_ACCESS_SHADER_READ_BIT };
+          VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT,
+          VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT,
+          VK_PIPELINE_STAGE_2_MICROMAP_BUILD_BIT_EXT | VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+          VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_MICROMAP_READ_BIT_EXT | VK_ACCESS_2_MICROMAP_WRITE_BIT_EXT };
         VkDependencyInfo dependencyInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 
         dependencyInfo.memoryBarrierCount = 1;
