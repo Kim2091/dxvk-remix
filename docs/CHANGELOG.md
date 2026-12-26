@@ -32,6 +32,11 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### Strong neon signs are as bright as the game shows them
+Games multiply the colour of a neon tube by a strength of 4 to 12, and the display cuts the result off at white. The cap for blended glow divided that strength out again, so such a sign had only about a fifth of its brightness. A blended glow above a set intensity is now brighter by the ratio and cut off at white in each channel. It is preset-independent, because it costs nothing.
+- Options: added `rtx.hostCalibration.emissiveBlendWhiteIntensity` (0, off).
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
 ### People are no longer measured as ground at every step
 With `rtx.materialProbe.bakeGround`, a mesh whose shader mixes several textures is measured to tell whether it is ground. A person's skin does, so every step and pose was read back and measured anew. A shape that faced down as well as up at three places in a row is now known to be a closed object and is not measured at its next places. Only surfaces that lie like ground get the height grid they are compared by, and filling that grid no longer recomputes its limits for every cell.
 - Measured: before the change, in a hall with 15 people, this work took 4.3 ms of the 17 ms frame on the command thread, which is the thread that limits the frame there (stack samples, laptop in quiet mode).

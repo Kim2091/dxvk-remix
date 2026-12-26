@@ -281,8 +281,9 @@ You see that it works in the debug view **Emissive Radiance**: what should glow 
 
 | Option | What it does | You see that it works |
 |---|---|---|
-| `rtx.hostCalibration.exposureRelativeEmissiveBlends`, `rtx.hostCalibration.emissiveBlendsFollowExposure` | Ties glowing effects to the exposure | Fire is as bright on the screen in a cellar as at noon |
+| `rtx.hostCalibration.exposureRelativeEmissiveBlends`, `rtx.hostCalibration.emissiveBlendsKeepShading`, `rtx.hostCalibration.emissiveBlendsFollowExposure` | Ties glowing effects to the exposure | Fire is as bright on the screen in a cellar as at noon |
 | `rtx.hostCalibration.emissiveBlendDisplayLevel` | How bright they are on the screen | Compare a fire with the original |
+| `rtx.hostCalibration.emissiveBlendWhiteIntensity` | Lets strong neon tubes and running lights be as bright as in the game. Use the value of `unlitColorIntensity`. | Neon on a roof at night is not a faint line |
 | `rtx.wboitAdditiveBlending` | Adds the light of an effect instead of covering what is behind it | Rain and dust are not dark against the sky |
 | `rtx.particles.skyLitGameParticles` | Lets the sky light dust and smoke | Smoke is not black in the shade |
 | `brightenedLayers` | Adds the colour a shader gives such a layer | Raindrops are visible |
@@ -615,6 +616,7 @@ rtx.worldSpaceCapture.unlitTextures = True
 rtx.worldSpaceCapture.unlitBrightLayers = True
 # Effects keep their brightness on the screen by day and by night.
 rtx.hostCalibration.exposureRelativeEmissiveBlends = True
+rtx.hostCalibration.emissiveBlendsKeepShading = True
 rtx.hostCalibration.emissiveBlendsFollowExposure = True
 rtx.hostCalibration.seenEmissiveDisplayLevel = 0.0625
 rtx.wboitAdditiveBlending = True
@@ -662,7 +664,8 @@ rtx.hostCalibration.lightsEv = -3
 rtx.suppressLightKeeping = True
 rtx.worldSpaceCapture.emissiveSamplers = GlowMap
 rtx.worldSpaceCapture.emissiveColorConstants = GlowColor
-# These three follow lightsEv.
+# These four follow lightsEv.
+rtx.hostCalibration.emissiveBlendWhiteIntensity = 64
 rtx.worldSpaceCapture.unlitColorIntensity = 64
 rtx.worldSpaceCapture.emissiveIntensity = 64
 rtx.worldSpaceCapture.materialGlowIntensity = 64

@@ -2201,6 +2201,8 @@ namespace dxvk {
     constants.emissiveBlendReferenceIntensity = HostCalibration::emissiveBlendsFollowExposure()
       ? RtxOptions::emissiveBlendOverrideEmissiveIntensity() * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale()
       : 0.0f;
+    constants.emissiveBlendWhiteIntensity = std::max(HostCalibration::emissiveBlendWhiteIntensity(), 0.0f) *
+      RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale();
     if (HostCalibration::exposureRelativeEmissiveBlends()) {
       const float exposure = PreExposure::trackedExposure();
       if (std::isfinite(exposure) && exposure > 0.0f) {

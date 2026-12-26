@@ -693,6 +693,9 @@ struct RaytraceArgs {
   // rtx.hostCalibration.emissiveBlendsFollowExposure: with emissiveBlendsKeepShading, the emissive intensity from which
   // a blended emitter's white is at emissiveBlendExposureScale, whether that brightens or dims it. 0 = only dimmed.
   float emissiveBlendReferenceIntensity;
+  // rtx.hostCalibration.emissiveBlendWhiteIntensity: with emissiveBlendsKeepShading, a blended emitter above this
+  // intensity is brighter by the ratio and cut off at white in each channel. 0 = off.
+  float emissiveBlendWhiteIntensity;
 
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.

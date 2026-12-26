@@ -26,6 +26,7 @@
 #include "d3d9_water_walls.h"
 #include "../dxvk/rtx_render/rtx_depth_check.h"
 #include "../dxvk/rtx_render/rtx_frontend_interface.h"
+#include "../dxvk/rtx_render/rtx_host_calibration.h"
 #include "../dxvk/rtx_render/rtx_option_layer.h"
 #include "../dxvk/rtx_render/rtx_perf_log.h"
 #include "../dxvk/rtx_render/rtx_scene_manager.h"
@@ -10917,8 +10918,10 @@ namespace dxvk {
       material.emissiveTexture = paint.sampler >= 0 ? material.getColorTexture() : TextureRef();
       material.shaderEmissionColor = Vector3(1.f);
       // The colour is a display value, so a dark one gives off far less light than its number says. A colour above white is a
-      // strength.
-      material.emissiveIntensity = (peak < 1.f ? std::pow(peak, 2.2f) : peak) * WorldSpaceCapture::unlitColorIntensity();
+      // strength, except where the renderer cuts it off at white itself. The limit fits the material's 16 bits.
+      static constexpr float kMostStrength = 512.f;
+      const bool display = peak < 1.f || (blended && !held && HostCalibration::emissiveBlendWhiteIntensity() > 0.f);
+      material.emissiveIntensity = (display ? std::min(std::pow(peak, 2.2f), kMostStrength) : peak) * WorldSpaceCapture::unlitColorIntensity();
       // The surface's combiner multiplies the emission by the vertex colour and by this tint. A blended draw's opacity can
       // be in the alpha (applyShaderOpacity).
       const uint32_t alpha = blended && material.textureAlphaArg2Source == RtTextureArgSource::TFactor ? material.tFactor & 0xff000000u : 0xff000000u;
