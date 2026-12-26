@@ -32,6 +32,11 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### A program can widen a lamp that stands inside a solid object
+Lamps of old games cast no shadows, so many stand inside the model they belong to and light nothing when ray traced. A program that knows which ones can now give such a point light a radius of its own through the `Falloff` field of its D3DLIGHT9. Its total strength stays the same.
+- Options: added `rtx.lightConversionPointLightRadiusFromFalloff` (default off).
+- Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
 ### Strong neon signs are as bright as the game shows them
 Games multiply the colour of a neon tube by a strength of 4 to 12, and the display cuts the result off at white. The cap for blended glow divided that strength out again, so such a sign had only about a fifth of its brightness. A blended glow above a set intensity is now brighter by the ratio and cut off at white in each channel. It is preset-independent, because it costs nothing.
 - Options: added `rtx.hostCalibration.emissiveBlendWhiteIntensity` (0, off).

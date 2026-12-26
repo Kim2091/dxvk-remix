@@ -709,6 +709,9 @@ namespace dxvk {
 
     output.m_position = originalPosition;
     output.m_Radius = LightManager::lightConversionSphereLightFixedRadius() * RtxOptions::sceneScale();
+    if (LightManager::lightConversionPointLightRadiusFromFalloff() && light.type == frontend::FixedFunctionLight::Type::Point && std::isfinite(light.falloff)) {
+      output.m_Radius = std::max(output.m_Radius, light.falloff);
+    }
     output.m_Intensity = LightUtils::calculateIntensity(light, output.m_Radius);
     output.m_Color = Vector3(light.diffuse.x, light.diffuse.y, light.diffuse.z) / originalBrightness;
 

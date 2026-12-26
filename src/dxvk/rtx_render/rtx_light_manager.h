@@ -426,6 +426,11 @@ private:
   RTX_OPTION("rtx", bool, calculateLightIntensityUsingLeastSquares, true, "Enable usage of least squares for approximating a light's falloff curve rather than a more basic single point approach. This will generally result in more accurate matching of the original application's custom light attenuation curves, especially with non physically based linear-style attenuation.");
   RTX_OPTION_ARGS("rtx", float, lightConversionSphereLightFixedRadius, 4.f, "The fixed radius in world units to use for legacy lights converted to sphere lights (currently point and spot lights will convert to sphere lights). Use caution with large light radii as many legacy lights will be placed close to geometry and intersect it, causing suboptimal light sampling performance or other visual artifacts (lights clipping through walls, etc).",
                   args.minValue = 0.0f);
+  RTX_OPTION("rtx", bool, lightConversionPointLightRadiusFromFalloff, false,
+             "Lets the program give a legacy point light a larger radius than rtx.lightConversionSphereLightFixedRadius: the Falloff field "
+             "of its D3DLIGHT9, in world units, which D3D9 itself uses only for spot lights. The light keeps its total strength. For a "
+             "game whose lights cast no shadows and can therefore be placed inside solid objects, which would otherwise keep all of "
+             "their light in. Leave it off for a program that writes other values into this field.");
   RTX_OPTION_ARGS("rtx", float, lightConversionDistantLightFixedIntensity, 1.0f, "The fixed intensity (in W/sr) to use for legacy lights converted to distant lights (currently directional lights will convert to distant lights).",
                   args.minValue = 0.0f);
   RTX_OPTION_ARGS("rtx", float, lightConversionDistantLightFixedAngle, 0.0349f, "The angular size in radians of the distant light source for legacy lights converted to distant lights. Set to ~2 degrees in radians by default. Should only be within the range [0, pi].",

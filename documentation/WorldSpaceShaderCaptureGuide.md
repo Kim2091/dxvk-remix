@@ -256,6 +256,7 @@ Find out how your game lights its world:
 - When the game or your proxy sends every lit lamp in every frame, set `rtx.suppressLightKeeping = True`. Otherwise Remix keeps lamps that were switched off, and a muzzle flash can stay for good. Leave it off with `rtx.lampLights.enable`.
 - `d3d9.maxEnabledLights` in `dxvk.conf` raises the limit of 8 lights at a time.
 - If lamp light is speckled in rooms where the sun cannot reach, set `rtx.di.distantLightVisibility = True`.
+- Lamps without shadows can stand inside solid things: in their own housing, in a barrel, in a block of the ceiling. Ray traced, such a lamp lights nothing. A proxy that sends the lamps can look at the shapes around each one and write how far out its light has to begin into the `Falloff` field of the light. With `rtx.lightConversionPointLightRadiusFromFalloff = True` the light gets this radius and keeps its strength.
 
 **Check it:** stand in a room, look where the light comes from, and compare with the original. Then switch a lamp off in the game: its light has to go.
 
@@ -557,6 +558,7 @@ Each mesh is in the capture once, under the hash its replacement is found by, wi
 | Night and cellars as bright as day | The exposure rises without limit | `rtx.autoExposure.halo.meanFloorEv`, `rtx.autoExposure.halo.maxEv` |
 | Nights are nearly black | The exposure cannot rise far enough | With the new sky: `rtx.autoExposure.halo.maxEv = 16`, then `rtx.atmosphere.nightGainStops`. With the game's own sky: `rtx.autoExposure.halo.maxEv` at about 8. |
 | A lamp keeps shining after it was switched off | Remix keeps old lights | `rtx.suppressLightKeeping` |
+| A room is dark although its lamps are sent | They stand inside solid things | `rtx.lightConversionPointLightRadiusFromFalloff`, with a proxy (step 6) |
 | Signs are pure white | Their glow is above what the screen can show | `rtx.hostCalibration.seenEmissiveDisplayLevel` |
 | Signs, screens and bulbs are dark | Remix does not know that they glow | Step 7 |
 | Smoke black in the shade, rain dark in front of the sky | Effects are lit and blended like solid paint | `rtx.particles.skyLitGameParticles`, `rtx.wboitAdditiveBlending` |
