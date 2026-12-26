@@ -1626,7 +1626,7 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
   const bool viewModelLayer = cb.viewModelEmissiveExposureScale > 0.0f && surface.isViewModel;
   if (cb.emissiveBlendExposureScale > 0.0f && surfaceIsBlendedEmitter(surface) && !viewModelLayer)
   {
-    const float cap = cb.emissiveBlendExposureScale * cb.preExposure;
+    float cap = cb.emissiveBlendExposureScale * cb.preExposure;
     if (cb.emissiveBlendsKeepShading)
     {
       const float intensity = float(opaqueSurfaceMaterial.emissiveIntensity);
@@ -1635,7 +1635,9 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
 
       if (cb.emissiveBlendWhiteIntensity > 0.0f && intensity > cb.emissiveBlendWhiteIntensity)
       {
-        emissiveRadiance = min(emissiveRadiance * (intensity / cb.emissiveBlendWhiteIntensity), vec3(cap));
+        const float strength = min(intensity / cb.emissiveBlendWhiteIntensity, cb.emissiveBlendMostStrength);
+        emissiveRadiance *= strength;
+        cap *= strength;
       }
     }
     const float peak = max(emissiveRadiance.r, max(emissiveRadiance.g, emissiveRadiance.b));

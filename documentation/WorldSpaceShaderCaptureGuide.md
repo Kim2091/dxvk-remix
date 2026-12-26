@@ -284,7 +284,7 @@ You see that it works in the debug view **Emissive Radiance**: what should glow 
 |---|---|---|
 | `rtx.hostCalibration.exposureRelativeEmissiveBlends`, `rtx.hostCalibration.emissiveBlendsKeepShading`, `rtx.hostCalibration.emissiveBlendsFollowExposure` | Ties glowing effects to the exposure | Fire is as bright on the screen in a cellar as at noon |
 | `rtx.hostCalibration.emissiveBlendDisplayLevel` | How bright they are on the screen | Compare a fire with the original |
-| `rtx.hostCalibration.emissiveBlendWhiteIntensity` | Lets strong neon tubes and running lights be as bright as in the game. Use the value of `unlitColorIntensity`. | Neon on a roof at night is not a faint line |
+| `rtx.hostCalibration.emissiveBlendWhiteIntensity`, `rtx.hostCalibration.emissiveBlendStrongDisplayLevel` | Lets strong neon tubes and running lights be as bright as in the game. Use the value of `unlitColorIntensity` for the first. The second is the level of the strongest. | Neon on a roof at night is not a faint line, and orange neon is orange |
 | `rtx.wboitAdditiveBlending` | Adds the light of an effect instead of covering what is behind it | Rain and dust are not dark against the sky |
 | `rtx.particles.skyLitGameParticles` | Lets the sky light dust and smoke | Smoke is not black in the shade |
 | `brightenedLayers` | Adds the colour a shader gives such a layer | Raindrops are visible |

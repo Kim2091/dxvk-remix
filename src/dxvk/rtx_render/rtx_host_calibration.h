@@ -54,11 +54,13 @@ namespace dxvk {
                "intensity of rtx.emissiveBlendOverrideEmissiveIntensity or more reaches the level, and a weaker one stays "
                "below it in proportion.");
     RTX_OPTION("rtx.hostCalibration", float, emissiveBlendWhiteIntensity, 0.0f,
-               "With emissiveBlendsKeepShading: the material emissive intensity at which a blended emitter shows its colours as "
-               "they are, so that white is at emissiveBlendDisplayLevel. A stronger emitter is brighter, and what goes above white "
-               "is cut off there in each colour channel, as on the display of a game that multiplies a neon sign's colour by its "
-               "strength. Without it such a sign is only as bright as one of strength 1, and its faint parts are lost. Set it to "
-               "rtx.worldSpaceCapture.unlitColorIntensity where that is used. 0 = off.");
+               "With emissiveBlendsKeepShading: the material emissive intensity at which a blended emitter's white is at "
+               "emissiveBlendDisplayLevel. A stronger emitter is brighter by the ratio, up to emissiveBlendStrongDisplayLevel, and "
+               "keeps its colour. Games draw neon signs with such strengths. Without it a sign is only as bright as one of "
+               "strength 1. Set it to rtx.worldSpaceCapture.unlitColorIntensity where that is used. 0 = off.");
+    RTX_OPTION("rtx.hostCalibration", float, emissiveBlendStrongDisplayLevel, 4.0f,
+               "With emissiveBlendWhiteIntensity: the exposed level, before tone mapping, that the white of the strongest blended "
+               "emitters reaches. Not lower than emissiveBlendDisplayLevel.");
 
     RTX_OPTION("rtx.hostCalibration", bool, exposureRelativeViewModelEmissive, false,
                "View model surfaces that glow (a first-person weapon's lights, a wrist computer's screen and lamps) glow "

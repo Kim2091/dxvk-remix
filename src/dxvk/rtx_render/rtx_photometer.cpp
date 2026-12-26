@@ -172,8 +172,11 @@ namespace dxvk {
                                   "to the level above, so a fire looks the same by day as at night. Needs the option above.");
     RemixGui::DragFloat("Effect intensity of white", &HostCalibration::emissiveBlendWhiteIntensityObject(), 0.1f, 0.0f, 1024.0f, "%.1f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendWhiteIntensity: a blended glow with a higher intensity than "
-                                  "this is brighter than the level above and is cut off at white, as strong neon signs are on "
-                                  "a game's own display. Needs \"Effects keep their shading\". 0 = off.");
+                                  "this is brighter than the level above, as strong neon signs are in a game's own picture. "
+                                  "Needs \"Effects keep their shading\". 0 = off.");
+    RemixGui::DragFloat("Strongest effect display level", &HostCalibration::emissiveBlendStrongDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendStrongDisplayLevel: how bright the white of the strongest "
+                                  "blended glow gets. Needs the option above.");
     RemixGui::DragFloat("Seen glow display level", &HostCalibration::seenEmissiveDisplayLevelObject(), 0.001f, 0.0f, 16.0f, "%.4f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.seenEmissiveDisplayLevel: how bright solid glowing surfaces (lit "
                                   "signs, lamps, screens) look to the camera at most, at emissive intensity 1. The light "

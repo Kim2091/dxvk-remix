@@ -10918,7 +10918,7 @@ namespace dxvk {
       material.emissiveTexture = paint.sampler >= 0 ? material.getColorTexture() : TextureRef();
       material.shaderEmissionColor = Vector3(1.f);
       // The colour is a display value, so a dark one gives off far less light than its number says. A colour above white is a
-      // strength, except where the renderer cuts it off at white itself. The limit fits the material's 16 bits.
+      // strength, except where the renderer limits the strength itself. The limit fits the material's 16 bits.
       static constexpr float kMostStrength = 512.f;
       const bool display = peak < 1.f || (blended && !held && HostCalibration::emissiveBlendWhiteIntensity() > 0.f);
       material.emissiveIntensity = (display ? std::min(std::pow(peak, 2.2f), kMostStrength) : peak) * WorldSpaceCapture::unlitColorIntensity();

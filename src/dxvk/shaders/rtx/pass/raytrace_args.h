@@ -694,8 +694,9 @@ struct RaytraceArgs {
   // a blended emitter's white is at emissiveBlendExposureScale, whether that brightens or dims it. 0 = only dimmed.
   float emissiveBlendReferenceIntensity;
   // rtx.hostCalibration.emissiveBlendWhiteIntensity: with emissiveBlendsKeepShading, a blended emitter above this
-  // intensity is brighter by the ratio and cut off at white in each channel. 0 = off.
+  // intensity is brighter by the ratio, at most by emissiveBlendMostStrength. 0 = off.
   float emissiveBlendWhiteIntensity;
+  float emissiveBlendMostStrength;
 
   // rtx.culledSheetShadowDistance: a one-sided sheet that the camera looks through casts no shadow on a surface it sees at
   // most this far behind the sheet (traceVisibilityRay). 0 = off.

@@ -2203,6 +2203,8 @@ namespace dxvk {
       : 0.0f;
     constants.emissiveBlendWhiteIntensity = std::max(HostCalibration::emissiveBlendWhiteIntensity(), 0.0f) *
       RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale();
+    constants.emissiveBlendMostStrength =
+      std::max(HostCalibration::emissiveBlendStrongDisplayLevel() / std::max(HostCalibration::emissiveBlendDisplayLevel(), 1e-4f), 1.0f);
     if (HostCalibration::exposureRelativeEmissiveBlends()) {
       const float exposure = PreExposure::trackedExposure();
       if (std::isfinite(exposure) && exposure > 0.0f) {
