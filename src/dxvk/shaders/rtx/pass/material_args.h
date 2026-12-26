@@ -54,6 +54,8 @@ struct OpaqueMaterialArgs {
   uint energyConservingBsdfMode = 0;
   // The energy-conserving BSDF's diffuse roughness as a fraction of the perceptual specular roughness.
   float energyConservingBsdfDiffuseRoughnessScale = 0.f;
+  // rtx.opaqueMaterial.fullReflectivityAlbedo, 0: off.
+  float fullReflectivityAlbedo = 0.f;
   // rtx.hexTiling: the cells per repeat of the texture (0 turns the effect off), and the packed HEX_TILING_SETTINGS_*
   // (hex_tiling.h).
   float hexTilingCellsPerUnit = 0.f;
@@ -66,7 +68,6 @@ struct OpaqueMaterialArgs {
   float specularMetalGlossLow = 0.f;
   float specularMetalGlossHigh = 0.f;
   uint pad0 = 0;
-  uint pad1 = 0;
 };
 
 struct TranslucentMaterialArgs {
@@ -262,9 +263,16 @@ struct OpaqueMaterialOptions {
   RTX_OPTION("rtx.opaqueMaterial", float, specularMetalGlossHigh, 0.0f,
              "The gloss (spec/gloss map green, 0 to 1) at or above which a metal-from-specular texel stays fully metal. See rtx.opaqueMaterial.specularMetalGlossLow. 0 turns the gloss band off.");
 
+  RTX_OPTION("rtx.opaqueMaterial", float, fullReflectivityAlbedo, 0.f,
+             "The base color from which a non-metal reflects fully. Below it, the base reflectivity (F0) falls with the square of the base color's brightest channel (linear, 0 to 1), so very dark paint turns matte. 0: off.\n"
+             "For games that paint grass, asphalt or roofs so dark (about 0.02) that the usual 4 % reflection covers their color with white. 0.06 gives such paint about a tenth of the reflection and leaves base colors of 0.06 and more unchanged.\n"
+             "Turn on rtx.opaqueMaterial.grazingFollowsBaseReflectivity too, so the reflection at grazing angles falls as well. Glass and water are not opaque materials and keep their reflections. Black glossy objects lose theirs.\n"
+             "Applies to game, replacement and baked terrain materials. Metals are unchanged.");
+
 public:
   static void fillShaderParams(OpaqueMaterialArgs& args) {
     args.albedoScale = albedoScale();
+    args.fullReflectivityAlbedo = std::clamp(fullReflectivityAlbedo(), 0.0f, 1.0f);
     args.albedoBias = albedoBias();
     args.roughnessScale = roughnessScale();
     args.roughnessBias = roughnessBias();
