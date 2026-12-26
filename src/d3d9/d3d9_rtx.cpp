@@ -7054,9 +7054,13 @@ namespace dxvk {
       : reinterpret_cast<uint64_t>(vertexContext[0].pVBO);
     const uint64_t sourceVersion = indexContext.ibo != nullptr
       ? indexContext.ibo->remixContentVersion : vertexContext[0].pVBO->remixContentVersion;
+    // Copies of one skinned model share their index range and often their placement. Their first bones tell them apart.
+    const DxsoCtab::Constant* pBones = vertexPlan().pBones;
+    const uint64_t bones = pBones != nullptr
+      ? XXH3_64bits(&d3d9State().vsConsts.fConsts[pBones->registerIndex], boneKeyRegisters(*pBones) * sizeof(Vector4)) : 0;
     const uint64_t parts[] = { source, sourceVersion,
       uint64_t(indexContext.indexType), uint64_t(int64_t(drawContext.BaseVertexIndex)), drawContext.StartIndex,
-      drawContext.PrimitiveCount, uint64_t(drawContext.PrimitiveType), place };
+      drawContext.PrimitiveCount, uint64_t(drawContext.PrimitiveType), place, bones };
     return m_shaderLightingSurfaces[mixInstances(XXH3_64bits(parts, sizeof(parts)), vertexContext)];
   }
 

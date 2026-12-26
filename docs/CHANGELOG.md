@@ -66,6 +66,12 @@ A skinned mesh captured in world space took its place from the first constant th
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 - Tests: `test_shader_matrix.cpp`, `test_capture_plan.cpp`.
 
+### Characters that share a model all keep their textures
+In a room lit by many lamps, a game can draw the light of its characters first and multiply their textures over it afterwards. The passes of all characters with the same mesh, such as hands, counted as passes over one surface, so only the first character got the texture and the mesh was missing from the others. The first bones now tell the characters apart.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), "Normal samplers and repeated lighting passes"
+
 ### Skinned characters no longer wear a sheet of the game's fog
 With `rtx.worldSpaceCapture.skipDistanceFog`, the fog pass of a skinned mesh was not recognized as fog, because the bone weights of its vertices reach its output. The path tracer showed it as a see-through layer in the fog's color over the character. Bone weights and indices now count as part of the position.
 - Options: none.

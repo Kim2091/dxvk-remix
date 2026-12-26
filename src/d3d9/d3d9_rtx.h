@@ -2078,7 +2078,7 @@ namespace dxvk {
       };
       fast_unordered_map<ShaderLightingSurface> m_shaderLightingSurfaces;
       // The entry of the surface a draw lies on. Multipass layouts can bind different vertex streams for the same index
-      // range, so the index range names the surface. place is the draw's placementKey.
+      // range, so the index range names the surface, with the bones of a skinned mesh. place is the draw's placementKey.
       ShaderLightingSurface& shaderLightingSurface(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
                                                    const DrawContext& drawContext, XXH64_hash_t place);
       uint32_t m_shaderLightLogFrames = 0;
