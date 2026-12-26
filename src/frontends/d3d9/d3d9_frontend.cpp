@@ -2751,6 +2751,7 @@ namespace dxvk {
           query.uniqueDistanceSqr = RtxOptions::getUniqueObjectDistanceSqr();
           query.reach = in.reach;
           query.restFrames = RtxOptions::AntiCulling::Object::framesToKeepStillObjects();
+          std::copy(std::begin(in.axes), std::end(in.axes), std::begin(query.axes));
           const float tight = skinPairBound(in.skinRadius, 0.f);
           query.otherMaterialDistanceSqr = tight * tight;
           query.staleDistanceSqr = (in.flags & translator::DrawInputs::kSkinned) ? tight * tight : RtxOptions::getUniqueObjectDistanceSqr();

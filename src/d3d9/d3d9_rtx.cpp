@@ -17533,6 +17533,9 @@ namespace dxvk {
       // The captured positions are written on the GPU after this, so the buffer still holds another draw's.
       in.anchor = m_worldSpaceDraw.placement[3].xyz();
       placeKnown = !isIdentityExact(m_worldSpaceDraw.placement);
+      for (uint32_t i = 0; i < 3 && placeKnown; ++i) {
+        in.axes[i] = m_worldSpaceDraw.placement[i].xyz();
+      }
       const Vector3 eye = translator::viewEye(camera.worldToView);
       if (!placeKnown && !m_worldSpaceDraw.stableRegisters.empty()) {
         places.pPlaces = m_worldSpaceDraw.stableRegisters.data();

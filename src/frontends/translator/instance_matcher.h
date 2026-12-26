@@ -59,6 +59,9 @@ namespace dxvk {
         // that no draw took yet can belong to another copy. It applies to draws with a finite reach: the draw takes the slot
         // at its own place before any other, whatever its material, and no slot of an earlier frame beyond its reach.
         uint32_t restFrames = 0;
+        // The object's axes at its place (DrawInputs::axes), or zero when they are not known. With restFrames, copies of a
+        // mesh with one position and different axes are different objects.
+        Vector3 axes[3];
         // The mesh of the draw whatever its shader (DrawInputs::meshKey), or 0 when it is not known. With restFrames, a draw
         // without a slot at its place, where a slot of the same mesh under another key was drawn in the last restFrames
         // frames but not in this one, is a still object whose shader changed, and takes a new slot that stands still.
@@ -134,7 +137,10 @@ namespace dxvk {
         Vector3 velocity;           // the move between its last two draws in consecutive frames (zero otherwise)
         XXH64_hash_t signature = 0;
         XXH64_hash_t material = 0;  // the material identity of its last prepared draw (0 = not known)
+        Vector3 axes[3];            // Query::axes of its last draw
         bool still = false;         // its object did not move between its last two draws in consecutive frames
+        bool turning = false;       // the axes changed between its last two draws
+        bool drawnTwice = false;    // turning is known
         uint32_t lastFrame = 0;     // the slot is taken in this frame when lastFrame equals it
         // The lists the slot is in (0 = none): by key, content and signature when it has a content, and by those and the
         // position.
@@ -150,6 +156,14 @@ namespace dxvk {
       // every slot of its key, unless the key has more than kSearchLimit.
       static constexpr uint32_t kWindow = 32;
       static constexpr uint32_t kSearchLimit = 256;
+
+      // Whether the draw has the axes of the slot's last draw, but for rounding. Also true when they do not matter or are
+      // not known.
+      static bool sameAxes(const PositionSlot& slot, const Query& query);
+
+      // Whether the draw's axes show that a slot at its place holds another copy of the mesh. An object that turns keeps
+      // its slot.
+      static bool otherCopy(const PositionSlot& slot, const Query& query, uint32_t frame);
 
       // Whether the object of a slot was drawn in one of the last restFrames frames at the draw's place, but for rounding.
       static bool stoodAt(const PositionSlot& slot, const Vector3& position, const Query& query, uint32_t frame);

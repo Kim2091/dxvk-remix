@@ -58,12 +58,18 @@ namespace dxvk {
         const auto exact = m_exactSlots.find(exactKey);
         if (exact != m_exactSlots.end()) {
           const std::vector<uint32_t>& slots = exact->second;
-          if (occurrence < slots.size() && atPosition(slots[occurrence])) {
+          if (occurrence < slots.size() && atPosition(slots[occurrence]) && sameAxes(known[slots[occurrence]], query)) {
             chosen = slots[occurrence];
           } else {
             for (const uint32_t slot : slots) {
-              if (atPosition(slot)) {
+              if (!atPosition(slot) || otherCopy(known[slot], query, frame)) {
+                continue;
+              }
+              const bool same = sameAxes(known[slot], query);
+              if (chosen == ~0u || same) {
                 chosen = slot;
+              }
+              if (same) {
                 break;
               }
             }
@@ -104,9 +110,11 @@ namespace dxvk {
       const bool rests = query.restFrames != 0 && std::isfinite(query.reach) && !query.positionUnknown;
       bool standsHere = false;
       if (chosen == ~0u && rests) {
+        const auto rank = [&](uint32_t slot) {
+          return (sameAxes(known[slot], query) ? 2 : 0) + (sameMaterialAs(slot) ? 1 : 0);
+        };
         for (uint32_t slot = 0; slot < count; ++slot) {
-          if (claimable(slot) && stoodAt(known[slot], position, query, frame) &&
-              (chosen == ~0u || (sameMaterialAs(slot) && !sameMaterialAs(chosen)))) {
+          if (claimable(slot) && stoodAt(known[slot], position, query, frame) && (chosen == ~0u || rank(slot) > rank(chosen))) {
             chosen = slot;
           }
         }
@@ -159,6 +167,9 @@ namespace dxvk {
               continue;
             }
             if ((known[slot].still || (rests && !recent)) && distance > query.reach * query.reach) {
+              continue;
+            }
+            if (otherCopy(known[slot], query, frame)) {
               continue;
             }
             const uint32_t offset = slot > index ? slot - index : index - slot;
@@ -232,6 +243,9 @@ namespace dxvk {
         taken.still |= standsHere;
         taken.position = position;
       }
+      taken.turning = query.reused && !sameAxes(taken, query);
+      taken.drawnTwice = query.reused;
+      std::copy(std::begin(query.axes), std::end(query.axes), std::begin(taken.axes));
       taken.signature = signature;
       if (query.material != 0 || !query.reused) {
         taken.material = query.material;
@@ -255,8 +269,37 @@ namespace dxvk {
       return slotKey(groupKey, chosen);
     }
 
+    namespace {
+      // The largest difference between two sets of axes, as a share of the length of the second set's. Zero without axes.
+      float axesDifference(const Vector3 (&a)[3], const Vector3 (&b)[3]) {
+        float largest = 0.f;
+        for (uint32_t i = 0; i < 3; ++i) {
+          const float lengths = lengthSqr(b[i]);
+          if (lengthSqr(a[i]) == 0.f || !(lengths > 0.f)) {
+            return 0.f;
+          }
+          largest = std::max(largest, lengthSqr(a[i] - b[i]) / lengths);
+        }
+        return std::sqrt(largest);
+      }
+    }
+
+    bool InstanceMatcher::sameAxes(const PositionSlot& slot, const Query& query) {
+      constexpr float kRounding = 1e-3f;
+      return query.restFrames == 0 || axesDifference(slot.axes, query.axes) <= kRounding;
+    }
+
+    bool InstanceMatcher::otherCopy(const PositionSlot& slot, const Query& query, uint32_t frame) {
+      // An object that starts to turn stays far below this in one frame, about eleven degrees.
+      constexpr float kStartTurn = 0.2f;
+      if (query.restFrames == 0 || slot.turning || (!slot.drawnTwice && slot.lastFrame + 1 == frame)) {
+        return false;
+      }
+      return axesDifference(slot.axes, query.axes) > kStartTurn;
+    }
+
     bool InstanceMatcher::stoodAt(const PositionSlot& slot, const Vector3& position, const Query& query, uint32_t frame) {
-      if (!slot.valid || frame - slot.lastFrame > query.restFrames) {
+      if (!slot.valid || frame - slot.lastFrame > query.restFrames || otherCopy(slot, query, frame)) {
         return false;
       }
       // A place worked out from the game's camera matrices is off by a few float steps of the larger of its distances from
