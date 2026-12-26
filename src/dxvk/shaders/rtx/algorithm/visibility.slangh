@@ -50,6 +50,9 @@ static const uint visibilityModeSimpleCutouts = (1 << 8);
 // With visibilityModeAccurateHitDistance, the closest-hit search is only kept while cb.shadowRayFirstHitSubsurface is 0.
 // The diffusion-profile subsurface shadow rays set it: their callers read only hasOpaqueHit and the attenuation.
 static const uint visibilityModeAccurateHitDistanceOptionalSubsurface = (1 << 9);
+// The ray starts at a surface that a camera ray has hit, so a sheet that the camera looks through does not occlude it
+// (cb.culledSheetShadowDistance).
+static const uint visibilityModeFromCameraSurface = (1 << 10);
 
 // Alpha-tests visibility rays at a fixed coarse footprint (rtx.shadowRays.coarseAlphaMip).
 // cb.shadowRayAlphaGradient is 1 / rtx.shadowRays.alphaMipTargetResolution. A UV-space gradient of that length makes
@@ -339,6 +342,33 @@ static uint g_lightSamplingStatsAlphaCommits = 0;
 static uint g_lightSamplingStatsPartialHits = 0;
 #endif
 
+// Returns true when an opaque triangle lies between a point that the camera sees and the camera, at most `reach` from the point.
+// The camera ray has culled that triangle, so it is the back of a one-sided sheet.
+bool visibilityCameraLooksThroughSheet(vec3 position, float reach, uint8_t rayMask, bool usePreviousTLAS)
+{
+  const vec3 toCamera = cameraGetWorldPosition(cb.camera) - position;
+  const float cameraDistance = length(toCamera);
+
+  RayDesc sheetRay;
+  sheetRay.Origin = position;
+  sheetRay.Direction = toCamera / max(cameraDistance, 1e-6f);
+  sheetRay.TMin = 0.0f;
+  sheetRay.TMax = min(reach, cameraDistance);
+
+  const uint rayFlags = RAY_FLAG_CULL_NON_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH;
+  RayQuery<0> rayQuery = RayQuery<0>();
+  if (usePreviousTLAS)
+  {
+    rayQuery.TraceRayInline(previousTopLevelAS, rayFlags, rayMask, sheetRay);
+  }
+  else
+  {
+    rayQuery.TraceRayInline(topLevelAS, rayFlags, rayMask, sheetRay);
+  }
+  rayQuery.Proceed();
+  return rayQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
 VisibilityResult traceVisibilityRay<let VisibilityMode : uint>(
   Ray visibilityRay,
   uint8_t rayMask, uint8_t expectedRayPortalIndex, PortalSpace2BitsType rayOriginPortalSpace,
@@ -400,6 +430,9 @@ VisibilityResult traceVisibilityRay<let VisibilityMode : uint>(
       ? 0
       : RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
   }
+
+  // How much of the ray's start is left out because of a sheet that the camera looks through.
+  float skippedDistance = 0.0f;
 
   while (true)
   {
@@ -503,11 +536,23 @@ VisibilityResult traceVisibilityRay<let VisibilityMode : uint>(
 
     if (rayQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
+      if ((VisibilityMode & visibilityModeFromCameraSurface) && skippedDistance == 0.0f && portalIntersectionT == 0.0f &&
+          rayQuery.CommittedRayT() < cb.culledSheetShadowDistance && !hasRayOriginatedFromViewModel &&
+          visibilityCameraLooksThroughSheet(visibilityRay.origin, cb.culledSheetShadowDistance, rayMask, usePreviousTLAS))
+      {
+        skippedDistance = cb.culledSheetShadowDistance;
+        visibilityRay.origin += visibilityRay.direction * skippedDistance;
+        visibilityRay.tMax = max(visibilityRay.tMax - skippedDistance, 0.0f);
+        visibilityRay.coneRadius += visibilityRay.spreadAngle * skippedDistance;
+        result.attenuation = vec3(1.0f);
+        continue;
+      }
+
       if (clearOpaqueHitAttenuation)
       {
         result.attenuation = vec3(0.0f);
       }
-      result.hitDistance = rayQuery.CommittedRayT();
+      result.hitDistance = rayQuery.CommittedRayT() + skippedDistance;
       result.hasOpaqueHit = true;
 
       // If we already went through a portal, add the path segment before the portal

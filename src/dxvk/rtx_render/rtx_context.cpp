@@ -2262,6 +2262,7 @@ namespace dxvk {
     constants.isLastCompositeOutputValid = restirGI.isActive() && restirGI.getLastCompositeOutput().matchesWriteFrameIdx(frameIdx - 1);
     constants.isZUp = RtxOptions::zUp();
     constants.enableCullingSecondaryRays = RtxOptions::enableCullingInSecondaryRays();
+    constants.culledSheetShadowDistance = RtxOptions::culledSheetShadowDistance();
 
     constants.domeLightArgs = getSceneManager().getLightManager().getDomeLightArgs();
     constants.domeLightArgs.radiance = constants.domeLightArgs.radiance * PreExposure::get();  // pre-exposure

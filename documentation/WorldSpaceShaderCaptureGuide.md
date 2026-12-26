@@ -559,6 +559,7 @@ Each mesh is in the capture once, under the hash its replacement is found by, wi
 | Nights are nearly black | The exposure cannot rise far enough | With the new sky: `rtx.autoExposure.halo.maxEv = 16`, then `rtx.atmosphere.nightGainStops`. With the game's own sky: `rtx.autoExposure.halo.maxEv` at about 8. |
 | A lamp keeps shining after it was switched off | Remix keeps old lights | `rtx.suppressLightKeeping` |
 | A room is dark although its lamps are sent | They stand inside solid things | `rtx.lightConversionPointLightRadiusFromFalloff`, with a proxy (step 6) |
+| A panel, a sign or a door is pure black | Two one-sided sheets face each other, and the near one shadows the far one | `rtx.culledSheetShadowDistance`, a few times the gap |
 | Signs are pure white | Their glow is above what the screen can show | `rtx.hostCalibration.seenEmissiveDisplayLevel` |
 | Signs, screens and bulbs are dark | Remix does not know that they glow | Step 7 |
 | Smoke black in the shade, rain dark in front of the sky | Effects are lit and blended like solid paint | `rtx.particles.skyLitGameParticles`, `rtx.wboitAdditiveBlending` |

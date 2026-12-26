@@ -697,6 +697,10 @@ struct RaytraceArgs {
   // intensity is brighter by the ratio and cut off at white in each channel. 0 = off.
   float emissiveBlendWhiteIntensity;
 
+  // rtx.culledSheetShadowDistance: a one-sided sheet that the camera looks through casts no shadow on a surface it sees at
+  // most this far behind the sheet (traceVisibilityRay). 0 = off.
+  float culledSheetShadowDistance;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };

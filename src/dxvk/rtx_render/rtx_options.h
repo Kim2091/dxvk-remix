@@ -1261,6 +1261,12 @@ namespace dxvk {
                "Turn it on when stains, posters or other see-through layers show from behind in places where the original game hides them.\n"
                "Needs triangle culling. Objects that the game draws two-sided keep both sides.");
     RTX_OPTION("rtx", bool, enableCullingInSecondaryRays, false, "Enable front/backface culling for opaque objects. Objects with alpha blend or alpha test are not culled.  Only applies in secondary rays, defaults to off.  Generally helps with light bleeding from objects that aren't watertight.");
+    RTX_OPTION_ARGS("rtx", float, culledSheetShadowDistance, 0.0f,
+                    "How near, in world units, a one-sided surface that the camera looks through from behind has to be in front of a "
+                    "surface to cast no shadow on it. Some games build a panel from two sheets that face each other, and from either side "
+                    "the far sheet shows through the back of the near one. With shadows from the near sheet the far one is black. Set it to "
+                    "a few times the gap between such sheets. 0 = these sheets cast shadows like any other surface.",
+                    args.minValue = 0.0f);
     RTX_OPTION("rtx", bool, enableEmissiveBlendModeTranslation, true, "Treat incoming semi/additive D3D blend modes as emissive.");
     RTX_OPTION("rtx", bool, enableEmissiveBlendEmissiveOverride, true, "Override typical material emissive information on draw calls with any emissive blending modes to emulate their original look more accurately.");
     RTX_OPTION_ARGS("rtx", float, emissiveBlendOverrideEmissiveIntensity, 0.2f, "The emissive intensity to use when the emissive blend override is enabled. Adjust this if particles for example look overly bright globally.",

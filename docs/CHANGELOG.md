@@ -32,6 +32,11 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### Panels built from two facing sheets are no longer black
+Some games build a door panel or a sign from two one-sided sheets that face each other, so that each side shows the far sheet through the back of the near one. The camera ray culled the near sheet, but its shadow kept all light from the far one, which was then pure black. When a shadow ray is blocked close to a surface that the camera sees, the runtime now looks whether a sheet lies between that surface and the camera, and leaves its shadow out.
+- Options: added `rtx.culledSheetShadowDistance` (0, off).
+- Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
 ### A program can widen a lamp that stands inside a solid object
 Lamps of old games cast no shadows, so many stand inside the model they belong to and light nothing when ray traced. A program that knows which ones can now give such a point light a radius of its own through the `Falloff` field of its D3DLIGHT9. Its total strength stays the same.
 - Options: added `rtx.lightConversionPointLightRadiusFromFalloff` (default off).

@@ -5494,6 +5494,7 @@ namespace dxvk {
       RemixGui::Checkbox("Enable Triangle Culling (Globally)", &RtxOptions::enableCullingObject());
       RemixGui::Checkbox("Enable Triangle Culling (Alpha Blended Objects)", &RtxOptions::enableCullingOfBlendedObjectsObject());
       RemixGui::Checkbox("Enable Triangle Culling (Override Secondary Rays)", &RtxOptions::enableCullingInSecondaryRaysObject());
+      RemixGui::DragFloat("No Shadows From Sheets Seen Through, Up To", &RtxOptions::culledSheetShadowDistanceObject(), 0.05f, 0.0f, 100.0f, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::Separator();
       RemixGui::DragInt("Min Prims in Dynamic BLAS", &RtxOptions::minPrimsInDynamicBLASObject(), 1.f, 100, 0);
       RemixGui::DragInt("Max Prims in Merged BLAS", &RtxOptions::maxPrimsInMergedBLASObject(), 1.f, 100, 0);
