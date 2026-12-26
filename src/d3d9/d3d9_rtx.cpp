@@ -2501,6 +2501,7 @@ namespace dxvk {
     m_worldSpaceFrameKeys.clear();
 
 #if REMIX_D3D9_FRONTEND
+    restCaptures();
     m_captureInputsPrevious.swap(m_captureInputsCurrent);
     logCaptureReuse();
     endUnchangedDrawsFrame();
@@ -7744,6 +7745,9 @@ namespace dxvk {
                                                      : captureInputsKey(indexContext, vertexContext, drawContext);
       if (inputs != kEmptyHash) {
         const XXH64_hash_t slot = m_reuseDraw.active ? m_reuseDraw.slot : captureSlotKey(vertexContext, drawContext);
+        if (!m_reuseDraw.active) {
+          wakeCaptures(slot);
+        }
         // A draw whose camera-relative fit failed takes its slot's last vertices whatever its inputs, which still hold
         // the camera the fit failed with.
         const bool keep = m_worldSpaceDraw.keepAfterFailedFit;
@@ -7784,6 +7788,9 @@ namespace dxvk {
           m_worldSpaceDraw.hiddenSetKey = readable ? XXH3_64bits(parts, sizeof(parts)) | 1 : 0;
         }
         pSlot->inputs = slotInputs;
+        pSlot->slot = slot;
+        pSlot->snapshot = UINT32_MAX;
+        pSlot->lastFrame = m_d3d9FrameIndex;
         pSlot->vertices = keptVertices;
         pSlot->relativeFit = m_worldSpaceDraw.relativeFit;
         if (m_worldSpaceDraw.relativeFit) {
@@ -14788,6 +14795,7 @@ namespace dxvk {
       m_reuseDraw.slot = captureSlotKey(vertexContext, drawContext);
     }
     m_reuseDraw.active = true;
+    wakeCaptures(m_reuseDraw.slot);
     const auto previous = m_reuseSnapshotsPrevious.find(m_reuseDraw.slot);
     Facts facts;
     facts.slotKnown = previous != m_reuseSnapshotsPrevious.end() && !previous->second.empty();
@@ -15855,6 +15863,9 @@ namespace dxvk {
     }
     std::vector<Snapshot>& copies = m_reuseSnapshotsCurrent[m_reuseDraw.slot];
     if (copies.size() < kMaxReuseCopies) {
+      if (const auto entry = m_captureInputsCurrent.find(m_worldSpaceDraw.captureSlot); entry != m_captureInputsCurrent.end()) {
+        entry->second.snapshot = uint32_t(copies.size());
+      }
       copies.push_back(std::move(m_reuseDraw.snapshot));
     }
     if (!WorldSpaceCapture::logRecaptureRegisters()) {
@@ -16743,23 +16754,62 @@ namespace dxvk {
     return true;
   }
 
-  void D3D9Rtx::restoreUnchangedDraw(const UnchangedDraw& draw) {
-    m_captureInputsPrevious.try_emplace(draw.entry, draw.capture);
-    if (!draw.snapshot.has_value()) {
-      return;
-    }
-    std::vector<capture_reuse::Snapshot>& copies = m_reuseSnapshotsPrevious[draw.slot];
-    const bool known = std::any_of(copies.begin(), copies.end(), [&](const capture_reuse::Snapshot& copy) {
-      return copy.rest == draw.snapshot->rest && copy.registers == draw.snapshot->registers;
+  uint32_t D3D9Rtx::addPreviousSnapshot(XXH64_hash_t slot, const capture_reuse::Snapshot& snapshot) {
+    std::vector<capture_reuse::Snapshot>& copies = m_reuseSnapshotsPrevious[slot];
+    const auto known = std::find_if(copies.begin(), copies.end(), [&](const capture_reuse::Snapshot& copy) {
+      return copy.rest == snapshot.rest && copy.registers == snapshot.registers;
     });
-    if (known) {
-      return;
+    if (known != copies.end()) {
+      return uint32_t(known - copies.begin());
     }
     if (copies.size() < kMaxReuseCopies) {
-      copies.push_back(*draw.snapshot);
+      copies.push_back(snapshot);
     } else {
-      copies.back() = *draw.snapshot;
+      copies.back() = snapshot;
     }
+    return uint32_t(copies.size() - 1);
+  }
+
+  void D3D9Rtx::restoreUnchangedDraw(const UnchangedDraw& draw) {
+    const auto [entry, added] = m_captureInputsPrevious.try_emplace(draw.entry, draw.capture);
+    if (draw.snapshot.has_value()) {
+      const uint32_t snapshot = addPreviousSnapshot(draw.slot, *draw.snapshot);
+      if (added) {
+        entry->second.snapshot = snapshot;
+      }
+    }
+  }
+
+  void D3D9Rtx::restCaptures() {
+    const uint32_t frames = RtxOptions::AntiCulling::Object::framesToKeepStillObjects();
+    if (frames == 0) {
+      m_restingCaptures.clear();
+      return;
+    }
+    for (auto& [entry, capture] : m_captureInputsPrevious) {
+      if (!capture.vertices.defined() || m_d3d9FrameIndex - capture.lastFrame > frames || m_captureInputsCurrent.count(entry) != 0) {
+        continue;
+      }
+      RestingCapture resting;
+      const auto copies = m_reuseSnapshotsPrevious.find(capture.slot);
+      if (copies != m_reuseSnapshotsPrevious.end() && capture.snapshot < copies->second.size()) {
+        resting.snapshot = copies->second[capture.snapshot];
+      }
+      const XXH64_hash_t slot = capture.slot;
+      const uint32_t lastFrame = capture.lastFrame;
+      resting.slot = std::move(capture);
+      m_restingCaptures.rest(slot, { entry, lastFrame, std::move(resting) });
+    }
+    m_restingCaptures.endFrame(m_d3d9FrameIndex, frames);
+  }
+
+  void D3D9Rtx::wakeCaptures(XXH64_hash_t slot) {
+    m_restingCaptures.wake(slot, [&](capture_reuse::RestingCaptures<RestingCapture>::Copy&& copy) {
+      const auto [entry, added] = m_captureInputsPrevious.try_emplace(copy.entry, std::move(copy.capture.slot));
+      if (added) {
+        entry->second.snapshot = copy.capture.snapshot.has_value() ? addPreviousSnapshot(slot, *copy.capture.snapshot) : UINT32_MAX;
+      }
+    });
   }
 
   bool D3D9Rtx::skipUnchangedDraw(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],

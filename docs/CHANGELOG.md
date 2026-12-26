@@ -38,7 +38,7 @@ Some games tint their finished picture for every place and weather, and with `rt
 - Docs: [RemixGradeAPI.md](../documentation/RemixGradeAPI.md)
 
 ### Still objects need not be drawn in every frame
-A mod or a wrapper that controls what the engine draws can now draw objects that stand still only every few frames. The scene keeps them in between, also in view, so neither the game nor Remix spends time on draws that change nothing. The runtime tells the game while its picture is not path traced and everything has to be drawn (`__world.framesToKeepStillObjects`). The option saves time without a change of the picture, so the graphics presets leave it alone.
+A mod or a wrapper that controls what the engine draws can now draw objects that stand still only every few frames. The scene keeps them in between, also in view, so neither the game nor Remix spends time on draws that change nothing. Captured vertices last as long as the objects, so nothing is captured anew when an object is drawn again. The runtime tells the game while its picture is not path traced and everything has to be drawn (`__world.framesToKeepStillObjects`). The option saves time without a change of the picture, so the graphics presets leave it alone.
 - Options: added `rtx.antiCulling.object.framesToKeepStillObjects` (0, off).
 - Docs: [AntiCullingSystem.md](../documentation/AntiCullingSystem.md), [RemixWorldAPI.md](../documentation/RemixWorldAPI.md)
 

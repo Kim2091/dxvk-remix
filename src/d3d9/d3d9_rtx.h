@@ -3772,6 +3772,10 @@ namespace dxvk {
       Matrix4 placement;
       uint32_t tagFirst = 0;
       uint32_t tagCount = 0;
+      // The slot, the draw's snapshot among the slot's copies, and the last frame that drew it, for restCaptures.
+      XXH64_hash_t slot = kEmptyHash;
+      uint32_t snapshot = UINT32_MAX;
+      uint32_t lastFrame = 0;
     };
     // The current draw's streams and range, for resolveRelativeClip to find the draw's slot.
     const VertexContext* m_slotVertices = nullptr;
@@ -3782,6 +3786,18 @@ namespace dxvk {
     // By entry: the slot alone, or with rtx.worldSpaceCapture.keepEveryCopy the slot and the copy's inputs (captureEntryKey).
     fast_frame_map<CaptureSlot> m_captureInputsCurrent;
     fast_frame_map<CaptureSlot> m_captureInputsPrevious;
+    // A capture that no draw of the last frame used, with its snapshot.
+    struct RestingCapture {
+      CaptureSlot slot;
+      std::optional<capture_reuse::Snapshot> snapshot;
+    };
+    capture_reuse::RestingCaptures<RestingCapture> m_restingCaptures;
+    // Lays the last frame's captures that this frame did not draw aside, for as long as the scene keeps still objects.
+    void restCaptures();
+    // Takes the captures of a slot up again, as if the last frame had drawn them.
+    void wakeCaptures(XXH64_hash_t slot);
+    // Adds a snapshot to the last frame's copies of a slot. Returns its index.
+    uint32_t addPreviousSnapshot(XXH64_hash_t slot, const capture_reuse::Snapshot& snapshot);
     // With rtx.worldSpaceCapture.keepEveryCopy: by slot, the entry of the copy drawn last, which a failed fit takes.
     fast_frame_map<XXH64_hash_t> m_captureLatestCurrent;
     fast_frame_map<XXH64_hash_t> m_captureLatestPrevious;

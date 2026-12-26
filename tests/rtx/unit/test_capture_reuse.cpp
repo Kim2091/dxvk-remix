@@ -540,6 +540,29 @@ namespace {
     require(consecutiveVertices(0, 0, 4).empty(), "A mesh without vertices has none.");
   }
 
+  void testRestingCaptures() {
+    RestingCaptures<int> resting;
+    std::vector<std::pair<uint64_t, int>> woken;
+    const auto take = [&](RestingCaptures<int>::Copy&& copy) { woken.push_back({ copy.entry, copy.capture }); };
+    constexpr uint32_t kFrames = 10;
+    resting.rest(1, { 11, 100, 7 });
+    resting.rest(1, { 12, 100, 8 });
+    resting.rest(2, { 21, 104, 9 });
+    resting.endFrame(100, kFrames);
+    require(resting.size() == 3, "A copy that rests is forgotten at once.");
+    resting.wake(3, take);
+    require(woken.empty(), "A slot without copies hands some out.");
+    resting.wake(1, take);
+    require(woken.size() == 2 && woken[0].first == 11 && woken[0].second == 7 && woken[1].first == 12 && resting.size() == 1,
+            "A slot does not hand out its own copies.");
+    resting.wake(1, take);
+    require(woken.size() == 2, "A copy is handed out twice.");
+    resting.endFrame(104 + kFrames, kFrames);
+    require(resting.size() == 1, "A copy is forgotten while the scene keeps the object.");
+    resting.endFrame(105 + kFrames, kFrames);
+    require(resting.size() == 0, "A copy that no draw takes up again is never forgotten.");
+  }
+
   void testDroppedCaptures() {
     DroppedCaptures dropped;
     require(!dropped.takeAgain(1), "A capture that was not dropped needs nothing from the scene.");
@@ -678,6 +701,7 @@ int main() {
     testFullTestBudget();
     testFullTestParts();
     testDroppedCaptures();
+    testRestingCaptures();
     testFullTest();
     testFormatRegisterList();
     testDeclaredStreams();
