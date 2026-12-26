@@ -1,5 +1,5 @@
 // The constants, the refresh rule and the pass rules of draws that need no preparation (d3d9_unchanged_draw.h), for
-// rtx.worldSpaceCapture.skipUnchangedDraws.
+// rtx.worldSpaceCapture.skipUnchangedDraws, and the render states that tell draws apart (d3d9_used_render_states.h).
 
 #include <algorithm>
 #include <cstdint>
@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../../../src/d3d9/d3d9_unchanged_draw.h"
+#include "../../../src/d3d9/d3d9_used_render_states.h"
 
 namespace {
   using namespace dxvk::unchanged_draw;
@@ -137,6 +138,36 @@ namespace {
     }
     require(names.size() == size_t(Reason::Count) && names.count("unknown") == 0, "every outcome has a name of its own");
   }
+
+  void testUsedRenderStates() {
+    std::array<DWORD, D3DRS_BLENDOPALPHA + 1> states = {};
+    states[D3DRS_CULLMODE] = D3DCULL_CW;
+    states[D3DRS_SRCBLEND] = D3DBLEND_SRCALPHA;
+    states[D3DRS_DESTBLEND] = D3DBLEND_ONE;
+    states[D3DRS_SRCBLENDALPHA] = D3DBLEND_ONE;
+    states[D3DRS_ALPHAREF] = 128;
+    states[D3DRS_FOGCOLOR] = 0xff808080;
+    states[D3DRS_STENCILREF] = 3;
+    auto others = states;
+    others[D3DRS_SRCBLEND] = D3DBLEND_ONE;
+    others[D3DRS_ALPHAREF] = 10;
+    others[D3DRS_FOGCOLOR] = 0;
+    others[D3DRS_STENCILREF] = 0;
+    require(dxvk::usedRenderStates(states) == dxvk::usedRenderStates(others), "states of features that are off tell no draws apart");
+    require(dxvk::usedRenderStates(states)[D3DRS_CULLMODE] == D3DCULL_CW, "the other states stay");
+
+    for (const D3DRENDERSTATETYPE enable : { D3DRS_ALPHATESTENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_FOGENABLE, D3DRS_STENCILENABLE }) {
+      auto a = states;
+      auto b = others;
+      a[enable] = b[enable] = TRUE;
+      require(dxvk::usedRenderStates(a) != dxvk::usedRenderStates(b), "the states of a feature that is on tell draws apart");
+    }
+
+    states[D3DRS_ALPHABLENDENABLE] = TRUE;
+    require(dxvk::usedRenderStates(states)[D3DRS_SRCBLENDALPHA] == 0, "without a separate alpha blend its factors have no effect");
+    states[D3DRS_SEPARATEALPHABLENDENABLE] = TRUE;
+    require(dxvk::usedRenderStates(states)[D3DRS_SRCBLENDALPHA] == D3DBLEND_ONE, "a separate alpha blend has its own factors");
+  }
 }
 
 int main() {
@@ -147,6 +178,7 @@ int main() {
     testRefresh();
     testPasses();
     testAccount();
+    testUsedRenderStates();
   } catch (const std::exception& e) {
     std::cerr << "FAILED: " << e.what() << std::endl;
     return 1;

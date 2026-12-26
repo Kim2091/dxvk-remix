@@ -22,6 +22,7 @@
 #include "d3d9_draw_list.h"
 #include "d3d9_shader_light.h"
 #include "d3d9_shader_matrix.h"
+#include "d3d9_used_render_states.h"
 #include "d3d9_water_walls.h"
 #include "../dxvk/rtx_render/rtx_depth_check.h"
 #include "../dxvk/rtx_render/rtx_frontend_interface.h"
@@ -3611,7 +3612,7 @@ namespace dxvk {
     }
     const uint64_t surface = m_worldSpaceDraw.surface;
     m_activeDrawCallState.identitySurface = surface;
-    const auto& rs = d3d9State().renderStates;
+    const auto rs = usedRenderStates(d3d9State().renderStates);
     const RasterGeometry& geometry = m_activeDrawCallState.getGeometryData();
     const LegacyMaterialData& material = m_activeDrawCallState.getMaterialData();
     const uint32_t albedo = findAlbedoStage();
@@ -11280,7 +11281,8 @@ namespace dxvk {
     layer.madeLit = layer.alphaBlend && WorldSpaceCapture::litPremultipliedLayers() && rs[D3DRS_SRCBLEND] == D3DBLEND_ONE;
     layer.baked = m_activeDrawCallState.groundRatio.active || m_activeDrawCallState.keepsBakedGround;
     // A baked layer's material has no blend of its own, so a premultiplied layer that was not lit counts too.
-    layer.alphaBlend = layer.alphaBlend || (layer.baked && rs[D3DRS_BLENDOP] == D3DBLENDOP_ADD && rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA &&
+    layer.alphaBlend = layer.alphaBlend || (layer.baked && rs[D3DRS_ALPHABLENDENABLE] && rs[D3DRS_BLENDOP] == D3DBLENDOP_ADD &&
+                                           rs[D3DRS_DESTBLEND] == D3DBLEND_INVSRCALPHA &&
                                            (rs[D3DRS_SRCBLEND] == D3DBLEND_ONE || rs[D3DRS_SRCBLEND] == D3DBLEND_SRCALPHA));
     layer.particle = m_activeDrawCallState.categories.test(InstanceCategories::Particle);
     const auto candidate = m_groundSurfaces.find(m_worldSpaceDraw.surface);
@@ -14638,7 +14640,7 @@ namespace dxvk {
                                   pTexture->remixUploads };
       mix(parts);
     }
-    const auto& rs = d3d9State().renderStates;
+    const auto rs = usedRenderStates(d3d9State().renderStates);
     constexpr D3DRENDERSTATETYPE kStates[] = {
       D3DRS_ALPHABLENDENABLE, D3DRS_SRCBLEND, D3DRS_DESTBLEND, D3DRS_BLENDOP, D3DRS_SEPARATEALPHABLENDENABLE,
       D3DRS_SRCBLENDALPHA, D3DRS_DESTBLENDALPHA, D3DRS_BLENDOPALPHA, D3DRS_ALPHATESTENABLE, D3DRS_ALPHAREF, D3DRS_ALPHAFUNC,
@@ -16361,7 +16363,8 @@ namespace dxvk {
     };
     static_assert(sizeof(misc) == 48, "no implicit padding");
     h = XXH3_64bits_withSeed(&misc, sizeof(misc), h);
-    h = XXH3_64bits_withSeed(s.renderStates.data(), sizeof(s.renderStates), h);
+    const auto renderStates = usedRenderStates(s.renderStates);
+    h = XXH3_64bits_withSeed(renderStates.data(), sizeof(renderStates), h);
     h = XXH3_64bits_withSeed(s.textureStages.data(), sizeof(s.textureStages), h);
     h = XXH3_64bits_withSeed(&s.material, sizeof(s.material), h);
     // Vertex capture: the VS constants in use and the matrices the capture constants invert (fillFrontendIdentity).
@@ -16609,7 +16612,8 @@ namespace dxvk {
       key = XXH3_64bits_withSeed(s.samplerStates[stage].data(), sizeof(s.samplerStates[stage]), key);
     }
     key = XXH3_64bits_withSeed(parts.data(), count * sizeof(uint64_t), key);
-    key = XXH3_64bits_withSeed(s.renderStates.data(), sizeof(s.renderStates), key);
+    const auto renderStates = usedRenderStates(s.renderStates);
+    key = XXH3_64bits_withSeed(renderStates.data(), sizeof(renderStates), key);
     key = XXH3_64bits_withSeed(s.textureStages.data(), sizeof(s.textureStages), key);
     key = XXH3_64bits_withSeed(&s.material, sizeof(s.material), key);
     static_assert(D3DTS_TEXTURE7 == D3DTS_TEXTURE0 + 7);

@@ -42,6 +42,11 @@ A mod or a wrapper that controls what the engine draws can now draw objects that
 - Options: added `rtx.antiCulling.object.framesToKeepStillObjects` (0, off).
 - Docs: [AntiCullingSystem.md](../documentation/AntiCullingSystem.md), [RemixWorldAPI.md](../documentation/RemixWorldAPI.md)
 
+### An object keeps its identity when the draws before it change
+A draw was told apart from others also by render states that have no effect on it, such as the reference of an alpha test that is off or the factors of a blend that is off. An application leaves these as an earlier draw set them, so an object got a new identity, and lost its history, whenever another draw came before it. The same states made the baked ground count as changed, and it was painted again in almost every frame. Only states with an effect count now.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_unchanged_draw.cpp`.
+
 ### HDR output through the game's own screen effects
 With `rtx.worldSpaceCapture.gameScreenEffects` the ray traced image passes through render targets of the game. Their 8-bit formats cut off everything brighter than the white of a page, so an HDR screen showed highlights of ordinary range. While HDR output is on, render targets of the screen's size now hold a 16-bit float image. The game still sees its own format, and what it reads back or uploads is converted. In one test scene at night the brightest lamps went from 460 to 2,130 nits.
 
