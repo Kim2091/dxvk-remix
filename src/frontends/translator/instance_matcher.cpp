@@ -86,7 +86,7 @@ namespace dxvk {
             const float maxDistanceSqr = std::min(query.uniqueDistanceSqr, query.maxDistanceSqr);
             float best = std::numeric_limits<float>::infinity();
             for (const uint32_t slot : sameContent->second) {
-              if (!claimable(slot) || !sameMaterialAs(slot)) {
+              if (!claimable(slot) || !sameMaterialAs(slot) || otherCopy(known[slot], query, frame)) {
                 continue;
               }
               const float distance = lengthSqr(known[slot].position - position);
@@ -290,12 +290,16 @@ namespace dxvk {
     }
 
     bool InstanceMatcher::otherCopy(const PositionSlot& slot, const Query& query, uint32_t frame) {
-      // An object that starts to turn stays far below this in one frame, about eleven degrees.
+      // In one frame, an object that starts to turn stays far below eleven degrees, and one that spins below forty.
+      // The parts of a round thing are mostly an eighth of a turn or more apart.
       constexpr float kStartTurn = 0.2f;
-      if (query.restFrames == 0 || slot.turning || (!slot.drawnTwice && slot.lastFrame + 1 == frame)) {
+      constexpr float kFastTurn = 0.7f;
+      if (query.restFrames == 0) {
         return false;
       }
-      return axesDifference(slot.axes, query.axes) > kStartTurn;
+      // The game draws an object that turns in every frame.
+      const bool mayTurn = slot.lastFrame + 1 == frame && (slot.turning || !slot.drawnTwice);
+      return axesDifference(slot.axes, query.axes) > (mayTurn ? kFastTurn : kStartTurn);
     }
 
     bool InstanceMatcher::stoodAt(const PositionSlot& slot, const Vector3& position, const Query& query, uint32_t frame) {
