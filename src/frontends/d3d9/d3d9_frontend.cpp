@@ -2359,9 +2359,13 @@ namespace dxvk {
         // Skinned lifecycle lines written in this log interval.
         static constexpr uint32_t kSkinEventLinesPerInterval = 40;
         uint32_t skinEventLines = 0;
-        // rtx.d3d9v2.log: the draws of an interval that found no object of an earlier frame, with the reason.
-        static constexpr uint32_t kNewObjectLinesPerInterval = 24;
-        uint32_t newObjectLines = 0;
+        // rtx.d3d9v2.log: the draws of an interval that found no object of an earlier frame, by shaders, texture and
+        // triangle count, with a recent example of each.
+        struct NewObjects {
+          uint32_t count = 0;
+          std::string example;
+        };
+        std::unordered_map<XXH64_hash_t, NewObjects> newObjects;
 
         // Why draws of objects the scene does not own were not handed over, per class. A draw counts once in every class
         // it is in (not exclusive). Collected only while rtx.d3d9v2.log is on.
@@ -2621,7 +2625,7 @@ namespace dxvk {
           current.clear();
           totals = Totals();
           skinEventLines = 0;
-          newObjectLines = 0;
+          newObjects.clear();
           frames = 0;
         }
 
@@ -2726,10 +2730,47 @@ namespace dxvk {
             Logger::info(str::format("[D3D9v2] notEligible (per frame, a draw counts in each class it is in):", notEligibleLine));
           }
           logChangedParts(frames);
+          logNewObjects();
           totals = Totals();
           skinEventLines = 0;
-          newObjectLines = 0;
           frames = 0;
+        }
+
+        // Counts a draw that found no object of an earlier frame. The example is renewed each time the count has doubled.
+        void noteNewObject(const translator::DrawInputs& in, const PreparedState* prepared, XXH64_hash_t objectKey,
+                           const Vector3& position, const translator::InstanceMatcher::Query& match) {
+          const XXH64_hash_t texture = prepared != nullptr ? prepared->colorTextureHash : 0;
+          const uint64_t group[4] = { in.vsBytecode, in.psBytecode, texture, in.primitiveCount };
+          NewObjects& entry = newObjects[XXH3_64bits(group, sizeof(group))];
+          ++entry.count;
+          if ((entry.count & (entry.count - 1)) != 0) {
+            return;
+          }
+          const auto nearest = objects.find(match.nearestKey);
+          const std::string changes = nearest != objects.end() && nearest->second.pLogged != nullptr && prepared != nullptr
+            ? str::format(", material changes ", materialChanges(nearest->second.loggedMaterialParts, prepared->materialParts))
+            : std::string();
+          entry.example = str::format("vs 0x", std::hex, in.vsBytecode, " ps 0x", in.psBytecode, " texture 0x", texture, " key 0x", objectKey,
+                                      std::dec, in.usesCoarseKey() ? " (by content)" : "", " triangles ", in.primitiveCount, " at (",
+                                      position.x, ", ", position.y, ", ", position.z, "), reach ", match.reach, ": ", match.knownSlots,
+                                      " known, nearest ", match.nearestDistance, " away, drawn ", match.nearestAge, " frames ago",
+                                      match.nearestStill ? ", stood still" : "", changes);
+        }
+
+        // One line for each of the largest groups of new objects in the interval.
+        void logNewObjects() {
+          constexpr size_t kShown = 24;
+          std::vector<const NewObjects*> groups;
+          for (const auto& [key, entry] : newObjects) {
+            groups.push_back(&entry);
+          }
+          std::sort(groups.begin(), groups.end(), [](const NewObjects* a, const NewObjects* b) {
+            return a->count != b->count ? a->count > b->count : a->example < b->example;
+          });
+          for (size_t i = 0; i < std::min(groups.size(), kShown); ++i) {
+            Logger::info(str::format("[D3D9v2] newObject ", groups[i]->count, "x: ", groups[i]->example));
+          }
+          newObjects.clear();
         }
 
         void dropHandle(Object& object) {
@@ -3426,20 +3467,10 @@ namespace dxvk {
           SlotQuery slotMatch = slotQuery(in);
           slotMatch.mesh = keys.mesh;
           if (!early) {
-            slotMatch.explain = D3D9V2Options::log() && newObjectLines < kNewObjectLinesPerInterval;
+            slotMatch.explain = D3D9V2Options::log();
             key = lookupNearest(objectKey, skinned ? in.skinPosition : position, keys.signature, slotMatch);
             if (slotMatch.explain && !slotMatch.reused) {
-              ++newObjectLines;
-              const auto nearest = objects.find(slotMatch.nearestKey);
-              const std::string changes = nearest != objects.end() && nearest->second.pLogged != nullptr && prepared != nullptr
-                ? str::format(", material changes ", materialChanges(nearest->second.loggedMaterialParts, prepared->materialParts))
-                : std::string();
-              Logger::info(str::format("[D3D9v2] newObject: vs 0x", std::hex, in.vsBytecode, " ps 0x", in.psBytecode, " texture 0x",
-                                       prepared != nullptr ? prepared->colorTextureHash : 0, " key 0x", objectKey, std::dec,
-                                       in.usesCoarseKey() ? " (by content)" : "", " triangles ", in.primitiveCount, " at (", position.x, ", ",
-                                       position.y, ", ", position.z, "), reach ", slotMatch.reach, ": ", slotMatch.knownSlots,
-                                       " known, nearest ", slotMatch.nearestDistance, " away, drawn ", slotMatch.nearestAge,
-                                       " frames ago", slotMatch.nearestStill ? ", stood still" : "", changes));
+              noteNewObject(in, prepared, objectKey, position, slotMatch);
             }
           }
           if (drawKey != 0) {
