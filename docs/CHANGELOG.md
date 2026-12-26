@@ -66,6 +66,13 @@ A skinned mesh captured in world space took its place from the first constant th
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 - Tests: `test_shader_matrix.cpp`, `test_capture_plan.cpp`.
 
+### Skinned characters no longer wear a sheet of the game's fog
+With `rtx.worldSpaceCapture.skipDistanceFog`, the fog pass of a skinned mesh was not recognized as fog, because the bone weights of its vertices reach its output. The path tracer showed it as a see-through layer in the fog's color over the character. Bone weights and indices now count as part of the position.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_cutout.cpp`.
+
 ### Fog and reflection passes over people are left out before they are prepared
 With `rtx.worldSpaceCapture.skipUnchangedDraws`, a pass that ends before ray tracing is left out once it is known how it ends. That did not cover distance fog, untextured passes that multiply the picture and untextured passes over a textured mesh, nor any pass of a skinned mesh. These are now left out as well.
 - Options: none.

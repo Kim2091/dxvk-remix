@@ -585,7 +585,7 @@ With `rtx.worldSpaceCapture.skipDistanceFog`, a blended untextured pass that onl
 
 1. The draw blends and writes no depth.
 2. No texture sample reaches oC0.
-3. Every pixel shader input that reaches oC0's colour or alpha is a vertex shader output computed from the vertex position and constants only. No normal, tangent, texture coordinate or vertex colour input reaches it, so window glass that fades with the view angle, decals and vertex-colour tints stay.
+3. Every pixel shader input that reaches oC0's colour or alpha is a vertex shader output computed from the vertex position and constants only. The bone weights and indices of a skinned mesh count as part of its position when the position reaches the same output. No normal, tangent, texture coordinate or vertex colour input reaches it, so window glass that fades with the view angle, decals and vertex-colour tints stay.
 4. oC0's alpha reads at least one such input, so it falls off with the world position.
 
 `analyzeInputReach` follows every instruction of each shader without looking at values and records which input semantics and samplers can reach each output, lane by lane for per-component instructions and across all lanes for the others (dot products, matrix products, samples). A shader with flow control or predication is not followed, and the pass stays. The colour may also read position-derived inputs, as a height fog colour lerped by height does. Nothing requires the fog pass to share a mesh with a ray traced surface, since world fog is often drawn as whole terrain tiles. Each vertex and pixel shader pair is judged once and logged once, with the blend and the rule a kept pair breaks. Only draws with `autoDetect` are checked.
