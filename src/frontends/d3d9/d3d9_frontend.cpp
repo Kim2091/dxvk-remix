@@ -2750,6 +2750,7 @@ namespace dxvk {
           query.material = in.material;
           query.uniqueDistanceSqr = RtxOptions::getUniqueObjectDistanceSqr();
           query.reach = in.reach;
+          query.restFrames = RtxOptions::AntiCulling::Object::framesToKeepStillObjects();
           const float tight = skinPairBound(in.skinRadius, 0.f);
           query.otherMaterialDistanceSqr = tight * tight;
           query.staleDistanceSqr = (in.flags & translator::DrawInputs::kSkinned) ? tight * tight : RtxOptions::getUniqueObjectDistanceSqr();
@@ -3374,6 +3375,7 @@ namespace dxvk {
           const bool early = pending.valid && pending.objectKey == objectKey;
           XXH64_hash_t key = pending.key;
           SlotQuery slotMatch = slotQuery(in);
+          slotMatch.mesh = keys.mesh;
           if (!early) {
             slotMatch.explain = D3D9V2Options::log() && newObjectLines < kNewObjectLinesPerInterval;
             key = lookupNearest(objectKey, skinned ? in.skinPosition : position, keys.signature, slotMatch);

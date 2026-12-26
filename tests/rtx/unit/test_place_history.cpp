@@ -106,6 +106,94 @@ namespace {
     }
   }
 
+  // One draw of a mesh whose still copies the game draws only every few frames.
+  XXH64_hash_t matchResting(dxvk::translator::InstanceMatcher& matcher, uint32_t frame, const dxvk::Vector3& place, uint64_t shader = 1,
+                            uint64_t material = 7) {
+    using namespace dxvk;
+    translator::InstanceMatcher::Query query;
+    query.material = material;
+    query.uniqueDistanceSqr = 300.f * 300.f;
+    query.staleDistanceSqr = query.uniqueDistanceSqr;
+    query.reach = translator::startReach(place, Vector3(0.f, 0.f, 0.f));
+    query.restFrames = 10;
+    query.mesh = 99;
+    return matcher.match(shader, place, material, query, frame);
+  }
+
+  bool allDifferent(std::vector<XXH64_hash_t> keys) {
+    std::sort(keys.begin(), keys.end());
+    return std::adjacent_find(keys.begin(), keys.end()) == keys.end();
+  }
+
+  // The panels of a ceiling, each drawn in one of eight frames, while the camera turns: the light of other lamps gives them
+  // another vertex shader, which each gets at its own draw.
+  void testRestingCopiesChangeTheirShader() {
+    using namespace dxvk;
+    constexpr uint32_t kCount = 48;
+    std::vector<Vector3> panels;
+    for (uint32_t i = 0; i < kCount; ++i) {
+      panels.push_back(Vector3(4096.f + 46.f * (i % 8), 2048.f + 46.f * (i / 8), 6400.f));
+    }
+    translator::InstanceMatcher matcher;
+    uint32_t frame = 1;
+    for (; frame <= 10; ++frame) {
+      for (const Vector3& panel : panels) {
+        matchResting(matcher, frame, panel);
+      }
+      matcher.endFrame();
+    }
+    for (const uint64_t shader : { 1u, 2u, 3u, 1u }) {
+      std::vector<XXH64_hash_t> first(kCount);
+      for (uint32_t round = 0; round < 4; ++round) {
+        for (uint32_t turn = 0; turn < 8; ++turn, ++frame) {
+          for (uint32_t i = turn; i < kCount; i += 8) {
+            // The camera's rounding moves the place a little in each round.
+            const Vector3 place = panels[i] + Vector3(0.03f, -0.02f, 0.01f) * float(round % 3);
+            const XXH64_hash_t key = matchResting(matcher, frame, place, shader);
+            require(round == 0 || key == first[i], "A resting copy lost its object after a change of its shader.");
+            first[i] = key;
+          }
+          matcher.endFrame();
+        }
+      }
+      require(allDifferent(first), "Resting copies shared an object after a change of their shader.");
+    }
+  }
+
+  void testRestingCopyChangesItsMaterial() {
+    using namespace dxvk;
+    const Vector3 a(400.f, 0.f, 10.f);
+    const Vector3 b(404.f, 0.f, 10.f);
+    translator::InstanceMatcher matcher;
+    std::vector<XXH64_hash_t> known(2);
+    for (uint32_t frame = 1; frame < 4; ++frame) {
+      known = { matchResting(matcher, frame, a), matchResting(matcher, frame, b) };
+      matcher.endFrame();
+    }
+    require(matchResting(matcher, 8, b, 1, 8) == known[1], "A resting copy became a new object with its material.");
+    matcher.endFrame();
+    require(matchResting(matcher, 9, a) == known[0], "A resting copy lost its object to one with another material.");
+  }
+
+  // A moving object that is drawn in two passes, each with its own shader, keeps the object of each pass.
+  void testMovingPassesAmongRestingCopies() {
+    using namespace dxvk;
+    translator::InstanceMatcher matcher;
+    const Vector3 still(300.f, 0.f, 40.f);
+    Vector3 door(300.f, 0.f, 0.f);
+    std::vector<XXH64_hash_t> known;
+    for (uint32_t frame = 1; frame < 60; ++frame) {
+      door.x += frame > 5 ? 1.5f : 0.f;
+      const std::vector<XXH64_hash_t> now { matchResting(matcher, frame, door, 1), matchResting(matcher, frame, door, 2) };
+      if (frame < 5 || frame % 8 == 0) {
+        matchResting(matcher, frame, still, 1);
+      }
+      matcher.endFrame();
+      require(frame < 3 || now == known, "A pass of a moving object became a new object.");
+      known = now;
+    }
+  }
+
   void testBatchPlaces() {
     using namespace dxvk;
     using Places = std::vector<std::pair<uint32_t, Vector4>>;
@@ -204,6 +292,9 @@ int main() {
     testCopiesKeepTheirObjects();
     testMovingCopyAmongStillOnes();
     testCopiesFarFromTheirOccurrence();
+    testRestingCopiesChangeTheirShader();
+    testRestingCopyChangesItsMaterial();
+    testMovingPassesAmongRestingCopies();
     testBatchPlaces();
     testContinuedPlace();
     testStandsStill();

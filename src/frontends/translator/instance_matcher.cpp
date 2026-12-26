@@ -22,6 +22,7 @@
 #include "instance_matcher.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <limits>
 
@@ -100,8 +101,24 @@ namespace dxvk {
         }
       }
 
-      if (chosen != ~0u) {
-        // Found by position or content.
+      const bool rests = query.restFrames != 0 && std::isfinite(query.reach) && !query.positionUnknown;
+      bool standsHere = false;
+      if (chosen == ~0u && rests) {
+        for (uint32_t slot = 0; slot < count; ++slot) {
+          if (claimable(slot) && stoodAt(known[slot], position, query, frame) &&
+              (chosen == ~0u || (sameMaterialAs(slot) && !sameMaterialAs(chosen)))) {
+            chosen = slot;
+          }
+        }
+        if (chosen != ~0u) {
+          query.tier = Query::Tier::Place;
+        } else {
+          standsHere = standsUnderOtherKey(groupKey, position, query, frame);
+        }
+      }
+
+      if (chosen != ~0u || standsHere) {
+        // Found by position or content, or a new slot.
       } else if (query.positionUnknown) {
         uint32_t bestOffset = ~0u;
         const uint32_t first = index > kWindow ? index - kWindow : 0u;
@@ -141,7 +158,7 @@ namespace dxvk {
               query.shapeRejects++;
               continue;
             }
-            if (known[slot].still && distance > query.reach * query.reach) {
+            if ((known[slot].still || (rests && !recent)) && distance > query.reach * query.reach) {
               continue;
             }
             const uint32_t offset = slot > index ? slot - index : index - slot;
@@ -188,7 +205,14 @@ namespace dxvk {
           ++cursor;
         }
         chosen = cursor;
+        if (query.mesh != 0) {
+          std::vector<XXH64_hash_t>& groups = m_meshGroups[query.mesh];
+          if (std::find(groups.begin(), groups.end(), groupKey) == groups.end()) {
+            groups.push_back(groupKey);
+          }
+        }
       } else {
+        standsHere = rests && stoodAt(known[chosen], position, query, frame);
         query.reused = true;
         query.previousPosition = known[chosen].position;
         query.previousMaterial = known[chosen].material;
@@ -205,6 +229,7 @@ namespace dxvk {
           taken.velocity = Vector3(0.f);
           taken.still = taken.still && query.reused;
         }
+        taken.still |= standsHere;
         taken.position = position;
       }
       taken.signature = signature;
@@ -228,6 +253,36 @@ namespace dxvk {
         taken.exactKey = exactKey;
       }
       return slotKey(groupKey, chosen);
+    }
+
+    bool InstanceMatcher::stoodAt(const PositionSlot& slot, const Vector3& position, const Query& query, uint32_t frame) {
+      if (!slot.valid || frame - slot.lastFrame > query.restFrames) {
+        return false;
+      }
+      // A place worked out from the game's camera matrices is off by a few float steps of the larger of its distances from
+      // the origin and from the camera. The reach grows with the distance from the camera.
+      const float rounding = 2e-5f * length(position) + 1e-3f * query.reach;
+      return lengthSqr(slot.position - position) <= rounding * rounding;
+    }
+
+    bool InstanceMatcher::standsUnderOtherKey(XXH64_hash_t groupKey, const Vector3& position, const Query& query, uint32_t frame) const {
+      const auto groups = m_meshGroups.find(query.mesh);
+      if (query.mesh == 0 || groups == m_meshGroups.end()) {
+        return false;
+      }
+      for (const XXH64_hash_t group : groups->second) {
+        const auto slots = m_slots.find(group);
+        if (group == groupKey || slots == m_slots.end()) {
+          continue;
+        }
+        for (const PositionSlot& slot : slots->second) {
+          // A slot drawn in this frame is another pass of the object, which keeps its own key.
+          if (slot.lastFrame != frame && stoodAt(slot, position, query, frame)) {
+            return true;
+          }
+        }
+      }
+      return false;
     }
 
     void InstanceMatcher::unlist(fast_unordered_map<std::vector<uint32_t>>& lists, XXH64_hash_t key,
@@ -274,6 +329,12 @@ namespace dxvk {
           anyValid |= slot.valid;
         }
         it = anyValid ? std::next(it) : m_slots.erase(it);
+      }
+      for (auto it = m_meshGroups.begin(); it != m_meshGroups.end();) {
+        std::vector<XXH64_hash_t>& groups = it->second;
+        groups.erase(std::remove_if(groups.begin(), groups.end(), [this](XXH64_hash_t group) { return m_slots.find(group) == m_slots.end(); }),
+                     groups.end());
+        it = groups.empty() ? m_meshGroups.erase(it) : std::next(it);
       }
     }
 

@@ -54,6 +54,15 @@ namespace dxvk {
         // A slot whose object stood still between its last two draws is not taken farther than this from its place, so
         // another copy of the object that comes into view does not take it before the object is drawn.
         float reach = std::numeric_limits<float>::infinity();
+        // How many frames the game may leave out an object that stands still (rtx.antiCulling.object.framesToKeepStillObjects),
+        // or 0 when it draws every object in every frame. The copies of a mesh are then not drawn in one frame, so a slot
+        // that no draw took yet can belong to another copy. It applies to draws with a finite reach: the draw takes the slot
+        // at its own place before any other, whatever its material, and no slot of an earlier frame beyond its reach.
+        uint32_t restFrames = 0;
+        // The mesh of the draw whatever its shader (DrawInputs::meshKey), or 0 when it is not known. With restFrames, a draw
+        // without a slot at its place, where a slot of the same mesh under another key was drawn in the last restFrames
+        // frames but not in this one, is a still object whose shader changed, and takes a new slot that stands still.
+        XXH64_hash_t mesh = 0;
         // A slot farther than this is another object that left its place, and is not taken.
         float maxDistanceSqr = std::numeric_limits<float>::infinity();
         // The draw is identified by what it draws (DrawInputs::coarseKey), so look-alike objects share its key. A slot
@@ -142,12 +151,20 @@ namespace dxvk {
       static constexpr uint32_t kWindow = 32;
       static constexpr uint32_t kSearchLimit = 256;
 
+      // Whether the object of a slot was drawn in one of the last restFrames frames at the draw's place, but for rounding.
+      static bool stoodAt(const PositionSlot& slot, const Vector3& position, const Query& query, uint32_t frame);
+
+      // Whether an object of the draw's mesh stands at its place under another key and was not drawn in this frame.
+      bool standsUnderOtherKey(XXH64_hash_t groupKey, const Vector3& position, const Query& query, uint32_t frame) const;
+
       // Takes slot out of list key of lists.
       static void unlist(fast_unordered_map<std::vector<uint32_t>>& lists, XXH64_hash_t key, uint32_t slot);
 
       // Per key, the last draw of each slot. Slots outlive frames without a draw, so an object that was culled for a
       // while finds its own slot again.
       fast_unordered_map<std::vector<PositionSlot>> m_slots;
+      // Per mesh (Query::mesh), the keys it has slots under.
+      fast_unordered_map<std::vector<XXH64_hash_t>> m_meshGroups;
       // This frame, per key: no free slot is below the cursor.
       fast_frame_table<uint32_t> m_slotCursors;
       // This frame, per key: the draws so far.
