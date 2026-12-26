@@ -57,6 +57,11 @@ With `rtx.worldSpaceCapture.gameScreenEffects` the ray traced image passes throu
 The game's colour grading can also brighten the image past the display's peak, to which it was tone mapped. Highlights above half of `rtx.tonemap.hdrPeakNits` now roll off towards it as the last step, on the screen and in screenshots, only with `gameScreenEffects` on.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 
+### Signs and windows with a measured glow are prepared only when they change
+With `rtx.worldSpaceCapture.skipUnchangedDraws`, a draw whose emission map the material probe measures was prepared in full in every frame, also long after its glow was known. It is now left out like any other unchanged draw. The `[UnchangedDraws]` report names draws without a color texture, draws whose opacity is measured and draws whose glow is measured apart from each other.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_material_probe.cpp`.
+
 ### Unchanged draws stay cheap after an option changes
 `rtx.worldSpaceCapture.skipUnchangedDraws` dropped all its records with every change of an option. A game that draws the objects out of view in turns, two frames in a row out of several, then never got new ones, and every such draw was prepared in full and captured again. The records now stay and are refreshed when their draw comes again.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

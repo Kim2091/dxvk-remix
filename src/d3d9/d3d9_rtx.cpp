@@ -17210,8 +17210,17 @@ namespace dxvk {
     if (capture.check != nullptr || capture.upFacing != nullptr) {
       return "its vertices are read back";
     }
-    if (m_untexturedDraw || m_probeDraw.job != nullptr || desc.emissionCandidate >= 0 || desc.opacityWanted) {
+    if (m_untexturedDraw) {
+      return "it has no color texture";
+    }
+    if (desc.opacityWanted) {
+      return "its opacity is measured";
+    }
+    if (m_probeDraw.job != nullptr) {
       return "its material is being measured";
+    }
+    if (!m_parent->GetDXVKDevice()->getCommon()->metaMaterialProbe().emissionSettled(desc)) {
+      return "its glow is being measured";
     }
     const auto candidate = m_probeDraw.active ? m_groundSurfaces.find(desc.surface) : m_groundSurfaces.end();
     // Every captured draw keeps its draw state for its raster draw, so PreparedState::applyDrawState says nothing here.
