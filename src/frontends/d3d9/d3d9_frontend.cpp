@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -595,6 +596,7 @@ namespace dxvk {
           uint32_t decalParts = 0;      // the replacement's decal instances (InstanceFeedback::decalParts)
           bool skinned = false;         // Never kept unseen (LifetimePolicy), as the tracker does for skinned instances
           bool solid = false;           // translator::UnseenObject::solid
+          bool refilled = false;        // the game rewrites its geometry (DrawCallState::dynamicSource)
           bool nonMainCamera = false;   // Never kept unseen either (the anti-culling frustum is the main camera's)
           // A 3D-skybox object, described as a Main-camera entry. skyTransforms are its latest sky-camera transforms,
           // reprojected at every flush.
@@ -613,6 +615,12 @@ namespace dxvk {
           bool hiddenUnseen = false;    // hidden in the frames it is not drawn, until the app thread's destroy arrives
         };
         fast_unordered_map<Object> objects;
+        // Why objects were collected although still objects are kept, for the log: how many, and the mesh and place of some.
+        struct DroppedObjects {
+          uint32_t count = 0;
+          std::string examples;
+        };
+        std::map<std::string, DroppedObjects> droppedObjects;
         // The objects the scene accepted this frame, for the pairing with the objects that went stale (endFrame).
         std::vector<uint64_t> createdThisFrame;
         // The same objects by the mesh they draw, filled when an object that is kept asks for one (isDrawnAnew).
@@ -960,6 +968,17 @@ namespace dxvk {
           }
           if (object.replaced) {
             scene.markDrawn(handle);
+          }
+        }
+
+        // Counts an object that rtx.antiCulling.object.framesToKeepStillObjects did not keep, with the places of the first ones.
+        void noteDropped(const Object& object, const char* reason) {
+          DroppedObjects& dropped = droppedObjects[reason];
+          constexpr uint32_t kExamples = 6;
+          if (dropped.count++ < kExamples) {
+            const Vector3 place = (object.objectToWorld * object.vertexPlacement * Vector4(object.bounds.getCentroid(), 1.f)).xyz();
+            dropped.examples += str::format(dropped.examples.empty() ? "" : ", ", "0x", std::hex, object.placed.mesh, std::dec,
+                                            " (", int(place.x), " ", int(place.y), " ", int(place.z), ")");
           }
         }
 
@@ -1453,7 +1472,8 @@ namespace dxvk {
           // Geometry that changes between descriptions (skinned, dynamic / user-pointer data, or an object updated in
           // place) is owned by the entry.
           object.skinned = kept.getSkinningState().numBones > 0;
-          object.solid = !kept.getMaterialData().blendMode.enableBlending && !kept.dynamicSource;
+          object.refilled = kept.dynamicSource;
+          object.solid = !kept.getMaterialData().blendMode.enableBlending && !object.refilled;
           object.placedByShader = placedByShader;
           object.nonMainCamera = kept.cameraType != translator::CameraClass::Main;
           object.skybox3d = skybox;
@@ -2024,6 +2044,11 @@ namespace dxvk {
               }
               totals.drawnAnew++;
             }
+            if (D3D9V2Options::log() && lifetime.framesToKeepStillObjects > 0) {
+              const char* reason = translator::LifetimePolicy::collectReason(unseen, lifetime);
+              noteDropped(object, reason != nullptr ? reason : drawnAnew ? "drawn anew" : object.refilled ? "refilled" :
+                                  !object.solid ? "see-through" : "not drawn for too long");
+            }
             requestRelease(handle, object, ReleaseReason::Aged);
             retireStale(sceneInterface, handle, object, frame, drawnAnew);
           }
@@ -2084,6 +2109,14 @@ namespace dxvk {
               " | rejected:", reasons.empty() ? std::string(" none") : reasons,
               " | lights: game=", gameLights.game, " replaced=", gameLights.replaced, " entries=", gameLights.entries,
               " created=", gameLights.created, " collected=", gameLights.collected));
+            if (!droppedObjects.empty()) {
+              std::string line = str::format("[D3D9v2] objects not kept over ", logFrames, " frames (framesToKeepStillObjects):");
+              for (const auto& [reason, dropped] : droppedObjects) {
+                line += str::format(" | ", reason, " ", dropped.count, ": ", dropped.examples);
+              }
+              Logger::info(line);
+              droppedObjects.clear();
+            }
             totals = Totals();
             rejectReasons.clear();
             logFrames = 0;

@@ -103,30 +103,39 @@ namespace dxvk {
         return object.frameLastSeen + frame.framesToKeepObjects <= frame.currentFrame;
       }
 
-      // For a stale object: true = keep it (anti-culling, or drawn only every few frames), false = collect it.
-      static bool keepUnseen(const UnseenObject& object, const LifetimeFrame& frame) {
-        const bool hasLights = object.lightBounds != nullptr && object.lightBounds->isValid();
-        const bool hasMeshes = object.geometryBounds != nullptr && object.geometryBounds->isValid();
-
+      // Why a stale object is collected in any case, as a word for the log. Null when it may be kept.
+      static const char* collectReason(const UnseenObject& object, const LifetimeFrame& frame) {
         // Only anti-cull objects that have been matched at least once after creation.
-        const bool isStable = object.frameLastSeen > object.frameCreated;
-        if (!isStable || frame.seenBeforeKeptCut(object.frameLastSeen)) {
-          return false;
+        if (object.frameLastSeen <= object.frameCreated) {
+          return "drawn once";
+        }
+        if (frame.seenBeforeKeptCut(object.frameLastSeen)) {
+          return "before a cut";
         }
 
         // Skinned and player model objects are always collected when stale (anti-culling them freezes poses), as are
         // objects tagged IgnoreAntiCulling and objects that were moving when last seen (they would freeze mid-motion).
         // The bones of a mesh posed by its vertex shader count as several places.
+        if (object.skinned) {
+          return "skinned or another camera";
+        }
+        if (object.severalPlaces) {
+          return "several places";
+        }
         const CategoryFlags categories(object.categories);
-        const bool exempt =
-          object.skinned ||
-          object.severalPlaces ||
-          categories.test(InstanceCategories::ThirdPersonPlayerModel) ||
-          categories.test(InstanceCategories::IgnoreAntiCulling) ||
-          object.wasMovingWhenLastSeen;
-        if (exempt) {
+        if (categories.test(InstanceCategories::ThirdPersonPlayerModel) || categories.test(InstanceCategories::IgnoreAntiCulling)) {
+          return "category";
+        }
+        return object.wasMovingWhenLastSeen ? "moving" : nullptr;
+      }
+
+      // For a stale object: true = keep it (anti-culling, or drawn only every few frames), false = collect it.
+      static bool keepUnseen(const UnseenObject& object, const LifetimeFrame& frame) {
+        if (collectReason(object, frame) != nullptr) {
           return false;
         }
+        const bool hasLights = object.lightBounds != nullptr && object.lightBounds->isValid();
+        const bool hasMeshes = object.geometryBounds != nullptr && object.geometryBounds->isValid();
 
         // A solid object that stands still outlasts the frames in which the game does not draw it, in view or not.
         if (object.solid && object.frameLastSeen + frame.framesToKeepStillObjects > frame.currentFrame) {
