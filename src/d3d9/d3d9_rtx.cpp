@@ -17469,7 +17469,24 @@ namespace dxvk {
       parts.textureOps = uint32_t(material.textureColorArg1Source) | (uint32_t(material.textureColorArg2Source) << 5) |
                          (uint32_t(material.textureColorOperation) << 10) | (uint32_t(material.textureAlphaArg1Source) << 15) |
                          (uint32_t(material.textureAlphaArg2Source) << 20) | (uint32_t(material.textureAlphaOperation) << 25);
-      parts.lighting = (material.isTextureFactorBlend ? 1u : 0u) | (material.isVertexColorBakedLighting ? 2u : 0u);
+      parts.lighting = (material.isTextureFactorBlend ? 1u : 0u) | (material.isVertexColorBakedLighting ? 2u : 0u) |
+                       (material.unlit ? 4u : 0u) | (material.mirror ? 8u : 0u) | (material.skyLitParticle ? 16u : 0u) |
+                       (uint32_t(material.roughnessEncoding) << 8) |
+                       (uint32_t(std::clamp(material.specularMetalStrength, 0.f, 1.f) * 255.f + 0.5f) << 16);
+      const XXH64_hash_t surfaceTextures[4] = {
+        material.normalTexture.getImageHash(), material.roughnessTexture.getImageHash(),
+        material.emissiveTexture.getImageHash(), material.translucentLayer.getImageHash()
+      };
+      parts.surfaceTextures = XXH3_64bits(surfaceTextures, sizeof(surfaceTextures));
+      const float transmission[7] = {
+        material.translucentOpacity, material.translucentTint.x, material.translucentTint.y, material.translucentTint.z,
+        material.translucentMediumDistance, material.translucentRefractiveIndex, material.cutoutTransmission
+      };
+      parts.transmission = XXH3_64bits(transmission, sizeof(transmission));
+      if (material.hasShaderEmission) {
+        const Vector3& colour = material.shaderEmissionColor;
+        parts.emission = { colour.x, colour.y, colour.z, material.emissiveIntensity };
+      }
       return parts;
     }
   }

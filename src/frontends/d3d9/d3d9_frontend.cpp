@@ -2428,6 +2428,7 @@ namespace dxvk {
           XXH64_hash_t resetSignature = 0;  // translator::DrawInputs::resetSignature of the last draw (0 = coarse-keyed)
           // The last draw, kept for countChangedParts only while rtx.d3d9v2.log is on.
           std::unique_ptr<translator::DrawInputs> pLogged;
+          translator::MaterialIdentityParts loggedMaterialParts;
           // The last full preparation's record and derived state.
           translator::DrawInputs last;
           PreparedState prepared;
@@ -2807,7 +2808,17 @@ namespace dxvk {
             add("textureOps", str::format(":0x", std::hex, a.textureOps, "->0x", b.textureOps));
           }
           if (a.lighting != b.lighting) {
-            add("lighting", str::format(":", a.lighting, "->", b.lighting));
+            add("lighting", str::format(":0x", std::hex, a.lighting, "->0x", b.lighting));
+          }
+          if (a.surfaceTextures != b.surfaceTextures) {
+            add("surfaceTextures", "");
+          }
+          if (a.transmission != b.transmission) {
+            add("transmission", "");
+          }
+          if (a.emission != b.emission) {
+            const auto text = [](const std::array<float, 4>& e) { return str::format("(", e[0], " ", e[1], " ", e[2], ")*", e[3]); };
+            add("emission", str::format(":", text(a.emission), "->", text(b.emission)));
           }
           return what.empty() ? std::string("none") : what;
         }
@@ -3332,12 +3343,16 @@ namespace dxvk {
             key = lookupNearest(objectKey, skinned ? in.skinPosition : position, keys.signature, slotMatch);
             if (slotMatch.explain && !slotMatch.reused) {
               ++newObjectLines;
+              const auto nearest = objects.find(slotMatch.nearestKey);
+              const std::string changes = nearest != objects.end() && nearest->second.pLogged != nullptr && prepared != nullptr
+                ? str::format(", material changes ", materialChanges(nearest->second.loggedMaterialParts, prepared->materialParts))
+                : std::string();
               Logger::info(str::format("[D3D9v2] newObject: vs 0x", std::hex, in.vsBytecode, " ps 0x", in.psBytecode, " texture 0x",
                                        prepared != nullptr ? prepared->colorTextureHash : 0, " key 0x", objectKey, std::dec,
                                        in.usesCoarseKey() ? " (by content)" : "", " triangles ", in.primitiveCount, " at (", position.x, ", ",
                                        position.y, ", ", position.z, "), reach ", slotMatch.reach, ": ", slotMatch.knownSlots,
                                        " known, nearest ", slotMatch.nearestDistance, " away, drawn ", slotMatch.nearestAge,
-                                       " frames ago", slotMatch.nearestStill ? ", stood still" : ""));
+                                       " frames ago", slotMatch.nearestStill ? ", stood still" : "", changes));
             }
           }
           if (drawKey != 0) {
@@ -3407,6 +3422,9 @@ namespace dxvk {
               countChangedParts(*object.pLogged, in, object.change, prepared != nullptr ? &derived : nullptr, change.comparable);
             }
             object.pLogged = std::make_unique<translator::DrawInputs>(in);
+            if (prepared != nullptr) {
+              object.loggedMaterialParts = prepared->materialParts;
+            }
           }
           const translator::ChangeVerdict verdict =
             translator::ChangeTest::test(object.change, change, prepared != nullptr ? &derived : nullptr, reprepareEpoch);

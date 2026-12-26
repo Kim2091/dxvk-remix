@@ -89,11 +89,12 @@ namespace dxvk {
         // For a log: a draw that takes no known slot reports the slot of its key nearest to it.
         bool explain = false;
         // Out, with explain: the known slots of the key, and of the nearest one its distance, the frames since its last
-        // draw (0 = another draw of this frame took it) and whether its object stood still.
+        // draw (0 = another draw of this frame took it), whether its object stood still, and its key.
         uint32_t knownSlots = 0;
         float nearestDistance = std::numeric_limits<float>::infinity();
         uint32_t nearestAge = 0;
         bool nearestStill = false;
+        XXH64_hash_t nearestKey = 0;
       };
 
       // The object of this draw: a slot of its key, told apart from the other draws of the key by position. Draws of one

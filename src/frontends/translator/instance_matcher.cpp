@@ -180,6 +180,7 @@ namespace dxvk {
             query.nearestDistance = distance;
             query.nearestAge = frame - known[slot].lastFrame;
             query.nearestStill = known[slot].still;
+            query.nearestKey = slotKey(groupKey, slot);
           }
         }
         uint32_t& cursor = m_slotCursors[groupKey];

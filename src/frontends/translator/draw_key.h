@@ -48,6 +48,9 @@ namespace dxvk {
       uint32_t alphaTest = 0;
       uint32_t textureOps = 0;
       uint32_t lighting = 0;
+      XXH64_hash_t surfaceTextures = 0;  // normal, roughness, emissive and translucent layer
+      XXH64_hash_t transmission = 0;
+      std::array<float, 4> emission = {};  // colour and intensity, or 0 without a shader emission
     };
 
     struct DrawInputs {
