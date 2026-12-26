@@ -183,7 +183,7 @@ A game sends only what its own picture needs. The path tracer needs more.
   stands still only every few frames, in turns, and set `rtx.antiCulling.object.framesToKeepStillObjects` to that number of
   frames. This saves the most where the processor sets the pace. Read
   [Still objects drawn only every few frames](AntiCullingSystem.md#still-objects-drawn-only-every-few-frames) first: anything
-  that moves, is animated, is see-through or has a skin needs its draw in every frame.
+  that moves, is animated, fades in or out, is see-through or has a skin needs its draw in every frame.
 - **The glare of the sun.** It is drawn as a flat picture in the middle of the scene, which can make Remix take the scene
   for finished.
 
