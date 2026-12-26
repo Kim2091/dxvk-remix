@@ -388,7 +388,8 @@ namespace dxvk {
                  "Above 0, camera rays that leave the scene show the colour the game cleared its picture to, with this emissive "
                  "intensity, while the game draws no sky, as in rooms. Many games clear a room's picture to its fog colour and "
                  "match the backdrops behind its windows to it. Use the same value as for "
-                 "rtx.worldSpaceCapture.unlitColorIntensity. The light the sky, the sun and the moon give to surfaces does not "
+                 "rtx.worldSpaceCapture.unlitColorIntensity. rtx.hostCalibration.seenEmissiveDisplayLevel limits its "
+                 "brightness as it does for glowing surfaces. The light the sky, the sun and the moon give to surfaces does not "
                  "change. 0 always shows the sky.");
       RTX_OPTION("rtx.worldSpaceCapture", bool, sceneCopyGlass, false,
                  "Renders world-space captured draws whose shader mixes a copy of the scene into a plain colour, such as drinking "

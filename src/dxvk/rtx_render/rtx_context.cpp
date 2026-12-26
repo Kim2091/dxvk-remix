@@ -2248,8 +2248,10 @@ namespace dxvk {
     constants.domeLightArgs = getSceneManager().getLightManager().getDomeLightArgs();
     constants.domeLightArgs.radiance = constants.domeLightArgs.radiance * PreExposure::get();  // pre-exposure
 
+    // The backdrop is an emitter that only the camera sees, so it takes the display level of seen emitters.
     constants.backdropColor = m_backdrop.xyz();
-    constants.backdropIntensity = m_backdrop.w * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale() * PreExposure::get();
+    constants.backdropIntensity = m_backdrop.w * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale() * PreExposure::get() *
+      constants.seenEmissiveScale;
 
     // Ray miss value handling
     constants.clearColorDepth = getSceneManager().getGlobals().clearColorDepth;

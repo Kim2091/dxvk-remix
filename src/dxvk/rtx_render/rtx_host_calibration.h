@@ -71,7 +71,8 @@ namespace dxvk {
                "directly seen emitters are dimmed by the same factor, so they keep their colours and their brightness "
                "relative to each other, and the light they cast on their surroundings stays the same. Use it when lit "
                "signs, lamps and screens burn out to white in dark scenes. With a game whose emitters have an intensity "
-               "of 64, 1/64 shows white at about display white. Blended effects follow emissiveBlendDisplayLevel, and view "
+               "of 64, 1/64 shows white at about display white. The colour of rtx.worldSpaceCapture.clearColorIntensity "
+               "behind the windows of a room is dimmed in the same way. Blended effects follow emissiveBlendDisplayLevel, and view "
                "models follow viewModelEmissiveReferenceExposure where those are on. Range 0 to 16. 0 = off.");
 
     RTX_OPTION("rtx", bool, emissiveFollowsAlphaBlend, false,
