@@ -16609,9 +16609,11 @@ namespace dxvk {
   const D3D9Rtx::UnchangedShader& D3D9Rtx::unchangedShader(const D3D9CommonShader& shader) {
     const auto [found, added] = m_unchangedShaders.try_emplace(shader.GetBytecodeHash());
     UnchangedShader& entry = found->second;
-    if (!added) {
+    if (!added && entry.generation == m_unchangedGeneration) {
       return entry;
     }
+    entry = UnchangedShader();
+    entry.generation = m_unchangedGeneration;
     // As resolveWorldSpaceCapture: a shader with none of the other constants divides the draw's own camera out of its one
     // shared matrix, and nothing else places the draw.
     const capture_plan::VertexPlan& plan = m_capturePlans.vertex(&shader);
@@ -16782,22 +16784,30 @@ namespace dxvk {
   unchanged_draw::Reason D3D9Rtx::lookUpUnchangedDraw(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
                                                       const DrawContext& drawContext, PrepareDrawFlags& flags) {
     using unchanged_draw::Reason;
-    // A changed option can change what every preparation finds.
+    // A changed option can change what every preparation finds, so every record is due for a full one.
+    // It keeps its kept vertices until its draw comes again, which can be some frames later when the game draws its
+    // objects in turns.
     const uint64_t generation = g_rtxSceneOptionResolveGeneration.load(std::memory_order_acquire);
     if (generation != m_unchangedGeneration) {
       m_unchangedGeneration = generation;
       m_unchangedOptions = unchangedOptionsFit();
-      // The draws skipped in the last frame have their captures in their records only.
       for (const auto& [key, copies] : m_unchangedDraws) {
         for (const std::unique_ptr<UnchangedDraw>& pCopy : copies) {
-          if (m_d3d9FrameIndex - pCopy->lastFrame <= 1) {
+          pCopy->refreshFrame = m_d3d9FrameIndex;
+          // Without skipping, no look-up gives the captures of the last frame's draws back.
+          if (!m_unchangedOptions && m_d3d9FrameIndex - pCopy->lastFrame <= 1) {
             restoreUnchangedDraw(*pCopy);
           }
         }
       }
-      m_unchangedDraws.clear();
+      if (!m_unchangedOptions) {
+        m_unchangedDraws.clear();
+      }
       m_endedDraws.clear();
-      m_unchangedShaders.clear();
+      // A shader with records stays known, since its matrix places the draw that looks for its record.
+      for (auto shader = m_unchangedShaders.begin(); shader != m_unchangedShaders.end();) {
+        shader = shader->second.eligible ? std::next(shader) : m_unchangedShaders.erase(shader);
+      }
       m_unchangedCamera.known = false;
     }
     const auto& rs = d3d9State().renderStates;

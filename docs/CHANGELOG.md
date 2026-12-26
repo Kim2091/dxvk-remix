@@ -32,6 +32,10 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### Unchanged draws stay cheap after an option changes
+`rtx.worldSpaceCapture.skipUnchangedDraws` dropped all its records with every change of an option. A game that draws the objects out of view in turns, two frames in a row out of several, then never got new ones, and every such draw was prepared in full and captured again. The records now stay and are refreshed when their draw comes again.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### The background colour of rooms keeps its brightness in the dark
 The colour that `rtx.worldSpaceCapture.clearColorIntensity` shows past the windows of a room is now limited by `rtx.hostCalibration.seenEmissiveDisplayLevel`, as glowing surfaces are. Before, auto exposure lifted it in a dark room, and a nearly black background turned into a bright blue.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

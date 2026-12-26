@@ -3843,6 +3843,8 @@ namespace dxvk {
     // rtx.worldSpaceCapture.skipUnchangedDraws. See documentation/WorldSpaceShaderCapture.md, "Draws that did not change".
     struct UnchangedShader {
       // The shader is placed by one combined camera matrix alone.
+      // The option state the shader was judged with (m_unchangedGeneration).
+      uint64_t generation = 0;
       bool eligible = false;
       // The matrix is fitted to the frame's camera (resolveRelativeClip), not divided by the draw's own.
       bool relative = false;
