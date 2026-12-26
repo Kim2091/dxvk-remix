@@ -1759,14 +1759,18 @@ namespace dxvk {
       if (!(std::abs(area) > 0.0)) {
         return;
       }
-      const auto first = [](double v0, double v1, double v2) {
-        return int32_t(std::ceil((std::max)(0.0, (std::min)({ v0, v1, v2 }))));
+      // The initializer list forms of min and max are calls into the runtime library with MSVC.
+      const auto first = [](const double (&v)[3]) {
+        return int32_t(std::ceil((std::max)(0.0, (std::min)((std::min)(v[0], v[1]), v[2]))));
       };
-      const auto last = [](double v0, double v1, double v2) {
-        return int32_t(std::floor((std::min)(double(kCells - 1), (std::max)({ v0, v1, v2 }))));
+      const auto last = [](const double (&v)[3]) {
+        return int32_t(std::floor((std::min)(double(kCells - 1), (std::max)((std::max)(v[0], v[1]), v[2]))));
       };
-      for (int32_t row = first(y[0], y[1], y[2]); row <= last(y[0], y[1], y[2]); ++row) {
-        for (int32_t column = first(x[0], x[1], x[2]); column <= last(x[0], x[1], x[2]); ++column) {
+      const int32_t lastRow = last(y);
+      const int32_t firstColumn = first(x);
+      const int32_t lastColumn = last(x);
+      for (int32_t row = first(y); row <= lastRow; ++row) {
+        for (int32_t column = firstColumn; column <= lastColumn; ++column) {
           const double w1 = ((column - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (row - y[0])) / area;
           const double w2 = ((x[1] - x[0]) * (row - y[0]) - (column - x[0]) * (y[1] - y[0])) / area;
           const double w0 = 1.0 - w1 - w2;
@@ -1894,6 +1898,25 @@ namespace dxvk {
       changed = true;
     }
     return changed;
+  }
+
+  void ClosedShapes::note(uint64_t shape, const GroundFacing& facing) {
+    if (shape == 0 || facing.triangles == 0) {
+      return;
+    }
+    if (continuesGround(facing)) {
+      m_places.erase(shape);
+      return;
+    }
+    if (m_places.size() >= kMaxShapes) {
+      m_places.clear();
+    }
+    ++m_places[shape];
+  }
+
+  bool ClosedShapes::contains(uint64_t shape) const {
+    const auto found = m_places.find(shape);
+    return found != m_places.end() && found->second >= kPlaces;
   }
 
   bool followClass(HeldClass& held, uint8_t next, bool known, uint32_t frame, uint32_t delay) {

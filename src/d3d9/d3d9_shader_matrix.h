@@ -664,6 +664,19 @@ namespace dxvk {
   // Returns whether the facing or the bounds changed.
   bool addGroundFacing(GroundMeasurement& measurement, const GroundFacing& next, bool contradicts, float tolerance);
 
+  // Shapes that are closed objects: their triangles face down as well as up wherever they stand, so they are ground nowhere.
+  class ClosedShapes {
+  public:
+    // Places in a row at which a shape has to face both ways.
+    static constexpr uint32_t kPlaces = 3;
+    // Takes the first read-back of a shape at a place.
+    void note(uint64_t shape, const GroundFacing& facing);
+    bool contains(uint64_t shape) const;
+  private:
+    static constexpr size_t kMaxShapes = 1 << 16;
+    std::unordered_map<uint64_t, uint32_t> m_places;
+  };
+
   // A classification that others follow only once it has held for a while.
   struct HeldClass {
     uint8_t shown = 0;

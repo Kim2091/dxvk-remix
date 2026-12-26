@@ -2265,6 +2265,8 @@ namespace dxvk {
     // back and writes the result; the application thread asks for and reads results under m_upFacingMutex.
     struct UpFacingRequest {
       uint64_t key = 0;
+      // ProbeDraw::shape of the draw.
+      uint64_t shape = 0;
       // The read-back measures the facing for upFacing, writes a mesh dump when dumpHeader is set, or both.
       bool facing = true;
       std::string dumpHeader;
@@ -2295,6 +2297,9 @@ namespace dxvk {
     std::vector<UpFacingPending> m_upFacingPending;
     mutable dxvk::mutex m_upFacingMutex;
     fast_unordered_map<UpFacingResult> m_upFacingResults;
+    // Under m_upFacingMutex. See documentation/ShaderMaterialProbe.md, "Moving meshes".
+    ClosedShapes m_closedShapes;
+    bool isClosedShape(uint64_t shape) const;
     // Application thread: keys whose next replayed capture is to be checked.
     fast_unordered_set m_upFacingWanted;
     // Application thread: asks for a facing check of the surface's next replayed capture. Returns the result once one
@@ -2359,6 +2364,8 @@ namespace dxvk {
       // The buffers and draw range of its mesh, whatever they hold and wherever it is placed, and the last frame it was drawn.
       uint64_t range = 0;
       uint32_t drawnFrame = 0;
+      // Its shape is a closed object (m_closedShapes), so it is tilted without a read-back of its own.
+      bool closed = false;
       // The last frame one of its passes waited for the frame camera.
       uint32_t deferredFrame = UINT32_MAX;
       // rtx.materialProbe.groundBeforeAnswer: the frame its passes began to wait (waitsForGround).
@@ -2453,6 +2460,7 @@ namespace dxvk {
       uint32_t byTexture = 0;
       uint32_t facingRequested = 0;
       uint32_t facingRetried = 0;
+      uint32_t closed = 0;
       uint32_t recentTarget = 0;
       uint32_t lines = 0;
       uint32_t lineListed = 0;
@@ -2772,6 +2780,9 @@ namespace dxvk {
       bool active = false;
       std::shared_ptr<const MaterialProbe::Recipe> recipe;
       MaterialProbe::DrawDesc desc;
+      // The mesh range, whatever its buffers hold, with the recipe key: a moving object keeps it from place to place.
+      // 0 when the range is unknown.
+      uint64_t shape = 0;
       // The candidate textures, for the variant of the draw at another place (placeProbeRequest).
       std::array<uint64_t, material_probe::kMaxCandidates> textureIds = {};
       // Pixel sampler stages of the kept colour-format textures: cube maps and render targets written lately.

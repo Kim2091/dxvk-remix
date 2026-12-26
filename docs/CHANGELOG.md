@@ -32,6 +32,11 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### People are no longer measured as ground at every step
+With `rtx.materialProbe.bakeGround`, a mesh whose shader mixes several textures is measured to tell whether it is ground. A person's skin does, so every step and pose was read back and measured anew. A shape that faced down as well as up at three places in a row is now known to be a closed object and is not measured at its next places. Only surfaces that lie like ground get the height grid they are compared by, and filling that grid no longer recomputes its limits for every cell.
+- Measured: before the change, in a hall with 15 people, this work took 4.3 ms of the 17 ms frame on the command thread, which is the thread that limits the frame there (stack samples, laptop in quiet mode).
+- Docs: [ShaderMaterialProbe.md](../documentation/ShaderMaterialProbe.md), "Moving meshes"
+
 ### The game's own color grading can be switched off in the graphics settings
 Some games tint their finished picture for every place and weather, and with `rtx.worldSpaceCapture.gameScreenEffects` that works on the ray traced image. **Game's Color Grading** in the graphics settings switches off only those colors. Blur, fades and the effects of injuries stay. The game's plugin or wrapper does the work, so the switch shows only when it says that it can (`__grade.canLeaveOut`, `__grade.leaveOut`). It is a matter of taste, so the graphics presets leave it alone.
 - Options: added `rtx.tonemap.gameColorGrading` (on, as before).

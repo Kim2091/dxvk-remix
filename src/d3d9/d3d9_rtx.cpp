@@ -3096,9 +3096,14 @@ namespace dxvk {
     }
   }
 
+  bool D3D9Rtx::isClosedShape(uint64_t shape) const {
+    std::lock_guard lock(m_upFacingMutex);
+    return m_closedShapes.contains(shape);
+  }
+
   bool D3D9Rtx::wantsGroundMeasurement(uint64_t key, bool captured) {
     const auto found = m_groundSurfaces.find(key);
-    if (found == m_groundSurfaces.end() || d3d9State().vertexShader == nullptr) {
+    if (found == m_groundSurfaces.end() || found->second.closed || d3d9State().vertexShader == nullptr) {
       return false;
     }
     GroundSurface& surface = found->second;
@@ -3132,6 +3137,9 @@ namespace dxvk {
   }
 
   void D3D9Rtx::measureGround(uint64_t key, GroundSurface& surface) {
+    if (surface.closed) {
+      return;
+    }
     if (surface.measuredSerial == 0) {
       upFacing(key);
     }
@@ -3270,6 +3278,11 @@ namespace dxvk {
       found = m_groundSurfaces.emplace(surfaceKey, GroundSurface()).first;
       m_newGroundSurfaces.emplace_back(surfaceKey, m_d3d9FrameIndex);
       found->second.line = !layeredPass;
+      if (layeredPass && isClosedShape(m_probeDraw.shape)) {
+        found->second.closed = true;
+        found->second.verdict = GroundVerdict::Tilted;
+        ++m_groundCensus.closed;
+      }
       found->second.shown.shown = groundClass(found->second);
     }
     GroundSurface& surface = found->second;
@@ -3871,7 +3884,8 @@ namespace dxvk {
       m_newGroundSurfaces.pop_front();
       const auto found = m_groundSurfaces.find(key);
       // A line has to be seen in two frames to become a candidate again, so it stays.
-      if (found == m_groundSurfaces.end() || found->second.verdict != GroundVerdict::Unmeasured || found->second.line) {
+      if (found == m_groundSurfaces.end() || found->second.line ||
+          (found->second.verdict != GroundVerdict::Unmeasured && !found->second.closed)) {
         continue;
       }
       if (m_d3d9FrameIndex - found->second.drawnFrame < kPassedFrames) {
@@ -3962,6 +3976,7 @@ namespace dxvk {
                              ", sampling a recent render target (lit decals) ", c.recentTarget,
                              "; lines baked ", c.lines, ", line surfaces that turned out layered ", c.promoted, ", left out: texture on a user list ", c.lineListed,
                              "; facing read-backs requested ", c.facingRequested, ", retried after ", kUpFacingRetryFrames, " frames ", c.facingRetried,
+                             ", not needed for closed objects ", c.closed,
                              "; left out without an opaque pass under them ", c.noBase, ", kept on the previous verdict by the flip delay ", c.flipHeld,
                              ", kept in the bake without a new answer or while waiting for the camera ", c.routeKept,
                              ", passes of meshes with another ground piece ", c.meshParts));
@@ -5251,13 +5266,17 @@ namespace dxvk {
         GroundFacing facing = measureGroundFacing(pVertices, sizeof(CapturedVertex), request.vertexCount, request.indices,
                                                   request.up, kGroundUpDot,
                                                   MaterialProbe::groundSkirtHeight() * RtxOptions::getMeterToWorldUnitScale());
-        if (facing.triangles != 0) {
+        // Only the covers of ground and of lines are compared.
+        if (liesLikeGround(facing) || continuesGround(facing)) {
           facing.cover = std::make_shared<const GroundCover>(measureGroundCover(pVertices, sizeof(CapturedVertex), request.vertexCount,
                                                                                 request.indices, facing.minPos, facing.maxPos,
                                                                                 request.up.z != 0.f ? 2 : 1));
         }
         std::lock_guard lock(m_upFacingMutex);
         UpFacingResult& result = m_upFacingResults[request.key];
+        if (!result.done) {
+          m_closedShapes.note(request.shape, facing);
+        }
         result.facing = !result.done || facing.triangles > result.facing.triangles ? facing : result.facing;
         result.latest = facing;
         if (facing.triangles != 0) {
@@ -5531,6 +5550,7 @@ namespace dxvk {
       if (facingWanted || dumpWanted) {
         auto request = std::make_shared<UpFacingRequest>();
         request->key = surface;
+        request->shape = m_probeDraw.active ? m_probeDraw.shape : 0;
         request->facing = facingWanted;
         if (dumpWanted) {
           const auto shader = [](const auto& pShader) { return pShader != nullptr ? pShader->GetCommonShader()->GetBytecodeHash() : 0; };
@@ -8774,6 +8794,9 @@ namespace dxvk {
       return false;
     }
     if (m_groundPaintKeys.count(m_probeDraw.desc.key) == 0) {
+      if (isClosedShape(m_probeDraw.shape)) {
+        return false;
+      }
       const std::optional<GroundFacing> facing = upFacing(m_probeDraw.desc.surface);
       if (!facing.has_value()) {
         return false;
@@ -9130,6 +9153,8 @@ namespace dxvk {
     source[source.size() - 1] = alphaTest ? 1 : 0;
     desc.key = XXH3_64bits(source.data(), source.size());
     placeProbeRequest(desc, textureIds, meshKey, placementKey(m_worldSpaceDraw.placement));
+    const uint64_t shape[2] = { m_slotVertices != nullptr ? meshRangeKey(m_slotVertices, *m_slotDraw, false) : 0, desc.key };
+    m_probeDraw.shape = shape[0] != 0 ? XXH3_64bits(shape, sizeof(shape)) : 0;
     desc.textureSet = XXH3_64bits(textureIds.data(), sizeof(textureIds));
     // Ground is told apart only while the two options differ, since that reads back the surface's facing once.
     const bool ground = MaterialProbe::guessPaint() != MaterialProbe::guessGroundPaint() && blendsGroundPaints(reach, litPaints);

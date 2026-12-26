@@ -969,6 +969,31 @@ namespace {
     require(!rests(GroundCover(), { &lot }).has_value(), "rests: nothing measured");
   }
 
+  // A shape is a closed object once it faced both ways at several places in a row.
+  void testClosedShapes() {
+    using namespace dxvk;
+    GroundFacing person;
+    person.area = 10.0;
+    person.upArea = 4.0;
+    person.downArea = 3.0;
+    person.triangles = 100;
+    GroundFacing tile = person;
+    tile.upArea = 9.0;
+    tile.downArea = 0.0;
+    ClosedShapes shapes;
+    require(!shapes.contains(0) && !shapes.contains(7), "closed shapes: nothing measured");
+    for (uint32_t place = 0; place < ClosedShapes::kPlaces; ++place) {
+      require(!shapes.contains(7), "closed shapes: known too early");
+      shapes.note(7, person);
+      shapes.note(0, person);
+      shapes.note(8, GroundFacing());
+    }
+    require(shapes.contains(7), "closed shapes: a person");
+    require(!shapes.contains(0) && !shapes.contains(8), "closed shapes: an unknown shape, or one without triangles");
+    shapes.note(7, tile);
+    require(!shapes.contains(7), "closed shapes: ground in the same range starts anew");
+  }
+
   // The measured sun's direction becomes NUMOS's sun angles in its Y-up frame, for Y-up and Z-up engines and with the
   // sky's up axis flipped.
   void testNumosSunAngles() {
@@ -2829,6 +2854,7 @@ int main() {
     testCaptureCheck();
     testHiddenTag();
     testGroundFacing();
+    testClosedShapes();
     testGroundSkirts();
     testGroundBeforeAnswer();
     testGroundMeasurement();
