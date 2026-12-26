@@ -31,6 +31,7 @@
 #include "rtx_shader_manager.h"
 #include "dxvk_adapter.h"
 #include "rtx_context.h"
+#include "rtx_color_grade.h"
 #include "rtx_depth_check.h"
 #include "rtx_game_sky_decode.h"
 #include "rtx_session_log.h"
@@ -1074,6 +1075,7 @@ namespace dxvk {
       ++m_untracedInjections;
     }
     onInjectRtxFrameEnd(raytracedThisFrame);
+    ColorGrade::publishGradingChoice();
     // A 2D menu shows no scene, so it changes nothing.
     if (isCameraValid) {
       publishFramesToKeepStillObjects(raytracedThisFrame);

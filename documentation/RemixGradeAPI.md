@@ -37,6 +37,22 @@ The grade runs on linear scene color before the tone curve (`rtx_color_grade_mat
 own grading usually runs after its tone map, on display values, so the same numbers look somewhat stronger
 in brightness and contrast here; a plugin may scale them.
 
+## Leaving the game's own grading out
+
+Some games grade their finished picture themselves, and with `rtx.worldSpaceCapture.gameScreenEffects` that grading works on
+the ray traced image. A plugin or wrapper that can leave it out lets the player choose:
+
+| Key | Set by | Value |
+|---|---|---|
+| `__grade.canLeaveOut` | the game | `1` when it can leave its color grading out. The graphics settings then show **Game's Color Grading** (`rtx.tonemap.gameColorGrading`, default on). |
+| `__grade.leaveOut` | the runtime | `1` while the player has switched the grading off, `0` otherwise. |
+
+Leave out only the look of places and weather: saturation, contrast, brightness and tint. Blur, fades and the colors of an injury or
+a drug belong to the game's play and should stay.
+
+Read `__grade.leaveOut` with `GetGameValue` at the start, until there is an answer, and then only while the Remix menu is open
+(`GetUIState`) and shortly after it. Through the 32-bit bridge the call waits for the runtime, so it does not belong in every frame.
+
 ## Not covered
 
 A game's color lookup table (LUT) is not part of the grade; there is no `__grade.lut` yet.

@@ -870,6 +870,7 @@ namespace dxvk {
 
     // The grade is a look, not a quality setting, so the graphics presets leave it alone.
     ColorGrade::showUserPresetPicker();
+    ColorGrade::showGradingChoice();
 
     {
       {

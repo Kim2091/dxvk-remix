@@ -32,6 +32,11 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### The game's own color grading can be switched off in the graphics settings
+Some games tint their finished picture for every place and weather, and with `rtx.worldSpaceCapture.gameScreenEffects` that works on the ray traced image. **Game's Color Grading** in the graphics settings switches off only those colors. Blur, fades and the effects of injuries stay. The game's plugin or wrapper does the work, so the switch shows only when it says that it can (`__grade.canLeaveOut`, `__grade.leaveOut`). It is a matter of taste, so the graphics presets leave it alone.
+- Options: added `rtx.tonemap.gameColorGrading` (on, as before).
+- Docs: [RemixGradeAPI.md](../documentation/RemixGradeAPI.md)
+
 ### Still objects need not be drawn in every frame
 A mod or a wrapper that controls what the engine draws can now draw objects that stand still only every few frames. The scene keeps them in between, also in view, so neither the game nor Remix spends time on draws that change nothing. The runtime tells the game while its picture is not path traced and everything has to be drawn (`__world.framesToKeepStillObjects`). The option saves time without a change of the picture, so the graphics presets leave it alone.
 - Options: added `rtx.antiCulling.object.framesToKeepStillObjects` (0, off).

@@ -61,6 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   No interface change. See `docs/RemixSkyAPI.md`.
 
 ### Added
+- 2026-12-26: the game values `__grade.canLeaveOut` (`SetGameValue`) and `__grade.leaveOut`
+  (`GetGameValue`, set by the runtime). They let the player switch off the game's own color
+  grading in the graphics settings (`rtx.tonemap.gameColorGrading`). No interface change. See
+  `documentation/RemixGradeAPI.md`.
 - 2026-12-26: the runtime sets the game value `__world.framesToKeepStillObjects`: how many frames
   the path traced picture keeps a still object that the game does not draw, `0` while the picture
   is not path traced. Read it with `GetGameValue`. No interface change. See

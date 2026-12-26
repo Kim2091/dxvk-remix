@@ -2586,6 +2586,8 @@ independently of the typed C API.
 | `__precip.scale`, `__precip.wind`, `__precip.timeScale`, `__precip.amount` | `SetGameValue` (read while `rtx.rasterParticles.enable` is on) | [`RemixPrecipAPI.md`](../documentation/RemixPrecipAPI.md) |
 | `__mcrtx.world_origin.x/y/z` | `SetGameValue` (read while `rtx.worldOrigin.enable` is on) | [`RemixApi-Migration.md`](RemixApi-Migration.md#49-game-values) |
 | `__grade.saturation`, `__grade.contrast`, `__grade.brightness`, `__grade.tint` | `SetGameValue` (read while `rtx.tonemap.gameGrade` is on) | [`RemixGradeAPI.md`](../documentation/RemixGradeAPI.md) |
+| `__grade.canLeaveOut` | `SetGameValue` | [`RemixGradeAPI.md`](../documentation/RemixGradeAPI.md#leaving-the-games-own-grading-out) |
+| `__grade.leaveOut` | `GetGameValue` (set by the runtime) | [`RemixGradeAPI.md`](../documentation/RemixGradeAPI.md#leaving-the-games-own-grading-out) |
 | `__world.id` | `SetGameValue` (read while `rtx.zones.enable` is on) | [`RemixWorldAPI.md`](../documentation/RemixWorldAPI.md) |
 | `__world.framesToKeepStillObjects` | `GetGameValue` (set by the runtime) | [`RemixWorldAPI.md`](../documentation/RemixWorldAPI.md#objects-the-game-need-not-draw-in-every-frame) |
 | `logic.*` | `SetGameValue`, and the Game Value Write components of Remix Logic graphs | [`RemixLogic.md`](../documentation/RemixLogic.md#game-values) |
