@@ -3776,6 +3776,8 @@ namespace dxvk {
       XXH64_hash_t slot = kEmptyHash;
       uint32_t snapshot = UINT32_MAX;
       uint32_t lastFrame = 0;
+      // A later frame drew the same vertices again. Those of a moving object are new in every frame and never rest.
+      bool reused = false;
     };
     // The current draw's streams and range, for resolveRelativeClip to find the draw's slot.
     const VertexContext* m_slotVertices = nullptr;
@@ -3792,7 +3794,8 @@ namespace dxvk {
       std::optional<capture_reuse::Snapshot> snapshot;
     };
     capture_reuse::RestingCaptures<RestingCapture> m_restingCaptures;
-    // Lays the last frame's captures that this frame did not draw aside, for as long as the scene keeps still objects.
+    // Lays the last frame's captures of still objects that this frame did not draw aside, for as long as the scene keeps
+    // the objects.
     void restCaptures();
     // Takes the captures of a slot up again, as if the last frame had drawn them.
     void wakeCaptures(XXH64_hash_t slot);

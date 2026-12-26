@@ -7793,6 +7793,7 @@ namespace dxvk {
         pSlot->snapshot = UINT32_MAX;
         pSlot->lastFrame = m_d3d9FrameIndex;
         pSlot->vertices = keptVertices;
+        pSlot->reused = captureSkipped;
         pSlot->relativeFit = m_worldSpaceDraw.relativeFit;
         if (m_worldSpaceDraw.relativeFit) {
           pSlot->patchRegisters.clear();
@@ -16791,7 +16792,8 @@ namespace dxvk {
       return;
     }
     for (auto& [entry, capture] : m_captureInputsPrevious) {
-      if (!capture.vertices.defined() || m_d3d9FrameIndex - capture.lastFrame > frames || m_captureInputsCurrent.count(entry) != 0) {
+      if (!capture.reused || !capture.vertices.defined() || m_d3d9FrameIndex - capture.lastFrame > frames ||
+          m_captureInputsCurrent.count(entry) != 0) {
         continue;
       }
       RestingCapture resting;
@@ -16992,6 +16994,7 @@ namespace dxvk {
 
     // What the skipped preparation does that later draws or frames depend on.
     draw.lastFrame = m_d3d9FrameIndex;
+    draw.capture.reused = true;
     if (pGroundSurface != nullptr) {
       pGroundSurface->drawnFrame = m_d3d9FrameIndex;
     }
