@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### RTX IO waits for its reads when the game closes
+With `rtx.io.enabled` on, closing the game while textures were still loading took RTX IO away under the running reads. It waits for them now, and later requests are refused. RTX IO is off by default.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### The automatic graphics preset looks at the card in use
 On a PC with two NVIDIA cards the automatic preset (`rtx.graphicsPreset` on Auto) was picked for the first card, also when the game runs on the other one. It is picked for the card that renders now. If that card cannot be told apart, the first one still decides, and the log says so.
 - Options: none.
