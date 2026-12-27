@@ -97,6 +97,7 @@ struct SphereLight
   vec3 radiance;
   LightShaping shaping;
   LightGobo gobo;
+  bool darkInside; // Whether points inside the sphere get no light
 };
 
 struct RectLight

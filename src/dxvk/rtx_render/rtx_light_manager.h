@@ -428,7 +428,8 @@ private:
                   args.minValue = 0.0f);
   RTX_OPTION("rtx", bool, lightConversionPointLightRadiusFromFalloff, false,
              "Lets the program give a legacy point light a larger radius than rtx.lightConversionSphereLightFixedRadius: the Falloff field "
-             "of its D3DLIGHT9, in world units, which D3D9 itself uses only for spot lights. The light keeps its total strength. For a "
+             "of its D3DLIGHT9, in world units, which D3D9 itself uses only for spot lights. The light keeps its total strength and "
+             "lights nothing within that radius, such as the housing of a lamp. For a "
              "game whose lights cast no shadows and can therefore be placed inside solid objects, which would otherwise keep all of "
              "their light in. Leave it off for a program that writes other values into this field.");
   RTX_OPTION_ARGS("rtx", float, lightConversionDistantLightFixedIntensity, 1.0f, "The fixed intensity (in W/sr) to use for legacy lights converted to distant lights (currently directional lights will convert to distant lights).",

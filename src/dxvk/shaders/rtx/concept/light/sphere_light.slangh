@@ -23,12 +23,23 @@
 
 // Sphere Light Helper Functions
 
+// Returns whether a point at this squared distance from the light's centre gets light.
+bool sphereLightReaches(SphereLight sphereLight, float lightDistance2)
+{
+  return !sphereLight.darkInside || lightDistance2 >= square(sphereLight.radius);
+}
+
 // Note: Light vector information outputted to allow for no duplicate math for visibility weighting.
 float sphereLightCalcPositionalWeight(SphereLight sphereLight, vec3 position, inout vec3 lightVector)
 {
   lightVector = sphereLight.position - position;
 
   const float lightDistance2 = squareLength(lightVector);
+
+  if (!sphereLightReaches(sphereLight, lightDistance2))
+  {
+    return 0.0f;
+  }
 
   // Note: Treat the light as a point light and get the incoming luminance to the viewer
   return safePositiveDivide(
@@ -68,6 +79,7 @@ SphereLight sphereLightCreate(DecodedPolymorphicLight decodedPolymorphicLight)
   sphereLight.gobo = lightGoboCreate(
     sphereLight.shaping.enabled && (decodedPolymorphicLight.data3.w & lightFlagGobo) != 0u,
     data03.y, decodedPolymorphicLight.data2, decodedPolymorphicLight.data3);
+  sphereLight.darkInside = (decodedPolymorphicLight.data3.w & lightFlagDarkInside) != 0u;
 
   return sphereLight;
 }
@@ -133,7 +145,8 @@ LightSample sphereLightSampleArea(SphereLight sphereLight, vec2 sampleCoordinate
 
   // Note: Sampling based on PBRT's solid angle sphere sampling, resulting in fewer rays occluded by the light itself,
   // ignoring special case for when viewing inside the light (which should just use normal spherical area sampling)
-  // for performance. Similarly condition ignored in PDF calculation as well.
+  // for performance. Similarly condition ignored in PDF calculation as well. A point inside gets samples from behind it,
+  // which light the outer side of a surface around the light's centre.
 
   // Compute theta and phi for cone sampling
 
@@ -186,7 +199,7 @@ LightSample sphereLightSampleArea(SphereLight sphereLight, vec2 sampleCoordinate
 
   lightSample.position = spherePositionSample;
   lightSample.normal = sphereNormalSample;
-  lightSample.radiance = sphereLight.radiance * lightShaping;
+  lightSample.radiance = sphereLightReaches(sphereLight, lightDistance2) ? sphereLight.radiance * lightShaping : vec3(0.0f);
   lightSample.solidAnglePdf = solidAnglePdf;
 
   return lightSample;

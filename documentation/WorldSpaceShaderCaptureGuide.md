@@ -256,7 +256,7 @@ Find out how your game lights its world:
 - When the game or your proxy sends every lit lamp in every frame, set `rtx.suppressLightKeeping = True`. Otherwise Remix keeps lamps that were switched off, and a muzzle flash can stay for good. Leave it off with `rtx.lampLights.enable`.
 - `d3d9.maxEnabledLights` in `dxvk.conf` raises the limit of 8 lights at a time.
 - If lamp light is speckled in rooms where the sun cannot reach, set `rtx.di.distantLightVisibility = True`.
-- Lamps without shadows can stand inside solid things: in their own housing, in a barrel, in a block of the ceiling. Ray traced, such a lamp lights nothing. A proxy that sends the lamps can look at the shapes around each one and write how far out its light has to begin into the `Falloff` field of the light. With `rtx.lightConversionPointLightRadiusFromFalloff = True` the light gets this radius and keeps its strength.
+- Lamps without shadows can stand inside solid things: in their own housing, in a barrel, in a block of the ceiling. Ray traced, such a lamp lights nothing. A proxy that sends the lamps can look at the shapes around each one and write how far out its light has to begin into the `Falloff` field of the light. With `rtx.lightConversionPointLightRadiusFromFalloff = True` the light gets this radius and keeps its strength. It lights nothing within the radius, so the housing itself stays as dark as before.
 
 **Check it:** stand in a room, look where the light comes from, and compare with the original. Then switch a lamp off in the game: its light has to go.
 

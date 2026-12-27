@@ -44,7 +44,7 @@ Some games build a door panel or a sign from two one-sided sheets that face each
 - Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
 
 ### A program can widen a lamp that stands inside a solid object
-Lamps of old games cast no shadows, so many stand inside the model they belong to and light nothing when ray traced. A program that knows which ones can now give such a point light a radius of its own through the `Falloff` field of its D3DLIGHT9. Its total strength stays the same.
+Lamps of old games cast no shadows, so many stand inside the model they belong to and light nothing when ray traced. A program that knows which ones can now give such a point light a radius of its own through the `Falloff` field of its D3DLIGHT9. Its total strength stays the same. It lights nothing within the radius, since the samples of a point inside a sphere light come from behind that point and would light the outer walls of the housing.
 - Options: added `rtx.lightConversionPointLightRadiusFromFalloff` (default off).
 - Commits: a1a8490d23f.
 - Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
@@ -52,7 +52,7 @@ Lamps of old games cast no shadows, so many stand inside the model they belong t
 ### Strong neon signs are as bright as the game shows them
 Games multiply the colour of a neon tube by a strength of 4 to 12. The cap for blended glow divided that strength out again, so such a sign had only about a fifth of its brightness. A blended glow above a set intensity is now brighter by the ratio, up to a level of its own, and keeps its colour. It is preset-independent, because it costs nothing. See-through parts gain only their share, so faint haze stays faint.
 - Options: added `rtx.hostCalibration.emissiveBlendWhiteIntensity` (0, off) and `rtx.hostCalibration.emissiveBlendStrongDisplayLevel` (4).
-- Commits: 78de6d6020b, b182faa1e75.
+- Commits: 78de6d6020b, b182faa1e75, 26b1c6a48f3.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
 
 ### People are no longer measured as ground at every step
