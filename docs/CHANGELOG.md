@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Skin light rays that hit nothing no longer look up a surface
+A subsurface ray that missed still read a surface and its material with an invalid number, and the result was thrown away. It ends right away now. The picture is meant to stay the same.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### RTX IO waits for its reads when the game closes
 With `rtx.io.enabled` on, closing the game while textures were still loading took RTX IO away under the running reads. It waits for them now, and later requests are refused. RTX IO is off by default.
 - Options: none.
