@@ -48,6 +48,12 @@ frame's slice with an atomic counter. The spawn pass appends this frame's new pa
 past a slice's capacity are dropped and counted. The spawn budget (`rtx.rasterParticles.spawnBudget`) is
 shared between emitters in proportion to what they ask for. Prewarm spawns are outside it.
 
+A wrapped camera volume (`RASTER_PARTICLES_FLAG_WRAP`, a game's own snowfall, see Precipitation) works differently: it
+holds a number of particles instead of a spawn rate and a lifetime. A particle that leaves the volume comes in again on the
+other side, so the air is evenly full at any wind, after a turn or a jump of the camera. Each has 85 to 115 % of the
+velocity, and is drawn on an ellipse around the position it is kept at (`wrappedSwirl`). The CPU spawns what the volume
+lacks, and the simulate pass drops what is over its count.
+
 The order of particles within a slice depends on the order of the atomics, so two runs are not bit-identical.
 
 ### Shelter
@@ -63,6 +69,12 @@ against this frame's TLAS, opaque, alpha-tested and translucent instances:
 Glass roofs and water stop rain. An alpha-tested surface (a rusted metal roof, an awning, foliage) stops it where
 its texture is solid and lets it through the holes (`rtx/algorithm/precipitation_cover.slangh`). Alpha-blended
 surfaces do not stop it. The cost is bounded by the spawn budget, not by the number of live particles.
+
+The particles of a wrapped volume are never dropped for cover. They are hidden while something covers them where they are
+drawn: within 2 m against their path (the lee side of a wall; a storm blows snow almost level, and a hill far upwind does not
+keep it out), or straight up within 12 m, so that no wind carries snow in under a roof. Each
+particle traces one ray per frame in turn (path, up, a direction of the sky), goes in a twentieth of a second and comes back
+in a seventh. The cost is one ray per particle and frame.
 
 ## Lighting
 
@@ -85,7 +97,9 @@ ray toward the sky it refracts, over three directions in turn (three rays when i
 result. For the rest it shows the frame around it on screen (five taps: behind, above and to the sides), so a drop
 that falls through a hole in a roof is as dark as the room, whatever its size. Without a TLAS it shows the frame only. Without the sky provider, or with the camera
 in a medium, the frame (before the particles) around the drop on screen stands in. Snow flakes
-do not take it: they would vanish into what is behind them. They are lit as small white diffuse bodies instead (`RASTER_PARTICLES_FLAG_DIFFUSE_LIGHT`: the cache's irradiance / pi, plus the sky provider's sky and cloud
+do not take it: they would vanish into what is behind them. (With
+`rtx.rasterParticles.snowClumps` on, and in a game's own snowfall, their shape is a clump of five soft lumps by the particle's seed
+that turns as it falls, `RASTER_PARTICLES_FLAG_FLAKE`; it covers as much as a round sprite on average.) They are lit as small white diffuse bodies instead (`RASTER_PARTICLES_FLAG_DIFFUSE_LIGHT`: the cache's irradiance / pi, plus the sky provider's sky and cloud
 radiance averaged over the upper sky, with the same test of where the sky is open, over five directions), where rain and other scattering particles take the cache's phase-function
 radiance.
 `rtx.rasterParticles.anisotropy` sets the phase function, `rtx.rasterParticles.ambient` adds a
@@ -370,6 +384,11 @@ The sum is clamped to 1 and multiplied by `__precip.scale` (0 indoors). `__preci
 and `__precip.timeScale` scales the simulation time. [`RemixPrecipAPI.md`](RemixPrecipAPI.md) lists the keys.
 The rain rate, opacity, speed and streak length and the snow rate and opacity are options.
 
+A game can describe its own snowfall instead (`__precip.snow`, `__precip.snowSwirl`, `__precip.snowPicture`): flakes per cubic
+metre, size, speed, circles, and a picture with several parts. It falls in a wrapped volume (see Simulation), and the snow
+amount above does not apply. `rtx.rasterParticles.gameSnowDensity`, `.gameSnowSize`, `.gameSnowReach` and
+`.gameSnowBrightness` multiply its numbers, and `.gameSnowSizeSpread` makes most flakes small and a few large.
+
 An emitter whose amount drops to 0 keeps its slice until its last particles are gone, so rain stops falling
 rather than vanishing.
 
@@ -383,6 +402,6 @@ Not built yet:
   of them that the froxel cache holds, so they miss lamps and shadows farther away.
 - Motion vectors and depth for dense particles (frame generation, depth of field and motion blur see only the
   scene behind them).
-- The typed emitter API, per-particle palette rows and textured emitter particles.
+- The typed emitter API, per-particle palette rows and textured emitter particles other than a game's snow.
 - Positions relative to a render-origin anchor. When the host moves its render origin, the particles are moved with
   it and stay where they are in the world.

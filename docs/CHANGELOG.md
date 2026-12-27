@@ -91,6 +91,13 @@ The light meter goes by the picture, so it lifts a dark cellar and a bright hall
 - Commits: the commit that adds this entry.
 - Docs: [RemixSkyAPI.md](RemixSkyAPI.md)
 
+### A game can describe its own snowfall
+The raster snow had one look for every game, and flakes born under a roof stayed there. A host can now send its game's snowfall: how many flakes per cubic metre, how large, how fast, how they circle, and its own flake picture. Such a snowfall fills a box around the camera with a fixed number of flakes, and one that leaves on one side comes in on the other. Whether a flake is out in the open is tested where it is drawn, with one ray per flake and frame, so it stops under roofs, porches and trees. The flakes of the normal snow can also be small turning clumps with torn edges instead of soft round dots.
+- Game values: added `__precip.snow` = `"<flakes per m3> <width m> <fall m/s> <box m>"`, `__precip.snowSwirl` = `"<min m> <max m> <degrees/s>"`, `__precip.snowPicture` = `"<texture hash> <columns> <rows>"`. Without them nothing changes.
+- Options: added `rtx.rasterParticles.gameSnowDensity`, `gameSnowSize`, `gameSnowReach`, `gameSnowBrightness` (1), `gameSnowSizeSpread` (0) and `snowClumps` (off).
+- Commits: the commit that adds this entry.
+- Docs: [RemixPrecipAPI.md](../documentation/RemixPrecipAPI.md), [RasterParticles.md](../documentation/RasterParticles.md)
+
 ### Terrain layers read gloss from normal maps that load late
 Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
 - Options: none.
