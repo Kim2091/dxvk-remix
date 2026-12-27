@@ -136,6 +136,13 @@ Whether a layer's normal map has an alpha channel for gloss was decided when the
 Turning enhanced assets, meshes, materials or lights off or on (`rtx.enableReplacementAssets`, `rtx.enableReplacementMeshes`, `rtx.enableReplacementMaterials`, `rtx.enableReplacementLights`) did nothing to the objects the scene keeps between frames, such as most of what a Remix API host draws. They went on showing what they were built with. A change of one of these switches now builds them again.
 - Commits: the commit that adds this entry.
 
+### A host can ask whether Remix mods are still loading
+Mods load in the background while frames go on, so a game that loads quickly started playing before its replacements were there. A host can now keep its loading screen up until they are loaded.
+- Options: none.
+- API: the named export `remixapi_GetLoadingModCount`. No interface change. The 32-bit bridge does not forward it.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
 ### Option changes take effect in frames that are not ray traced
 With an API host, option changes were only applied in ray traced frames. At a main menu the Remix menu's hotkey therefore seemed dead, and the menu opened by itself in the next world. Frames without ray tracing apply them now, too.
 - Options: none.
