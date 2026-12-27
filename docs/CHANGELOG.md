@@ -28,6 +28,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Weather changes no longer cost 15 to 22 ms per frame in the sky
+While one weather blended into the next, every small move of the cloud layer threw all cloud shadow map levels away, and any cloud field that changed baked the multiscattering table again, whole and on every frame. The levels are now kept and baked again in turn, the table is spread over eight frames, and its key holds only what its bake reads. A sudden cut to another weather is still baked in one frame. It is preset-independent, because it is a pure performance fix.
+- Measured: RTX 5080 Laptop in its quiet mode, 1920x1200 with DLSS Quality, a D3D9 game with a large mod list, sky work per frame during blends of about ten seconds (sum of the stages' medians): 15.0 to 22.6 ms before, 3.0 to 4.8 ms after; calm weather unchanged at 1.5 to 3.2 ms. A fast blend still bakes the table whole now and then, which costs 6 to 7 ms in that frame.
+- Commits: 6f49d222f28, e47af0a6073 (sky library 456d38c, 1fb78e7).
+
 ## 2026-12-26
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
