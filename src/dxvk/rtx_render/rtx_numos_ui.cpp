@@ -784,6 +784,13 @@ namespace dxvk {
         RemixGui::SetTooltipToLastWidgetOnHover("Water under roofs, bridges and trees shows its own color darker. At 0 it shows it "
                                                 "as brightly as in the open.");
 
+        RemixGui::DragFloat("Light From Below The Horizon###rtx.skyProvider.belowHorizonLight",
+                            &RtxNumos::belowHorizonLightObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The sky's light from below the horizon. Outdoors it stands for the ground. "
+                                                "Set it to 0 in rooms whose floors have gaps at the walls.");
+        RemixGui::Checkbox("Show the Sky Behind Gaps###rtx.skyProvider.visibleToCamera", &RtxNumos::visibleToCameraObject());
+        RemixGui::SetTooltipToLastWidgetOnHover("Off shows black where the camera looks past all geometry, as in rooms whose "
+                                                "walls have small gaps. The sky still lights the scene.");
         g_indirectHazeCombo.getKey(&RtxNumos::indirectHazeObject());
         ImGui::BeginDisabled(RtxNumos::indirectHaze() != IndirectHaze::Automatic);
         RemixGui::DragFloat("Fog Depth for Bounced Sky Light###rtx.skyProvider.indirectHazeMinFogDepth",

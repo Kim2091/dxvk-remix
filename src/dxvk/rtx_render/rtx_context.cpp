@@ -2245,6 +2245,31 @@ namespace dxvk {
       constants.underwaterMurkAbsorbB = murk.z;
     }
 
+    // The room's own light, see rtx/algorithm/room_light.slangh.
+    {
+      // On the same scale as a lamp's radiance (RtLight::writeGPUData): pre-exposure and the lights' calibration.
+      const float strength =
+        std::max(RtxOptions::RoomLight::strength(), 0.0f) * PreExposure::get() * HostCalibration::lightScale();
+      const float reach = RtxOptions::RoomLight::reach() > 0.0f
+        ? RtxOptions::RoomLight::reach()
+        : 1.5f * RtxOptions::getMeterToWorldUnitScale();
+      const Vector3 posX = RtxOptions::RoomLight::posX() * strength;
+      const Vector3 negX = RtxOptions::RoomLight::negX() * strength;
+      const Vector3 posY = RtxOptions::RoomLight::posY() * strength;
+      const Vector3 negY = RtxOptions::RoomLight::negY() * strength;
+      const Vector3 posZ = RtxOptions::RoomLight::posZ() * strength;
+      const Vector3 negZ = RtxOptions::RoomLight::negZ() * strength;
+      const Vector3 total = posX + negX + posY + negY + posZ + negZ;
+      constants.roomLightActive = total.x + total.y + total.z > 0.0f ? 1u : 0u;
+      constants.roomLightInverseReach = 1.0f / std::max(reach, 1e-4f);
+      constants.roomLightPosX = posX;
+      constants.roomLightNegX = negX;
+      constants.roomLightPosY = posY;
+      constants.roomLightNegY = negY;
+      constants.roomLightPosZ = posZ;
+      constants.roomLightNegZ = negZ;
+    }
+
     m_common->metaRtxdiRayQuery().setRaytraceArgs(rtOutput);
     getSceneManager().getLightManager().setRaytraceArgs(
       constants,

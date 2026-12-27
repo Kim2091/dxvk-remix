@@ -48,6 +48,12 @@ Many engines lay snow, moss, dust or sand on a mesh in the shader, wherever the 
 - Commits: the commit that adds this entry.
 - Docs: [RemixApi.md](RemixApi.md)
 
+### Rooms: light without a source, dark gaps, and no sky light from below
+Games light their rooms with a light that has no source, a colour per direction that reaches everything. A path traced room had only its lamps, so it stayed darker than the game's. A game can now give that light (`rtx.roomLight`). It arrives over the indirect rays, only as far as they see free space, so corners and undersides stay dark, and fog, smoke and blended surfaces get it too. Two more settings are for rooms with small gaps between their walls: the sky behind them can stay black to the camera while it still lights the scene, and the sky's light from below the horizon, which stands for the ground outdoors, can be taken away. All three are off by default.
+- Options: `rtx.roomLight.strength` (0), `rtx.roomLight.reach` (0 = 1.5 metres), `rtx.roomLight.posX` to `negZ` (black), `rtx.skyProvider.visibleToCamera` (True), `rtx.skyProvider.belowHorizonLight` (1).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "Rooms"
+
 ### Terrain layers read gloss from normal maps that load late
 Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
 - Options: none.

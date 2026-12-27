@@ -87,6 +87,16 @@ namespace dxvk {
       "water under a dock glows as if it lay in the open. Costs one or two rays for each pixel of water that has such a colour. "
       "Range 0 to 1, 0 = the open sky everywhere, no rays.");
 
+    RTX_OPTION_ARGS("rtx.skyProvider", float, belowHorizonLight, 1.0f,
+      "How much of the sky's light comes from below the horizon. The sky continues the horizon downward there, which "
+      "stands for the light of the ground outdoors. In a room nothing is down there: the light comes in through gaps "
+      "between the floor and the walls and lights the foot of the walls. 0 takes it away, light through windows and "
+      "openings above the horizon stays. A game plugin can set it for interiors.",
+      args.minValue = 0.0f, args.maxValue = 1.0f);
+    RTX_OPTION("rtx.skyProvider", bool, visibleToCamera, true,
+      "Shows the sky where the camera looks past all geometry, directly or in a mirror, glass or water. Off: black, "
+      "while the sky still lights the scene. Many games draw no sky in rooms, and small gaps between their walls would "
+      "show it as bright lines. A game plugin can set it for interiors.");
     RTX_OPTION("rtx.skyProvider", IndirectHaze, indirectHaze, IndirectHaze::Full,
       "How much of the v3 haze's fog the sky light gathered by indirect rays passes through. 0: Off, the indirect "
       "rays see the sky without fog. 1: Automatic, the fog fades out of the indirect sky light while the fog is thin "

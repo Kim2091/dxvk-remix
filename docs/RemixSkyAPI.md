@@ -214,6 +214,26 @@ A strike follows `rtx.atmosphere.lightningEnable` and the lightning settings lik
 | `__sky.interior` | `"1"` or `"0"` | `"1"` while the player is in an interior cell. A game that keeps its last exterior weather indoors (so that leaving does not flash another weather) sets it, and NUMOS turns off what has no place in a room: cloud layer 2, a ground-hugging deck that would otherwise fill it as a grey band. The v3 haze switches to the indoor medium: an even fog (`rtx.atmosphere.hazeInteriorFogVisibilityMeters`, or the game's fog with `rtx.numos.gameFogInHaze`) with no outdoor atmosphere, and its ground level stays where the camera entered. The sun and the sky still light the haze where they come in through windows and doors, as Sun Shafts (`rtx.atmosphere.aerialPerspectiveSceneShadow`) measures them; with Sun Shafts off, or no scene to trace, the haze indoors gets no sun or sky. The weather itself is untouched, so the exterior look is back the frame the value returns to `"0"`. No value reads as `"0"`. |
 | `__sky.sealed` | `"1"` or `"0"` | Optional, read only while `__sky.interior` is `"1"`. `"1"` tells NUMOS that the plugin has verified the space has no openings to the outside (no windows, doors or holes that let daylight in), and the haze then gets no sun or sky light at all. Leave it unset when unsure: a wrong `"1"` darkens a room that has windows, while a missing one only leaves the measured light, which can leak through gaps in walls or geometry the game does not draw. No value reads as `"0"`. |
 
+## Rooms
+
+Three settings bring back what a game's own room lighting does. All are off by default. A host sets them when the
+player enters a room, for example through `SetConfigVariable` or a config layer, and resets them outdoors.
+
+- `rtx.roomLight.*` is the light without a source that games give their rooms: a linear radiance for each of the six
+  world directions (`posX`, `negX`, `posY`, `negY`, `posZ`, `negZ`), times `strength` (0 = off). It is on the scale of a
+  lamp's radiance, so `rtx.hostCalibration.lightsEv` applies to it. A surface that faces +X gets most of `posX`. The light arrives over the first
+  segment of the indirect rays, and only as far as they see free space: 63 % of it over `reach` world units (0 = 1.5
+  metres), 95 % over three times that. Corners, undersides and narrow gaps stay dark. Only the first bounce gets it, so
+  it does not add up, and the radiance caches do not hold it. A mirror shows the surfaces behind it in this light, and
+  smoke and blended surfaces get the mean of the six sides. Fog does not weaken it.
+- `rtx.skyProvider.visibleToCamera` off: a camera ray that leaves the scene, directly or in a mirror, glass or water,
+  sees black instead of the sky, its clouds and its air. The sky still lights the room through windows and gaps.
+- `rtx.skyProvider.belowHorizonLight` (0 to 1) scales the sky's radiance below the horizon, faded in over the first 6
+  degrees. Outdoors that part stands for the light of the ground. In a room it comes in through the gaps between floor and
+  walls and lights the foot of the walls.
+
+The two `rtx.skyProvider` settings act on the sky of `rtx.skyMode` 1 (NUMOS), not on a dome light or a rasterized sky.
+
 ## The game's original sky: `__sky.originalLight`, `__sky.originalFog`, `__sky.originalStops`, `__sky.originalExposureBias`
 
 With `rtx.skyMode` 0 the picture shows the sky, clouds and weather the game draws. That picture lights the scene as a

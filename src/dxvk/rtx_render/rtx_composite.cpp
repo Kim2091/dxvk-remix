@@ -603,7 +603,9 @@ namespace dxvk {
       compositeArgs.skyWorldUnitsPerKm, compositeArgs.skyRadianceScale, compositeArgs.skyHostSkyOverride,
       compositeArgs.skyCloudsValid);
     compositeArgs.storeHazeForMeter = DxvkAutoExposure::metersWithoutHaze() ? 1u : 0u;
-    compositeArgs.skyIsBackdrop = rtOutput.m_raytraceArgs.backdropIntensity > 0.f;
+    // rtx.skyProvider.visibleToCamera off: the pixels past all geometry are black, so they get no disks, clouds or air either.
+    const bool skyHidden = compositeArgs.skyProviderActive != 0 && rtOutput.m_raytraceArgs.skyVisibleToCamera == 0;
+    compositeArgs.skyIsBackdrop = rtOutput.m_raytraceArgs.backdropIntensity > 0.f || skyHidden;
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool skyAuthored = settings.gameSkyRasterized || compositeArgs.skyProviderActive || compositeArgs.skyIsBackdrop || domeLightArgs.active;
     // The water around the camera lies before every sky.

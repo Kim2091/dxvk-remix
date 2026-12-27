@@ -6080,6 +6080,20 @@ namespace dxvk {
       ImGui::Unindent();
     }
 
+    if (RemixGui::CollapsingHeader("Room Light", collapsingHeaderClosedFlags)) {
+      ImGui::Indent();
+      ImGui::TextWrapped("The light without a source that a game gives its rooms. It arrives over indirect rays, only as far as they see free space, so corners stay dark. The host sets the colours.");
+      RemixGui::DragFloat("Strength (0 = off)", &RtxOptions::RoomLight::strengthObject(), 0.01f, 0.0f, 10.0f);
+      RemixGui::DragFloat("Reach (world units, 0 = 1.5 metres)", &RtxOptions::RoomLight::reachObject(), 1.0f, 0.0f, 10000.0f);
+      RemixGui::DragFloat3("Light From +X", &RtxOptions::RoomLight::posXObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -X", &RtxOptions::RoomLight::negXObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From +Y", &RtxOptions::RoomLight::posYObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -Y", &RtxOptions::RoomLight::negYObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From +Z", &RtxOptions::RoomLight::posZObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -Z", &RtxOptions::RoomLight::negZObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      ImGui::Unindent();
+    }
+
     // After Mochabeanproto/dxvk-remix legacyrt ef6f42f, used with permission.
     if (RemixGui::CollapsingHeader("Underwater", collapsingHeaderClosedFlags)) {
       ImGui::Indent();

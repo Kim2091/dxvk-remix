@@ -203,6 +203,15 @@ bool evaluateOpaqueApproximations(
     // Finally, albedo has opacity baked into it already so it does not need to be multiplied in here.
     emissiveRadiance += opaqueSurfaceMaterialInteraction.albedo * accumulatedOutgoingRadiance * incomingRadianceAttenuation;
 
+    // The room's own light (rtx.roomLight.*). It is everywhere in the air, so smoke, mist and blown snow get the mean of
+    // its six sides. Without it they stand black before surfaces that have this light.
+    if (cb.roomLightActive != 0)
+    {
+      const vec3 roomLight = (cb.roomLightPosX + cb.roomLightNegX + cb.roomLightPosY + cb.roomLightNegY +
+                              cb.roomLightPosZ + cb.roomLightNegZ) * (1.0f / 6.0f);
+      emissiveRadiance += opaqueSurfaceMaterialInteraction.albedo * roomLight * incomingRadianceAttenuation;
+    }
+
 #ifdef RESOLVE_SKY_LIT_PARTICLES
     // Skylight for sky-lit particle materials. The froxel radiance cache sampled above holds NEE over the analytic
     // lights only, with no sky term, so particles shaded only by it render dark against a bright overcast sky.

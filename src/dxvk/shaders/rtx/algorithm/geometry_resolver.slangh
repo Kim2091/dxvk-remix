@@ -2483,7 +2483,8 @@ void geometryResolverVertex(
       // and adds the disks (applySkyDisks) under the attenuation stored below and under the screen clouds.
       skyRadiance = skyProviderRadiance(ray.direction, geometryResolverState.pixelCoordinate,
                                         /*isPrimaryRay=*/ true, /*applySkyIndirectScale=*/ false,
-                                        NUMOS_SKY_DISKS_NONE);
+                                        NUMOS_SKY_DISKS_NONE)
+                  * float(cb.skyVisibleToCamera);
     }
     else if (!geometryResolverState.directionAltered)
     {
@@ -3161,7 +3162,8 @@ void geometryPSRResolverVertex(
       skyRadiance = skyProviderRadiance(ray.direction, geometryPSRResolverState.pixelCoordinate,
                                         /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
                                         NUMOS_SKY_DISKS_ALL);
-      skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f);
+      skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f)
+                  * float(cb.skyVisibleToCamera);
     }
     else
     {

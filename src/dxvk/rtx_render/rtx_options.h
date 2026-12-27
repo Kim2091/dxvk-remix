@@ -674,6 +674,27 @@ namespace dxvk {
                  "default, so deep water turns blue. Higher values darken faster with depth.");
     } underwater;
 
+    // The room's own light on indirect rays, see rtx/algorithm/room_light.slangh.
+    struct RoomLight {
+      friend class ImGUI;
+      RTX_OPTION("rtx.roomLight", float, strength, 0.0f,
+                 "How much of the room's own light (rtx.roomLight.posX to negZ) reaches the scene. Games light rooms with a light without a source, a colour per direction that reaches everything; this adds it over the indirect rays, and only as far as they see free space (rtx.roomLight.reach), so corners, undersides and gaps stay dark. 1 gives an open spot all of it, 0 turns it off and costs nothing. A host sets it, for interiors only.");
+      RTX_OPTION("rtx.roomLight", float, reach, 0.0f,
+                 "The distance in world units over which 63 % of the room's light arrives along a ray before it hits a surface (95 % over three times that). Smaller values fill narrow places, higher values keep them dark. 0 uses 1.5 metres (rtx.sceneScale).");
+      RTX_OPTION("rtx.roomLight", Vector3, posX, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +X side, linear radiance. A surface that faces +X gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negX, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -X side, linear radiance. A surface that faces -X gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, posY, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +Y side, linear radiance. A surface that faces +Y gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negY, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -Y side, linear radiance. A surface that faces -Y gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, posZ, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +Z side, linear radiance. A surface that faces +Z gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negZ, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -Z side, linear radiance. A surface that faces -Z gets the most of it.");
+    } roomLight;
+
     // Per-frame feature mask, see rtx_fork_frame_features.h.
     struct FrameFeatures {
       RTX_OPTION("rtx.frameFeatures", bool, liveMaterialCounts, false,

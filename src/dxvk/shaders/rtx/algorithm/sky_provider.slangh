@@ -16,6 +16,19 @@ bool skyProviderActive()
   return cb.skyMode == 1;
 }
 
+// Returns the share of the sky's radiance a ray keeps by its direction (rtx.skyProvider.belowHorizonLight). NUMOS
+// continues the horizon downward, which stands for the ground outdoors. A room has none: a ray that leaves it downward
+// went through a gap between the floor and a wall. The share fades in over the first 6 degrees below the horizon.
+float skyProviderBelowHorizonShare(vec3 directionWorld)
+{
+  if (cb.skyBelowHorizonLight >= 1.0f)
+  {
+    return 1.0f;
+  }
+  const float down = -normalize(worldToAtmosphereYUp(directionWorld, cb.isZUp != 0, skyArgs.flipUpAxis != 0u)).y;
+  return lerp(1.0f, cb.skyBelowHorizonLight, smoothstep(0.0f, 0.1f, down));
+}
+
 // Returns the radiance of the sky along a ray that left the scene. Camera rays (isPrimaryRay) get the sky
 // without clouds, which the composite lays over it later. Every other ray gets the sky with its clouds.
 // applySkyIndirectScale is set when the ray was a diffuse sky gather.
@@ -38,7 +51,7 @@ vec3 skyProviderRadiance(vec3 directionWorld, uvec2 pixelCoordinate, bool isPrim
   }
   return evalSkyRadiance(directionWorld, skyArgs, pixelCoordinate, cb.frameIdx, cb.isZUp != 0, isPrimaryRay,
                          applySkyIndirectScale, skyDisks)
-       * cb.skyRadianceUnscale;
+       * (cb.skyRadianceUnscale * skyProviderBelowHorizonShare(directionWorld));
 }
 
 // Returns the sky radiance a secondary ray that left the scene at originWorld sees through the v3 haze

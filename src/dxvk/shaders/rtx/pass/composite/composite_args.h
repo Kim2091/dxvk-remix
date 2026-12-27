@@ -146,7 +146,8 @@ struct CompositeArgs {
   float denoiserToFrame;
 
   uint stochasticAlphaBlendAverageSearchMatches;
-  // Sky pixels show the game's clear colour (RaytraceArgs::backdropIntensity), so they get no disks, clouds or air.
+  // Sky pixels show the game's clear colour (RaytraceArgs::backdropIntensity) or nothing (skyVisibleToCamera 0), so they
+  // get no disks, clouds or air.
   uint skyIsBackdrop;
   float stochasticAlphaBlendBackingDistance;
   // The disocclusion mask value that makes Ray Reconstruction drop a sky pixel's history after something see-through

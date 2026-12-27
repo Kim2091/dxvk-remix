@@ -567,6 +567,8 @@ namespace dxvk {
     constants.waterSkyLight = std::isfinite(waterLight()) ? std::clamp(waterLight(), 0.0f, 16.0f) : 1.0f;
     constants.waterSkyShade = std::isfinite(waterShade()) ? std::clamp(waterShade(), 0.0f, 1.0f) : 1.0f;
 
+    constants.skyBelowHorizonLight = std::clamp(belowHorizonLight(), 0.0f, 1.0f);
+    constants.skyVisibleToCamera = visibleToCamera() ? 1u : 0u;
     constants.indirectHazeWeight = 1.0f;
     if (!m_argsCleared) {
       ctx.clearBuffer(m_argsBuffer, 0, m_argsBuffer->info().size, 0);

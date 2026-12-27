@@ -37,6 +37,7 @@
 #include "rtx/pass/sharc/sharc_integrator_hooks.slangh"
 #include "rtx/pass/sparse_rendering/sparse_rendering.slangh"
 #include "rtx/algorithm/sky_provider.slangh"
+#include "rtx/algorithm/room_light.slangh"
 #include "rtx/pass/integrate/integrate_indirect_split.h"
 #include "rtx/algorithm/translucent_medium.slangh"
 
@@ -519,6 +520,25 @@ void integratePathVertex(
 #endif
   }
  
+#if !SHARC_UPDATE
+  // Add the room's own light (rtx.roomLight.*). It must come before the caches below, which may end the path here and
+  // which hold only the light of the lamps and the sky.
+  if (roomLightReaches(pathState) && !pathState.continueResolving)
+  {
+    const bool hasHit = rayInteractionHasHit(rayInteraction);
+    if (pathState.skyGatherEligible)
+    {
+      // Without the fog's attenuation: this light is everywhere in the air, so fog on the way sends on as much as it takes away.
+      emissiveRadiance += roomLightAlongMatteRay(pathState.direction, hasHit, pathState.segmentHitDistance);
+    }
+    else if (hasHit && polymorphicSurfaceMaterialInteractionGetTypeHelper(polymorphicSurfaceMaterialInteraction) == surfaceMaterialTypeOpaque)
+    {
+      emissiveRadiance += roomLightOnSeenSurface(
+        opaqueSurfaceMaterialInteractionCreate(polymorphicSurfaceMaterialInteraction)) * radianceAttenuation;
+    }
+  }
+#endif
+
   // Handle emissive radiance and attenuation from the Resolve function
 
   // Note: When accumulating radiance/throughput from the resolve logic, emissive takes priority

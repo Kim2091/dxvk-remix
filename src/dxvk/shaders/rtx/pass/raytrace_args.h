@@ -772,6 +772,21 @@ struct RaytraceArgs {
   // rtx.skyProvider.waterShade: how much of the shade over a point of the medium's surface its in-scatter sees. 0 = none.
   float waterSkyShade;
 
+  // rtx.roomLight.*, see rtx/algorithm/room_light.slangh. The colours are world space and already hold the strength.
+  uint roomLightActive;
+  float roomLightInverseReach;
+  vec3 roomLightPosX;
+  vec3 roomLightNegX;
+  vec3 roomLightPosY;
+  vec3 roomLightNegY;
+  vec3 roomLightPosZ;
+  vec3 roomLightNegZ;
+
+  // rtx.skyProvider.belowHorizonLight, see skyProviderBelowHorizonShare (sky_provider.slangh). 1 = all of it.
+  float skyBelowHorizonLight;
+  // rtx.skyProvider.visibleToCamera: 0 = a camera ray that leaves the scene sees black, not the sky.
+  uint skyVisibleToCamera;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };
