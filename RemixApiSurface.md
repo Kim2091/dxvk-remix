@@ -36,6 +36,7 @@ the API, see [`docs/RemixApi.md`](docs/RemixApi.md).
 | `REMIX_WINAPI_MAX_PATH` | `260` |
 | `REMIXAPI_TERRAIN_MAX_LAYERS` | `8` |
 | `REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY` | `1u  // the F0 lights highlights only; reflections use at most 0.04` |
+| `REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA` | `2u  // the F0 is multiplied by the normal texture's alpha` |
 | `REMIXAPI_OPEN_PBR_FLAG_USE_NEW_BSDF` | `1u  // shade with the energy-conserving BSDF in "Opt-in materials only"` |
 | `REMIXAPI_OPEN_PBR_FLAG_SPECULAR` | `2u  // specularWeight, specularColor and specularIor are set` |
 | `REMIXAPI_OPEN_PBR_FLAG_COAT` | `4u  // the coat fields are set` |
@@ -769,8 +770,8 @@ predates the struct ignores it and animates every texture.
 | :-- | :-- | :-- |
 | `remixapi_StructType` | `sType` | REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT |
 | `void*` | `pNext` |  |
-| `uint32_t` | `bodySize` | 24 for revisions 1 and 2 |
-| `uint32_t` | `revision` | 2 |
+| `uint32_t` | `bodySize` | 24 for revisions 1 to 3 |
+| `uint32_t` | `revision` | 3 |
 | `remixapi_Float3D` | `dielectricSpecular` |  |
 | `uint32_t` | `flags` | REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*; revision 1: 0 |
 

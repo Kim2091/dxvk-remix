@@ -1058,6 +1058,7 @@ namespace {
           src.getTextureRotation(),
           src.getDielectricSpecular(),
           src.getDielectricSpecularDirectOnly(),
+          src.getDielectricSpecularInNormalAlpha(),
           src.getSpecularOcclusionConstant(),
           src.getSpecularOcclusionStrength(),
           src.getBsdfModel(),
@@ -1312,6 +1313,8 @@ namespace {
           extDielectricSpecular ? tovec3(extDielectricSpecular->dielectricSpecular) : Vector3{ 0.f, 0.f, 0.f },
           extDielectricSpecular != nullptr && extDielectricSpecular->revision >= 2 &&
             (extDielectricSpecular->flags & REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY) != 0,
+          extDielectricSpecular != nullptr && extDielectricSpecular->revision >= 3 &&
+            (extDielectricSpecular->flags & REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA) != 0,
           // Specular occlusion. 0 in the struct means 1, so a zero-initialized struct has no effect.
           extSpecularOcclusion && extSpecularOcclusion->occlusionConstant > 0.f ? extSpecularOcclusion->occlusionConstant : 1.f,
           extSpecularOcclusion && extSpecularOcclusion->strength > 0.f ? extSpecularOcclusion->strength : 1.f,

@@ -232,6 +232,9 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 // With DIELECTRIC_SPECULAR: the F0 lights highlights from light sources only, and reflections of the surroundings use
 // at most the standard dielectric F0 (OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_DIRECT_ONLY_SPECULAR).
 #define SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_DIRECT_ONLY (1 << 10)
+// With DIELECTRIC_SPECULAR: the F0 is multiplied by the alpha of the opaque material's normal texture, where many older
+// games keep their specular level (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA). The last free flag of word 0.
+#define SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA (1 << 15)
 #define SURFACE_MATERIAL_BSDF_ENTRY_DIELECTRIC_SPECULAR_WORD 26
 // Word 30 holds the opaque material's specular occlusion constant (low byte) and its strength (high byte), 8 bits each
 // (remixapi_MaterialInfoSpecularOcclusionEXT, rtx.specularOcclusion.enable). Word 29 holds its optional texture index

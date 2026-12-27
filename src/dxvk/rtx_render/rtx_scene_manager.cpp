@@ -4218,6 +4218,9 @@ namespace dxvk {
       const bool dielectricSpecularDirectOnly = hasDielectricSpecular
         && RtxOptions::HostImport::enableDielectricSpecularDirectOnly()
         && opaqueMaterialData.getDielectricSpecularDirectOnly();
+      const bool dielectricSpecularInNormalAlpha = hasDielectricSpecular
+        && normalTextureIndex != kSurfaceMaterialInvalidTextureIndex
+        && opaqueMaterialData.getDielectricSpecularInNormalAlpha();
 
       // Per-material specular occlusion (remixapi_MaterialInfoSpecularOcclusionEXT or the USD inputs), also carried by the
       // BSDF entry. It is written only while rtx.specularOcclusion.enable is on and the material occludes anything.
@@ -4508,7 +4511,7 @@ namespace dxvk {
           materialLayers,
         };
         if (hasDielectricSpecular) {
-          subsurfaceMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly);
+          subsurfaceMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly, dielectricSpecularInNormalAlpha);
         }
         if (hasSpecularOcclusion) {
           subsurfaceMaterial.setSpecularOcclusion(specularOcclusionConstant, specularOcclusionStrength, specularOcclusionTextureIndex);
@@ -4549,7 +4552,7 @@ namespace dxvk {
           materialLayers,
         };
         if (hasDielectricSpecular) {
-          tintOnlyMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly);
+          tintOnlyMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly, dielectricSpecularInNormalAlpha);
         }
         if (hasSpecularOcclusion) {
           tintOnlyMaterial.setSpecularOcclusion(specularOcclusionConstant, specularOcclusionStrength, specularOcclusionTextureIndex);

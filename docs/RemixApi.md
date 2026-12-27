@@ -597,8 +597,8 @@ upload it in the layout the material reads, or give it its encoding at upload
 typedef struct remixapi_MaterialInfoDielectricSpecularEXT {
   remixapi_StructType sType;         // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT
   void*               pNext;
-  uint32_t            bodySize;      // 24 for revisions 1 and 2
-  uint32_t            revision;      // 2
+  uint32_t            bodySize;      // 24 for revisions 1 to 3
+  uint32_t            revision;      // 3
   remixapi_Float3D    dielectricSpecular;
   uint32_t            flags;         // REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*; 0 in revision 1
 } remixapi_MaterialInfoDielectricSpecularEXT;
@@ -621,7 +621,7 @@ almost none.
 - Applied while `rtx.hostImport.enableMaterialDielectricSpecular` is on
   (default off). A host that sends the struct turns the option on itself.
 - `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...)` reports
-  revision 2 (revision 1 without the flag below). A flat struct; the bridge
+  revision 3 (1 without the flags below, 2 with the first of them). A flat struct; the bridge
   carries it as bytes.
 - The value folds into the material's content hash only when it is set, so the
   keys of materials without it are unchanged.
@@ -638,6 +638,13 @@ almost none.
   `rtx.hostImport.enableDielectricSpecularDirectOnly` is also on (default
   off). Sampled reflections reused by ReSTIR GI are evaluated with the full
   F0. `QueryStructSupport` reports revision 2.
+- Revision 3 (1.22), `REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA`:
+  F0 is `dielectricSpecular` times the alpha of the material's normal texture,
+  where many older engines keep their specular level. It needs no second texture
+  but the texture has to keep its alpha, so pass it as authored, for example with
+  `REMIXAPI_TEXTURE_ENCODING_NORMAL_TANGENT_XY`. Without a normal texture, or with
+  one that has no alpha, the F0 is `dielectricSpecular`. An older runtime ignores
+  the flag.
 
 ---
 
@@ -2897,7 +2904,7 @@ layouts, revisions and slots mean the same thing on both lines:
   (`REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`).
 - 1.22 is the cover layer (`remixapi_MaterialInfoCoverEXT`, `0x4E561010`) and the falloff of a light
   (`remixapi_LightInfoFalloffEXT`, `0x4E561011`), and the category bit `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`
-  (`1u << 31`), which uses up the category bits. It appends no interface slot.
+  (`1u << 31`), which uses up the category bits. The dielectric specular gets revision 3. It appends no interface slot.
 - The hex tiling bit and the D3D9 texture import flags that dev added as 1.13
   are flags, not slots; the Fallout 4 line's 1.13 was OpenPBR revision 4.
   Hosts detect each feature with `QueryStructSupport`, not by the version

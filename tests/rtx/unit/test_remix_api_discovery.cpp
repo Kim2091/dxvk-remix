@@ -315,13 +315,13 @@ namespace {
     check(bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_ALBEDO_EXT, k16) == 2 &&
           bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_ALBEDO_EXT, k15) == 0,
           "the bridge forwards the made albedo's description with the mapping");
-    // Dielectric specular (1.10), revision 2 with the highlights-only flag.
-    check(runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT) == 2 &&
+    // Dielectric specular (1.10), revision 2 with the highlights-only flag, revision 3 with the level in the normal alpha.
+    check(runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT) == 3 &&
           runtimeStructRevision(REMIXAPI_FUNCTION_DRAW_INSTANCE, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT) == 0,
           "CreateMaterial reads the dielectric specular");
     check(isFlatStruct(REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT) &&
           bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT,
-                                         REMIXAPI_VERSION_MAKE(1, 10, 0)) == 2,
+                                         REMIXAPI_VERSION_MAKE(1, 10, 0)) == 3,
           "the bridge forwards the dielectric specular as a flat struct");
     // Specular occlusion (1.11, revision 2 adds occlusionTexture).
     static_assert(offsetof(remixapi_MaterialInfoSpecularOcclusionEXT, occlusionTexture) -

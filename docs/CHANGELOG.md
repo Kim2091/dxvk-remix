@@ -289,6 +289,13 @@ RTXDI ranks its light candidates without a shadow test, so a sun that is blocked
 - Measured: a lamp-lit room at the Medium preset, option off, on, and the light BVH: mean brightness 24.5, 27.4, 27.9; change from frame to frame (p99) 1.7, 1.0, 1.0.
 - Commits: 1954ee1e7e7.
 
+### The specular level can come from the normal texture's alpha (Remix API 1.22)
+Many older games keep how strongly a surface shines in the alpha of its normal texture. A host could only give one value for the whole material, or convert the texture into a map of its own. A flag of the dielectric specular now multiplies it by that alpha per texel.
+- API: `remixapi_MaterialInfoDielectricSpecularEXT` revision 3, `REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA`. Materials without the flag are unchanged.
+- Options: none. As before, `rtx.hostImport.enableMaterialDielectricSpecular` has to be on.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md), "Dielectric specular"
+
 ### A light from the viewer's side on people (Remix API 1.22)
 Many games light their characters a little from the camera so that faces stay readable. Path traced without it, people are darker than the room around them. Instances marked `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`, or drawn with a texture of `rtx.viewerLitTextures`, can now get such a light. It follows the average light that the auto exposure's meter reads, only the camera sees it, and it casts no shadows and lights nothing else. Surfaces with a [texture cutout](../documentation/OpacityCutout.md) do not get it.
 - API: `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT` (`1u << 31`). USD category `remix_category:viewer_lit`.

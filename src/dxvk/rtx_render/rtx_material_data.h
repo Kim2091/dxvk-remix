@@ -131,6 +131,8 @@
   X(DielectricSpecular,               dielectric_specular,                    Vector3,        Vector3(0.f),               Vector3(1.f),               Vector3(0.f)) \
   /* The dielectric F0 lights highlights only (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY). */ \
   X(DielectricSpecularDirectOnly,     dielectric_specular_direct_only,        bool,           false,                      true,                       false) \
+  /* The dielectric F0 is multiplied by the normal texture's alpha (..._FLAG_LEVEL_IN_NORMAL_ALPHA). */ \
+  X(DielectricSpecularInNormalAlpha,  dielectric_specular_in_normal_alpha,    bool,           false,                      true,                       false) \
   /* Specular occlusion (remixapi_MaterialInfoSpecularOcclusionEXT, rtx.specularOcclusion.enable): the share of open */ \
   /* directions above the surface (1 = none occluded) and how strongly it applies. 1 and 1 = no occlusion.            */ \
   X(SpecularOcclusionConstant,        specular_occlusion_constant,            float,          0.f,                        1.f,                        1.f) \
@@ -241,7 +243,7 @@
 constexpr bool isHashedOnlyWhenSet(std::string_view name) {
   return name == "TextureScrollRate" || name == "TextureScrollAngle" || name == "TextureScale" ||
          name == "TextureOffset" || name == "TextureRotation" ||
-         name == "DielectricSpecular" || name == "DielectricSpecularDirectOnly" ||
+         name == "DielectricSpecular" || name == "DielectricSpecularDirectOnly" || name == "DielectricSpecularInNormalAlpha" ||
          name == "SpecularOcclusionConstant" || name == "SpecularOcclusionStrength" ||
          name == "BsdfModel" || name == "SpecularWeight" || name == "SpecularColor" || name == "SpecularIor" ||
          name == "DiffuseRoughness" || name == "CoatColor" || name == "CoatIor" || name == "CoatDarkening" ||

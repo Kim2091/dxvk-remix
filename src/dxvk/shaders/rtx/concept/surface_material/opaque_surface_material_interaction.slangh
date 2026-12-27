@@ -3438,6 +3438,10 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
           const uvec4 bsdfWords24To31 = surfaceMaterialExtensions[opaqueSurfaceMaterial.subsurfaceMaterialIndex + 1].data[3];
           dielectricBaseReflectivity = calcBt709Luminance(vec3(
             f16tof32(bsdfWords24To31.y & 0xFFFFu), f16tof32(bsdfWords24To31.y >> 16), f16tof32(bsdfWords24To31.z & 0xFFFFu)));
+          if (normalLoaded && (bsdfFlags & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA) != 0)
+          {
+            dielectricBaseReflectivity *= normalSample.a;
+          }
         }
         coatDielectricScale = opaqueCoatCalcDielectricScale(materialCoat, dielectricBaseReflectivity);
         roughness = opaqueCoatCalcBasePerceptualRoughness(materialCoat, roughness);
@@ -3473,8 +3477,8 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     const uint bsdfFlags = surfaceMaterialExtensions[bsdfEntryIndex].data[0].x & 0xFFFFu;
     const uvec4 bsdfWords24To31 = surfaceMaterialExtensions[bsdfEntryIndex].data[3];
 
-    // The material's own dielectric F0, scaled by the specular level of a spec/gloss map. Metal texels keep their
-    // albedo as F0.
+    // The material's own dielectric F0, scaled by the specular level of a spec/gloss map or of the normal texture's
+    // alpha. Metal texels keep their albedo as F0.
     if ((bsdfFlags & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR) != 0)
     {
       vec3 dielectricF0 = vec3(f16tof32(bsdfWords24To31.y & 0xFFFFu), f16tof32(bsdfWords24To31.y >> 16),
@@ -3482,6 +3486,10 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       if (roughnessLoaded && (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_SMOOTHNESS_IN_GREEN))
       {
         dielectricF0 *= roughnessSample.x;
+      }
+      if (normalLoaded && (bsdfFlags & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA) != 0)
+      {
+        dielectricF0 *= normalSample.a;
       }
 
       // The specular level of a texel the gloss band took out of the metal is the clean metal's, not the dirt's.

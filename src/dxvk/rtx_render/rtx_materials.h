@@ -2074,8 +2074,9 @@ struct RtSubsurfaceMaterial {
   // See documentation/SurfaceMaterialExtension.md.
 
   // Sets the opaque material's dielectric F0 (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR): B words 26 to 28,
-  // f16 linear RGB. directOnly limits it to highlights from light sources (..._FLAG_DIELECTRIC_SPECULAR_DIRECT_ONLY).
-  void setDielectricSpecular(const Vector3& f0, bool directOnly = false) {
+  // f16 linear RGB. directOnly limits it to highlights from light sources (..._FLAG_DIELECTRIC_SPECULAR_DIRECT_ONLY),
+  // inNormalAlpha multiplies it by the normal texture's alpha (..._FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA).
+  void setDielectricSpecular(const Vector3& f0, bool directOnly = false, bool inNormalAlpha = false) {
     constexpr size_t w = SURFACE_MATERIAL_BSDF_ENTRY_DIELECTRIC_SPECULAR_WORD;
     m_bsdfWords[w + 0] = glm::packHalf1x16(std::clamp(f0.x, 0.f, 1.f));
     m_bsdfWords[w + 1] = glm::packHalf1x16(std::clamp(f0.y, 0.f, 1.f));
@@ -2083,6 +2084,9 @@ struct RtSubsurfaceMaterial {
     m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR;
     if (directOnly) {
       m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_DIRECT_ONLY;
+    }
+    if (inNormalAlpha) {
+      m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA;
     }
     updateCachedHash();
   }

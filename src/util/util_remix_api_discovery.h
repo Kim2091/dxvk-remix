@@ -182,9 +182,9 @@ constexpr uint32_t runtimeStructRevision(uint32_t function, remixapi_StructType 
     // Revision 2 takes occlusionTexture (per-pixel specular occlusion map).
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_SPECULAR_OCCLUSION_EXT:
       return 2;
-    // Revision 2 takes REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY.
+    // Revision 2 takes REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY, revision 3 LEVEL_IN_NORMAL_ALPHA.
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT:
-      return 2;
+      return 3;
     // Revision 2 takes REMIXAPI_ALPHA_SOURCE_ALBEDO_MAX_RGB.
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_EXT:
     // Revision 2 takes the palette bands.

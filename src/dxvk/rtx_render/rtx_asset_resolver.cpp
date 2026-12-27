@@ -34,8 +34,8 @@ namespace dxvk {
   template<size_t Size, size_t Expected> struct CheckMaterialKeyFields {
     static_assert(Size == Expected, "a material struct changed: check whether its hashed fields (material keys) changed");
   };
-  // DielectricSpecular, DielectricSpecularDirectOnly, SpecularOcclusionConstant and SpecularOcclusionStrength are
-  // hashed only when set (isHashedOnlyWhenSet), so existing keys are unchanged.
+  // DielectricSpecular, DielectricSpecularDirectOnly, DielectricSpecularInNormalAlpha, SpecularOcclusionConstant and
+  // SpecularOcclusionStrength are hashed only when set (isHashedOnlyWhenSet), so existing keys are unchanged.
   // The dirty set (m_dirty, 16 bytes) is not hashed.
   // 968: the OpenPBR inputs BsdfModel, SpecularWeight, SpecularColor, SpecularIor and DiffuseRoughness, also hashed only
   // when set. 984: the OpenPBR coat inputs CoatColor, CoatIor and CoatDarkening, the same. 1040: the coat weight sources

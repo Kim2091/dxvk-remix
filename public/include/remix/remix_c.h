@@ -597,13 +597,14 @@ extern "C" {
   // their albedo as F0. Components are clamped to [0, 1]. Applied while rtx.hostImport.enableMaterialDielectricSpecular
   // is on. Read by a runtime whose QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...) reports revision 1 or
   // later. A flat struct (docs/api-vnext-design.md, section 3.5). Added in 1.10.
-  // Revision 2: flags (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*), 0 in revision 1.
+  // Revision 2: flags (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*), 0 in revision 1. Revision 3: LEVEL_IN_NORMAL_ALPHA.
   #define REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY 1u  // the F0 lights highlights only; reflections use at most 0.04
+  #define REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA 2u  // the F0 is multiplied by the normal texture's alpha
   typedef struct remixapi_MaterialInfoDielectricSpecularEXT {
     remixapi_StructType sType;         // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT
     void*               pNext;
-    uint32_t            bodySize;      // 24 for revisions 1 and 2
-    uint32_t            revision;      // 2
+    uint32_t            bodySize;      // 24 for revisions 1 to 3
+    uint32_t            revision;      // 3
     remixapi_Float3D    dielectricSpecular;
     uint32_t            flags;         // REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*; revision 1: 0
   } remixapi_MaterialInfoDielectricSpecularEXT;
