@@ -40,7 +40,7 @@ A replacement material whose albedo is stored without an sRGB format, as old mes
 ### Panels built from two facing sheets are no longer black
 Some games build a door panel or a sign from two one-sided sheets that face each other, so that each side shows the far sheet through the back of the near one. The camera ray culled the near sheet, but its shadow kept all light from the far one, which was then pure black. When a shadow ray is blocked close to a surface that the camera sees, the runtime now looks whether a sheet lies between that surface and the camera, and leaves its shadow out.
 - Options: added `rtx.culledSheetShadowDistance` (0, off).
-- Commits: c2cfbb23569.
+- Commits: c2cfbb23569, 7936337cb1b.
 - Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
 
 ### A program can widen a lamp that stands inside a solid object
@@ -52,7 +52,7 @@ Lamps of old games cast no shadows, so many stand inside the model they belong t
 ### Strong neon signs are as bright as the game shows them
 Games multiply the colour of a neon tube by a strength of 4 to 12. The cap for blended glow divided that strength out again, so such a sign had only about a fifth of its brightness. A blended glow above a set intensity is now brighter by the ratio, up to a level of its own, and keeps its colour. It is preset-independent, because it costs nothing. See-through parts gain only their share, so faint haze stays faint.
 - Options: added `rtx.hostCalibration.emissiveBlendWhiteIntensity` (0, off) and `rtx.hostCalibration.emissiveBlendStrongDisplayLevel` (4).
-- Commits: 78de6d6020b, b182faa1e75, 26b1c6a48f3.
+- Commits: 78de6d6020b, b182faa1e75, 26b1c6a48f3, 947d172a8c2.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
 
 ### People are no longer measured as ground at every step
