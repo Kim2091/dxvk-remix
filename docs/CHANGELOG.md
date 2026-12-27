@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### DLSS frame generation stops at a failed swap chain image
+With more than one generated frame, a failed swap chain image (resizing the window, switching away from the game) could be followed by a successful one, and the next generated frame was then recorded into a command list that had just been reset. That could crash or hang the game. The loop ends at the first failure now.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-26
 
 ### Terrain layers read gloss from normal maps that load late
