@@ -31,7 +31,7 @@ Entry format:
 ## 2026-12-27
 
 ### Shorter stalls when many new objects come into view
-World-space capture reads from the game's shaders which way each new mesh's normal map bends. When a move of the camera brought hundreds of new meshes, all of them were read in one frame. A frame now spends about 2 ms on it. The other meshes take the last answer of the same shaders and are read in the following frames. It is preset-independent, because every mesh still gets its own answer.
+World-space capture reads from the game's shaders which way each new mesh's normal map bends. When a move of the camera brought hundreds of new meshes, all of them were read in one frame. A frame now spends about 2 ms on it. The other meshes take the last answer of the same shaders and are read in the following frames. The registers that the vertices of a new mesh reach through an index, as grass and skinned meshes have, are now worked out once per distinct index instead of once per vertex, and with the same limit per frame. Both are preset-independent, because every mesh still gets its own answer.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 
 ### Shorter stalls when a game first draws with a new shader

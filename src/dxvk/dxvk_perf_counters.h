@@ -125,6 +125,8 @@ namespace dxvk::perf {
     D3D9Frontend,       // observeFrontendInputs, the scene's decision and the unchanged draw's record (nested in D3D9PrepareRT)
     D3D9Probe,          // scheduleProbe, the material probe's bookkeeping (nested in D3D9PrepareRT)
     D3D9DrawReport,     // the draw's census, list and report entries (nested in D3D9PrepareRT)
+    D3D9MeshReach,      // findMeshReach for a mesh seen for the first time (nested in D3D9PrepareRT)
+    D3D9Lamps,          // scanVertexColorLights and collectLampLight (partly nested in D3D9CaptureInputs)
     Count
   };
 
@@ -137,7 +139,8 @@ namespace dxvk::perf {
     "D3D9VertexCapture", "D3D9Commit", "D3D9PreKey", "D3D9WorldSpace", "D3D9TextureState", "D3D9CaptureReuse",
     "D3D9ReuseCheck", "D3D9HashSubmit", "D3D9CaptureInputs", "D3D9ReuseSnapshot", "D3D9ReuseTest", "D3D9RelativeFit",
     "D3D9EyeRegisters", "D3D9HashKey", "D3D9Bounds", "D3D9NormalMaps", "D3D9MaterialHash", "D3D9TableCopies",
-    "D3D9MeshPlace", "D3D9Layers", "D3D9Surface", "D3D9Frontend", "D3D9Probe", "D3D9DrawReport"
+    "D3D9MeshPlace", "D3D9Layers", "D3D9Surface", "D3D9Frontend", "D3D9Probe", "D3D9DrawReport",
+    "D3D9MeshReach", "D3D9Lamps"
   };
 
   struct ApiStat {

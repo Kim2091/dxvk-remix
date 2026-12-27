@@ -3460,7 +3460,7 @@ namespace dxvk {
     // cannot be found.
     fast_unordered_map<std::shared_ptr<MeshReach>> m_relativeReach;
     // Vertices run for reaches in this frame. A mesh past the budget is found in a later frame.
-    uint64_t m_reachVerticesThisFrame = 0;
+    double m_reachMsThisFrame = 0.0;
     // Whether the captured texture coordinate output is read by a flat or volume texture of the pixel stage.
     bool capturedCoordinateSampled() const;
     // Counts the current draw for the recapture log and keeps its snapshot for the next frame.

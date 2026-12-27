@@ -7829,6 +7829,7 @@ namespace dxvk {
           pSlot->tagCount = m_worldSpaceDraw.tagCount;
         }
         if (VertexColorLights::enable()) {
+          const perf::ApiScope perfLampScope { perf::Api::D3D9Lamps }; // [PerfApi] rtx.profile.detailedLogging
           scanVertexColorLights(slot, inputs, vertexContext, vertexIndexOffset);
         }
       }
@@ -7837,6 +7838,7 @@ namespace dxvk {
     // A lamp whose capture is never skipped, such as one that samples a render target, gives its light too.
     if (needVertexCapture && m_worldSpaceDraw.active && !m_worldSpaceDraw.patches.empty() && !m_worldSpaceDraw.deferSubmission &&
         LampLights::enable()) {
+      const perf::ApiScope perfLampScope { perf::Api::D3D9Lamps }; // [PerfApi] rtx.profile.detailedLogging
       collectLampLight(vertexContext, vertexIndexOffset);
     }
     m_activeDrawCallState.worldSpaceCaptureSkipped = captureSkipped;
@@ -15849,6 +15851,13 @@ namespace dxvk {
 
     auto found = m_relativeReach.find(key);
     if (found == m_relativeReach.end()) {
+      // A mesh past this frame's budget is followed in a later frame, and captured as before until then.
+      constexpr double kReachBudgetMs = 2.0;
+      if (m_reachMsThisFrame >= kReachBudgetMs) {
+        return;
+      }
+      const perf::ApiScope perfReachScope { perf::Api::D3D9MeshReach }; // [PerfApi] rtx.profile.detailedLogging
+      const auto start = std::chrono::steady_clock::now();
       std::vector<ProgramInput> read;
       uint64_t count = 0;
       if (!programInputs(drawContext, program, read, count)) {
@@ -15856,12 +15865,6 @@ namespace dxvk {
       }
       std::vector<uint32_t> vertices;
       bool known = count <= UINT32_MAX && drawnVertices(indexContext, drawContext, count, vertices);
-      // A mesh past this frame's budget is followed in a later frame, and captured as before until then.
-      constexpr uint64_t kReachVerticesPerFrame = 1u << 16;
-      if (m_reachVerticesThisFrame + vertices.size() > kReachVerticesPerFrame && m_reachVerticesThisFrame != 0) {
-        return;
-      }
-      m_reachVerticesThisFrame += vertices.size();
       constexpr size_t kMaxReaches = 1u << 16;
       if (m_relativeReach.size() >= kMaxReaches) {
         m_relativeReach.clear();
@@ -15869,29 +15872,46 @@ namespace dxvk {
       auto pReach = std::make_shared<MeshReach>();
       std::vector<DxsoConstantMask> taken;
       std::array<std::array<float, 4>, DxsoVertexProgram::kInputs> inputs;
+      inputs.fill({ 0.f, 0.f, 0.f, 1.f });
+      // Only the inputs that choose the registers count. Most vertices of a mesh share them with others.
+      read.erase(std::remove_if(read.begin(), read.end(), [&](const ProgramInput& input) {
+        return ((program.addressInputs >> (input.reg * 4)) & 0xF) == 0;
+      }), read.end());
+      fast_unordered_map<DxsoConstantMask> positionReach;
       for (size_t i = 0; i < vertices.size() && known; ++i) {
-        inputs.fill({ 0.f, 0.f, 0.f, 1.f });
+        XXH64_hash_t vertexKey = 0;
         for (const ProgramInput& input : read) {
-          decodeVertexElement(input.type, input.pBase + size_t(vertices[i]) * input.stride, inputs[input.reg]);
-        }
-        if (!movement) {
-          known = vertexProgramReach(program, inputs, pReach->registers);
-          continue;
-        }
-        DxsoOutputReach own = {};
-        known = vertexProgramReach(program, inputs, own);
-        for (size_t slot = 0; slot < own.size(); ++slot) {
-          for (size_t word = 0; word < own[slot].size(); ++word) {
-            pReach->registers[slot][word] |= own[slot][word];
+          std::array<float, 4>& value = inputs[input.reg];
+          value = { 0.f, 0.f, 0.f, 1.f };
+          decodeVertexElement(input.type, input.pBase + size_t(vertices[i]) * input.stride, value);
+          for (uint32_t component = 0; component < 4; ++component) {
+            if (((program.addressInputs >> (input.reg * 4 + component)) & 1) == 0) {
+              value[component] = 0.f;
+            }
           }
+          vertexKey = XXH3_64bits_withSeed(value.data(), sizeof(value), vertexKey);
         }
-        taken.push_back(own[size_t(program.positionSlot)]);
+        const auto [reach, added] = positionReach.try_emplace(vertexKey);
+        if (added) {
+          DxsoOutputReach own = {};
+          known = vertexProgramReach(program, inputs, own);
+          for (size_t slot = 0; slot < own.size(); ++slot) {
+            for (size_t word = 0; word < own[slot].size(); ++word) {
+              pReach->registers[slot][word] |= own[slot][word];
+            }
+          }
+          reach->second = own[size_t(program.positionSlot)];
+        }
+        if (movement) {
+          taken.push_back(reach->second);
+        }
       }
       if (movement && known) {
         pReach->movement.spread(vertices, taken);
       }
       // A null entry keeps a mesh whose reach cannot be found from being followed again.
       found = m_relativeReach.emplace(key, known ? std::move(pReach) : nullptr).first;
+      m_reachMsThisFrame += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
     m_worldSpaceDraw.pReach = found->second;
   }
@@ -15989,7 +16009,7 @@ namespace dxvk {
     m_droppedCaptures.endFrame();
     m_reuseChecks.endFrame();
     m_recaptureSpread.endFrame();
-    m_reachVerticesThisFrame = 0;
+    m_reachMsThisFrame = 0.0;
     m_fullTests.endFrame();
     m_firstMovementTests.endFrame();
     if (!WorldSpaceCapture::logRecaptureRegisters() && !WorldSpaceCapture::reuseUnmovedCaptures()) {
