@@ -286,6 +286,49 @@ namespace dxvk {
   }
 
 
+  void DxvkContext::unbindUnownedResources() {
+    std::unordered_map<const DxvkImageView*, uint32_t> viewSlots;
+    std::unordered_map<const DxvkBuffer*, uint32_t> bufferSlots;
+    for (const DxvkShaderResourceSlot& slot : m_rc) {
+      if (slot.imageView != nullptr) {
+        viewSlots[slot.imageView.ptr()]++;
+      } else if (slot.bufferView == nullptr && slot.bufferSlice.defined()) {
+        bufferSlots[slot.bufferSlice.buffer().ptr()]++;
+      }
+    }
+
+    // Several views of one image can be bound, and each of them holds the image.
+    std::unordered_map<const DxvkImage*, uint32_t> unownedViews;
+    for (const auto& [view, slotCount] : viewSlots) {
+      if (view->refCount() == slotCount) {
+        unownedViews[view->image().ptr()]++;
+      }
+    }
+
+    std::unordered_set<const DxvkImage*> unownedImages;
+    for (const auto& [image, viewCount] : unownedViews) {
+      if (image->refCount() == viewCount) {
+        unownedImages.insert(image);
+      }
+    }
+
+    // The set is only compared with the views that are still bound, so an image may be destroyed during the loop.
+    unbindImageViews(unownedImages);
+
+    for (uint32_t slot = 0; slot < m_rc.size(); slot++) {
+      if (m_rc[slot].imageView != nullptr || m_rc[slot].bufferView != nullptr || !m_rc[slot].bufferSlice.defined()) {
+        continue;
+      }
+      const DxvkBuffer* buffer = m_rc[slot].bufferSlice.buffer().ptr();
+      const auto entry = bufferSlots.find(buffer);
+      if (entry != bufferSlots.end() && buffer->refCount() == entry->second) {
+        entry->second--;
+        bindResourceBuffer(slot, DxvkBufferSlice());
+      }
+    }
+  }
+
+
   void DxvkContext::countBoundImages(std::unordered_map<const DxvkImage*, uint32_t>& counts) const {
     for (const DxvkShaderResourceSlot& slot : m_rc) {
       if (slot.imageView != nullptr) {

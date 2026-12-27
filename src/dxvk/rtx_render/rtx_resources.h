@@ -39,15 +39,28 @@ namespace dxvk
   class RtxTextureManager;
   struct FrameBeginContext;
 
+  // What a resolution change replaces.
+  struct ResizeRelease {
+    // The render resolution resources are made again. An option change can cause this as well, without a new resolution.
+    bool downscaledResources;
+    // The render resolution changes.
+    bool downscaledExtent;
+    // The output resolution changes, and its resources are made again.
+    bool targetExtent;
+  };
+
   struct EventHandler {
     friend struct Resources;
 
     // Event get called when target or downscaled resolution is changed
     using ResizeEvent = std::function<void(Rc<DxvkContext>& ctx, const VkExtent3D&)>;
+    // Called while the GPU is idle, after the old resources of a resolution change are released and before any new one is allocated.
+    // The handler releases what it sized for the old resolution.
+    using ResizeReleaseEvent = std::function<void(const ResizeRelease&)>;
     // Event get called at the beginning of a frame, used for allocate or release resources
     using FrameBeginEvent = std::function<void(Rc<DxvkContext>& ctx, const FrameBeginContext&)>;
 
-    EventHandler(ResizeEvent&& onTargetResize, ResizeEvent&& onDownscaleResize, FrameBeginEvent&& onFrameBeginEvent) {
+    EventHandler(ResizeEvent&& onTargetResize, ResizeEvent&& onDownscaleResize, ResizeReleaseEvent&& onResizeReleaseEvent, FrameBeginEvent&& onFrameBeginEvent) {
       if (onTargetResize) {
         onTargetResolutionResize = std::make_shared<ResizeEvent>(onTargetResize);
       }
@@ -56,14 +69,23 @@ namespace dxvk
         onDownscaledResolutionResize = std::make_shared<ResizeEvent>(onDownscaleResize);
       }
 
+      if (onResizeReleaseEvent) {
+        onResizeRelease = std::make_shared<ResizeReleaseEvent>(onResizeReleaseEvent);
+      }
+
       if (onFrameBeginEvent) {
         onFrameBegin = std::make_shared<FrameBeginEvent>(onFrameBeginEvent);
       }
     }
 
+    // For a system that makes its resources when it needs them, and only has to let go of them on a resolution change.
+    explicit EventHandler(ResizeReleaseEvent&& onResizeReleaseEvent)
+      : EventHandler(nullptr, nullptr, std::move(onResizeReleaseEvent), nullptr) { }
+
   private:
     std::shared_ptr<ResizeEvent> onTargetResolutionResize = nullptr;
     std::shared_ptr<ResizeEvent> onDownscaledResolutionResize = nullptr;
+    std::shared_ptr<ResizeReleaseEvent> onResizeRelease = nullptr;
     std::shared_ptr<FrameBeginEvent> onFrameBegin = nullptr;
   };
 
@@ -227,6 +249,8 @@ namespace dxvk
       AliasedBuffer(const AliasedBuffer& other, const char* name);
       AliasedBuffer(AliasedBuffer& other) = delete;   // Prevent shallow copy
       AliasedBuffer& operator=(AliasedBuffer&& other) = default;
+
+      using AliasedResource::reset;
 
       DxvkBufferSlice slice(AccessType accessType, bool isAccessedByGPU = true) const;
     };
@@ -423,6 +447,10 @@ namespace dxvk
         m_onDownscaleResize.push_back(events.onDownscaledResolutionResize);
       }
 
+      if (events.onResizeRelease) {
+        m_onResizeRelease.push_back(events.onResizeRelease);
+      }
+
       if (events.onFrameBegin) {
         m_onFrameBegin.push_back(events.onFrameBegin);
       }
@@ -532,22 +560,25 @@ namespace dxvk
     VkExtent3D m_targetExtent = { 0, 0, 0 };
 
     using ResizeEventList = std::vector<std::weak_ptr<EventHandler::ResizeEvent>>;
+    using ResizeReleaseEventList = std::vector<std::weak_ptr<EventHandler::ResizeReleaseEvent>>;
     using FrameBeginEventList = std::vector<std::weak_ptr<EventHandler::FrameBeginEvent>>;
     ResizeEventList m_onTargetResize;
     ResizeEventList m_onDownscaleResize;
+    ResizeReleaseEventList m_onResizeRelease;
     FrameBeginEventList m_onFrameBegin;
 
     static void executeResizeEventList(ResizeEventList& eventList, Rc<DxvkContext>& ctx, const VkExtent3D& extent);
+    static void executeResizeReleaseEventList(ResizeReleaseEventList& eventList, const ResizeRelease& release);
     static void executeFrameBeginEventList(FrameBeginEventList& eventList, Rc<DxvkContext>& ctx, const FrameBeginContext& frameBeginCtx);
 
-    void createRaytracingOutput(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent, const VkExtent3D& targetExtent);
-
     void createTargetResources(Rc<DxvkContext>& ctx);
+    void releaseTargetResources();
 
     void createNeuralRenderingOutput(Rc<DxvkContext>& ctx);
     void updateDlssNeuralRenderingResources(Rc<DxvkContext>& ctx);
 
     void createDownscaledResources(Rc<DxvkContext>& ctx);
+    void releaseDownscaledResources();
     bool areDownscaledResourcesCurrent() const;
   };
 
@@ -586,6 +617,7 @@ namespace dxvk
     // Event callback functions
     void onTargetResize(Rc<DxvkContext>& ctx, const VkExtent3D& targetExtent);
     void onDownscaledResize(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent);
+    void onResizeRelease(const ResizeRelease& release);
 
     bool m_isActive = false;
     EventHandler m_events;
@@ -608,6 +640,10 @@ namespace dxvk
     virtual void releaseTargetResource() { }
     virtual void createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) { }
     virtual void releaseDownscaledResource() { }
+
+    // Frees state that the GPU may still be using, such as an NGX feature. It is safe here, because a resolution change idles the GPU first.
+    // Not called on deactivation, which does not wait for the GPU, nor when an option change leaves both resolutions as they are.
+    virtual void releaseOnResize(const ResizeRelease& release) { }
   };
 
 } // namespace dxvk

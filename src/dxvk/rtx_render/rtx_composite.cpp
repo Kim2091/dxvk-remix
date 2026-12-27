@@ -379,8 +379,6 @@ namespace dxvk {
 
     // Accumulation per-frame setup
     {
-      const bool enableAccumulationChanged = m_enableAccumulation != enableAccumulation();
-
       // Ensure consistent state during frame due to RTX_OPTIONs changing asynchronously
       m_enableAccumulation = enableAccumulation();
 
@@ -389,8 +387,8 @@ namespace dxvk {
         rtxCtx, m_enableAccumulation, RtxOptions::Accumulation::numberOfFramesToAccumulate(),
         RtxOptions::Accumulation::resetOnCameraTransformChange());
 
-      // Create/release accumulation buffer when needed
-      if (enableAccumulationChanged) {
+      // Create/release accumulation buffer when needed. A resolution change releases it, too.
+      if (m_enableAccumulation != m_accumulatedFinalOutput.isValid()) {
         if (m_enableAccumulation) {
           m_accumulatedFinalOutput = Resources::createImageResource(ctx, "accumulated final output", frameBeginCtx.downscaledExtent, VK_FORMAT_R32G32B32A32_SFLOAT);
         } else {
@@ -409,6 +407,13 @@ namespace dxvk {
   void CompositePass::createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) {
     m_accumulation.resetNumAccumulatedFrames();
     createSkyCover(ctx, downscaledExtent);
+  }
+
+  void CompositePass::releaseDownscaledResource() {
+    m_accumulatedFinalOutput.reset();
+    for (Resources::Resource& skyCover : m_skyCover) {
+      skyCover.reset();
+    }
   }
 
   void CompositePass::createSkyCover(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) {

@@ -219,13 +219,14 @@ namespace dxvk {
 
   private:
     Rc<vk::DeviceFn> m_vkd;
+    EventHandler m_resizeEvents;
     Rc<DxvkBuffer> m_highlightingValues;
     Resources::Resource m_dofFocusState;
     // Half resolution depth-of-field working set. DxvkPostFx is not an RtxPass,
     // so it has no createTargetResource/releaseTargetResource hook: these are
-    // created on demand in dispatchDof, rebuilt when the output extent changes,
-    // and released by releaseDofResources() when depth of field is switched off
-    // and from the destructor.
+    // created on demand in dispatchDof, and released by releaseDofResources()
+    // when the output extent changes, when depth of field is switched off and
+    // from the destructor.
     Resources::Resource m_dofHalfColorCoC;   // rgb = colour, a = signed normalized CoC
     Resources::Resource m_dofHalfNear;       // premultiplied near field layer
     Resources::Resource m_dofHalfFar;        // defocused base layer

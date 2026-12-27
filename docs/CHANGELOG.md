@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Resolution changes free the old frame images first
+Changing the resolution or the upscaler's quality made each new frame image while the old ones were still in use, so for a moment both sets had to fit in video memory. On a full card part of the new set landed in system memory and stayed there, which is slow until the next change. The old set is freed before the new one is made now. This covers the images of the path tracer and of DLSS, Ray Reconstruction, neural uplift, NRD, FSR, XeSS, lenses, depth of field, effects from files and performance mode's first hit. Two leftovers of the old size are fixed with it: the neural radiance cache kept using the old output image after a change of the output resolution alone, and the reference denoiser's accumulated image kept its first size.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-26
 
 ### Terrain layers read gloss from normal maps that load late

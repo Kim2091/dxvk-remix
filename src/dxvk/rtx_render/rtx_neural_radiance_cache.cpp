@@ -898,6 +898,13 @@ namespace dxvk {
     Resources::RaytracingOutput& rtOutput = ctx->getCommonObjects()->getResources().getRaytracingOutput();
 
     m_queryPathData1 = Resources::AliasedResource(rtOutput.m_compositeOutput, ctx, downscaledExtent, VK_FORMAT_R16G16B16A16_UINT, "NRC Query Path Data 1");
+  }
+
+  void NeuralRadianceCache::createTargetResource(
+    Rc<DxvkContext>& ctx,
+    const VkExtent3D& targetExtent) {
+
+    Resources::RaytracingOutput& rtOutput = ctx->getCommonObjects()->getResources().getRaytracingOutput();
 
     // Explicit constant to make it clear where cross format aliasing occurs
     const bool allowCompatibleFormatAliasing = true;
@@ -912,7 +919,11 @@ namespace dxvk {
 
     m_trainingQueryReservoir.reset();
 
+    m_queryPathData0.reset();
     m_queryPathData1.reset();
+  }
+
+  void NeuralRadianceCache::releaseTargetResource() {
     m_trainingPathData1.reset();
   }
 
