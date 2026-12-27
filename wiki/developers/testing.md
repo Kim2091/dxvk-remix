@@ -22,7 +22,7 @@ meson install --tags unit      # copies the DLLs the tests load next to them
 meson test --verbose           # or: meson test --verbose <test name>
 ```
 
-The [`run-unit-tests` skill](../../.agents/skills/run-unit-tests/SKILL.md) has the exact commands and the rules for
+The [`run-unit-tests` skill](../../.claude/skills/run-unit-tests/SKILL.md) has the exact commands and the rules for
 writing a test. [Unit tests](../../documentation/UnitTest.md) has the guidelines.
 
 Some tests take arguments, such as the path of `d3d9.dll` or of a USD plugin. `meson test` passes them. If you start a
@@ -110,7 +110,7 @@ gains spills or disappears. `--spirv-only` needs no GPU, and `--amd` reports AMD
 ## In-game checks
 
 Unit tests and replays do not replace a game run for rendering changes. The
-[`deploy-and-test-game` skill](../../.agents/skills/deploy-and-test-game/SKILL.md) covers deploying through
+[`deploy-and-test-game` skill](../../.claude/skills/deploy-and-test-game/SKILL.md) covers deploying through
 `gametargets.conf` and launching. After a run, read `remix-dxvk.log`: the `[Perf]` line says what limits the frame, and
 [Debugging](debugging.md) lists the lines to look for. Compare captures with the game's own raster frame.
 

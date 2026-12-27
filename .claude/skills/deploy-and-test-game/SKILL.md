@@ -28,7 +28,7 @@ This outputs `GameName,outputdir` per line.
 
 ### Step 1: Build
 
-Build with the `rtx-build` skill (`.claude/skills/rtx-build/SKILL.md`). Its known traps apply here: the per-dir toolchain, the `-j 4` job cap, and the second build after a shader change.
+Build with the `rtx-build` skill (`.claude/skills/rtx-build/SKILL.md`). Its known traps apply here: the per-dir toolchain, a job count that fits the RAM (the build script picks it), and `d3d9.dll` not relinking after a shader change in a manual build.
 
 ### Step 2: Deploy to a Game Target
 
@@ -42,7 +42,7 @@ meson install -C <repo>\_Comp64Release --tags <GameTarget> --only-changed
 
 The tag is the section name from `gametargets.conf`. Or copy all of `_output/` into the game's `.trex` folder.
 
-Then check that the deployed `d3d9.dll` has the build's timestamp.
+Then check that the deployed `d3d9.dll` has the build's timestamp. Never copy over a DLL that a running game has loaded: close the game first.
 
 ### Step 3: Launch the Game
 

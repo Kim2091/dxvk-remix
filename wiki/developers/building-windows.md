@@ -132,7 +132,7 @@ commandline: MyGame.exe
 `outputdir` is the folder next to the executable for a 64-bit game, or its `.trex` folder for a 32-bit game. `meson
 install` then copies the runtime there as well as to `_output/`. Meson reads the file at configure time and
 reconfigures when it changes. `gametargets.conf` is not committed. The
-[`deploy-and-test-game` skill](../../.agents/skills/deploy-and-test-game/SKILL.md) walks through a deploy and a test
+[`deploy-and-test-game` skill](../../.claude/skills/deploy-and-test-game/SKILL.md) walks through a deploy and a test
 run.
 
 ## Regenerating the generated documents

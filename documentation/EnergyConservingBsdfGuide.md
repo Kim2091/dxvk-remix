@@ -158,8 +158,8 @@ opaque.pNext = &coat;
 
 Checking support: `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPEN_PBR_EXT)`
 writes revision 1 on a runtime that reads the struct. A runtime that does not know it ignores it, so a plugin can
-chain it unconditionally. The bridge forwards it unchanged. A plugin still has to ship or recommend mode 1 for its
-opted-in materials to show.
+chain it unconditionally. The bridge forwards it unchanged. The inputs show under the default mode 2, and
+under mode 1 on materials that opt in. A project whose `rtx.conf` sets mode 0 ignores them.
 
 ## Performance
 

@@ -12,23 +12,23 @@ Remix Plus is a hard fork of NVIDIA [`dxvk-remix`](https://github.com/NVIDIAGame
 
 ## Shell
 
-Build and deploy scripts are PowerShell or `cmd`. Agent sessions may run PowerShell or Git Bash.
+On Windows, build and deploy scripts are PowerShell or `cmd`, and agent sessions may run PowerShell or Git Bash. On Linux, build with `scripts/build-linux.sh` and run the unit tests under Wine. [`documentation/Linux.md`](documentation/Linux.md) covers both, and running a game with the build.
 
 - In PowerShell, chain commands with `;`, not `&&`.
-- Keep each file's existing line endings (most files here are CRLF). Git Bash `sed -i` silently converts CRLF to LF.
+- Keep each file's existing line endings. Most files here are LF, a few are CRLF. Git Bash `sed -i` silently converts CRLF to LF.
 - Shell heredocs strip backslashes. Edit source files with an editor tool or a script, not a heredoc.
 
 ## Procedural Skills
 
-Each workflow has one skill file. Claude Code loads `.claude/skills/` and `.agents/skills/` by name; other agents read the `SKILL.md` directly.
+Each workflow has one skill file in `.claude/skills/`. Claude Code loads them by name; other agents read the `SKILL.md` directly.
 
 | Skill | File | Description |
 |-------|------|-------------|
 | `rtx-build` | `.claude/skills/rtx-build/SKILL.md` | Build the runtime with `scripts/build.ps1`, plus the known build traps (toolchain, job cap, meson on PATH, shader relink). |
 | `bridge-build` | `.claude/skills/bridge-build/SKILL.md` | Build the 32-bit bridge client and 64-bit bridge server with `bridge/scripts/build.ps1`. |
-| `deploy-and-test-game` | `.agents/skills/deploy-and-test-game/SKILL.md` | Deploy a build to a game target and launch it. |
-| `run-unit-tests` | `.agents/skills/run-unit-tests/SKILL.md` | Build and run the unit tests. |
-| `shader-compile-time` | `.agents/skills/shader-compile-time/SKILL.md` | Measure and minimize cold shader pipeline compile time for shader changes (`scripts/measure_shader_compile.py`). |
+| `deploy-and-test-game` | `.claude/skills/deploy-and-test-game/SKILL.md` | Deploy a build to a game target and launch it. |
+| `run-unit-tests` | `.claude/skills/run-unit-tests/SKILL.md` | Build and run the unit tests. |
+| `shader-compile-time` | `.claude/skills/shader-compile-time/SKILL.md` | Measure and minimize cold shader pipeline compile time for shader changes (`scripts/measure_shader_compile.py`). |
 
 ## Upstream Policy
 
@@ -47,9 +47,11 @@ Each workflow has one skill file. Claude Code loads `.claude/skills/` and `.agen
 - Every new setting gets a control in the Remix ImGui menu and defaults off.
 - Delete losing or superseded code instead of keeping it behind an option. Git keeps the history.
 - No game-specific code in the runtime. Derive parameters from the scene. Game-specific values belong in that game's `rtx.conf`.
-- The D3D9 path must keep working.
+- The D3D9 path must keep working. Check a change to shared code for both frontends: D3D9 games and API plugins.
+- Many projects outside this organization use the runtime. Never call a feature unused, or remove it, because the games you know do not use it.
 - Performance comes from code, not from quality trade-offs.
-- Never edit `submodules/` or `external/`.
+- Never edit `submodules/` or `external/`. NUMOS (`submodules/numos`) changes are merged in its own repository first. Then the pin here moves to the merged commit.
+- Say what was built, what was tested, what was seen in a running game, and what was not. A setting counts as tested only once the log or the picture shows that it took effect.
 - Check a dependency's licence before vendoring, porting, modifying or shipping it.
   - Read the actual licence file and follow its terms on modification, redistribution and notices.
   - Prefer the way upstream consumes the dependency. For example, the SHaRC SDK is an unmodified git submodule, as upstream has it. Never edit it.
@@ -111,19 +113,12 @@ Full guide: [`documentation/CONTRIBUTING-style-guide.md`](documentation/CONTRIBU
 
 ### Comments
 
-- Be as concise as you reasonably can. Most comments should fit into a single line.
-- Write proper sentences, even when that costs a few words. Do not join clauses with semicolons, and do not use noun-phrase fragments or shorthand that leaves the reader to guess what is meant, such as "Flags at every pixel." or "omitted, it is looked up".
-- A comment directly above or next to the function, variable or member it describes may leave that subject implied: "Returns the tile's active count.", not "This function returns the tile's active count."
-- When a comment lists alternate results or cases, give each its own sentence on its own line, like a list: "Returns the slot.", then "Returns the sentinel when the pixel is inactive." on the next line.
-- When a comment describes a group of declarations or statements inside a longer run of code, put an empty line above the comment and below the group, so the comment's scope is visible.
-- Break comment lines at natural places whenever possible: after a period, after a comma, or where an idea is finished. Do not end a line with the first word or two of a new sentence, and never leave a single word of a sentence or clause on its own line or at the start of the next one. Prefer pulling the word up onto the previous line, even if it runs a few characters long. If that is too long, break earlier at the start of the clause.
-- Describe the code as it is now. Do not contrast the current state with a previous one, or explain a change.
-- Do not explain things that can be easily understood from reading class, function, or variable names.
-- Focus on recording non-obvious interactions and pitfalls.
-- If a long plain-English explanation of how a complicated set of systems interact is needed, it goes in a `.md` file in `documentation/` (see Documentation).
-  - Documentation about how to use a feature is kept separate from technical documentation about how a feature works.
-  - Code comments reference sections of that `.md` file rather than repeating or summarizing it.
-- The rationale for why a change is needed goes into the commit message or PR description, not the code.
+The style guide's [Commenting Styles](documentation/CONTRIBUTING-style-guide.md#commenting-styles) section has the wording and layout rules, with examples. In short:
+
+- Write short, complete sentences. Most comments fit on one line.
+- Record non-obvious interactions and pitfalls. Do not explain what a name already says.
+- Describe the code as it is now. The reason for a change goes in the commit message or PR description.
+- A long explanation of how systems interact goes in a file in `documentation/`, and the comment points to its section.
 
 Comments that narrate history (step labels, "was / now", branch names) are rewritten to these rules when you touch the surrounding code. The same applies to option descriptions, which are user-facing.
 
@@ -199,6 +194,17 @@ Anything added to the Remix menu is named for what it does, never for a game or 
 - Game-specific values belong in that game's `rtx.conf`, not in the UI.
 - Do not sweep existing labels now. Fix them when you touch that code.
 
+## Materials
+
+The energy-conserving BSDF is on for every opaque material (`rtx.opaqueMaterial.energyConservingBsdf.mode`, default 2). Coat, fuzz, metal tint, diffuse roughness and thin film appear only on materials that ask for them, so a game that only leaves the mode on gets little of it. [`documentation/EnergyConservingBsdfGuide.md`](documentation/EnergyConservingBsdfGuide.md) lists the inputs.
+
+For game integrations, plugins and replacement assets:
+
+- Leave the mode at its default. Set mode 0 or 1 only for a stated reason.
+- Assign the inputs per material from the running game's own material data, not from a list of names or files. Mods then get them too.
+- Split a new mesh wherever its surface changes, such as blade and grip, or bark, needles and snow. Each part gets its own material.
+- Count how many materials in a real scene get each input, and report the numbers. "Switched on" is not a result.
+
 ## Shader Code
 
 Full guide: `src/dxvk/shaders/rtx/README.md`
@@ -242,6 +248,10 @@ If you are adding a significant shader code path gated on an optional feature, r
 
 Any change to shader code, shader variants or shader build flags runs the `shader-compile-time` skill before its PR. The PR shows the per-pipeline cold compile times against the base branch, the GPU cost and the image check. A pipeline over 30 s cold, or more than 20 % (or 2 s) slower than base, needs a stated reason.
 
+### AMD and NVIDIA
+
+Shader changes must suit both vendors. Do not add wave operations (`WaveActive*`, `WaveIsFirstLane` and so on) to code that ray query kernels share, not even in a branch that never runs. They make AMD drivers compile the whole shader for waves of 64, which can be much slower. See [Wave operations in ray query kernels](docs/ShaderVariants.md#wave-operations-in-ray-query-kernels).
+
 ### Slang Conventions
 
 - Declare only one variable per declaration.
@@ -257,11 +267,36 @@ Any change to shader code, shader variants or shader build flags runs the `shade
 - `vec4` from `shader_types.h` is `alignas(16)` — 16 bytes, compatible with GPU layout.
 - GPU buffer writes use `memcpy` for matrix rows or direct `vec4` assignment.
 
+## Common Pitfalls
+
+Each of these has cost real time here.
+
+**Settings and builds**
+
+- **An option that never took effect.** A stronger layer, such as a saved `user.conf`, silently wins over `rtx.conf` ([layer priorities](documentation/RemixConfig.md)). A feature can also stay inactive because something else it needs is off. Check its log line before believing "no change".
+- **A default read from the wrong branch.** Game lines are built from older branches with other defaults. Check a default in the code of the branch you are talking about.
+- **A stale or partial deploy.** Copy all of `_output/`, and check that `d3d9.dll` really relinked. A changed `.remixfx.slang` also needs its compiled `<name>.remixfx.<entry>.spv` files rebuilt and shipped ([RemixFx](docs/RemixFx.md)).
+- **An edit to a header that every shader includes.** It recompiles hundreds of shaders. Put feature code in a narrower header.
+
+**Testing and measuring**
+
+- **Pictures or timings taken while shaders still compile.** Wait until the `[ShaderPrewarm]` lines in the log say it has finished, and let the scene settle.
+- **Comparing two runs made at different times.** Alternate the two builds or settings (A, B, A, B) on a quiet machine. `rtx.profile.serializeGpuStageTimestamps` gives exact stage times but lowers the frame rate, so do not quote fps from those runs.
+- **Testing only near the world origin.** Jitter and jumping patterns show up kilometers away from it. Test there too ([Large world precision](docs/LargeWorldPrecision.md)).
+- **Testing only still pictures.** Flicker, ghosting and broken animation show only in motion.
+
+**Code**
+
+- **A lost wake-up.** Change the state that a condition variable waits for while holding its mutex, even when that state is atomic. Otherwise a worker can sleep forever.
+- **Freeing what was only culled.** An object that leaves the view often returns a moment later. Freeing it at once makes the runtime load it again and again. Free by age and memory pressure.
+- **Resetting a history that could be rescaled.** A new pre-exposure value changes the scale of stored radiance, not its content. Resets cause visible darkening and blur, and the log names them as `[HistoryReset]`.
+- **An API struct that stops at the bridge.** 32-bit games get a new struct only when the bridge forwards it. If it does not, say so in `docs/RemixApi.md`.
+- **White fuzz on dark cloth.** `fuzz_color` defaults to white, which lays a gray film over dark fabric. Tint it with the cloth's own color.
+
 ## Documentation
 
 - `documentation/` explains how features work. Keep how a feature works separate from how to use it. Code comments reference sections of these files.
-- `docs/` holds plans, handoffs, `CHANGELOG.md`, `BRANCHING.md`, `CONTRIBUTING.md` and `upstream-sync.md`. Some feature documents still live in `docs/` (`RemixApi.md`, `RemixSkyAPI.md`, `RemixFx.md`, `PostProcessingStack.md`, `ShaderVariants.md`); they move to `documentation/` in the cleanup before release. New feature documents go in `documentation/`.
-- `docs/archive/` holds retired documents, kept for history. They are not rules.
+- `docs/` holds plans, handoffs, `CHANGELOG.md`, `BRANCHING.md`, `CONTRIBUTING.md` and `upstream-sync.md`. Some feature documents still live in `docs/` (`RemixApi.md`, `RemixSkyAPI.md`, `RemixFx.md`, `PostProcessingStack.md`, `ShaderVariants.md`). New feature documents go in `documentation/`.
 - Rationale for a change goes in the commit message, not in comments or feature documents.
 - The documentation site builds with `mkdocs build --strict`, which fails on a page that is not in the `nav` of `mkdocs.yml`. A new page under `documentation/`, `docs/` or `wiki/` gets its `nav` line in the same commit. Check with `pip install -r wiki/requirements.txt` and `mkdocs build --strict --site-dir <temporary folder>` before pushing.
 
@@ -276,6 +311,8 @@ The API surface is:
 - **String-keyed conventions on top of the API:**
   - `__<ns>.*` keys read by `SetGameValue` / `GetGameValue` (the GameStateStore convention).
   - `rtx.<ns>.*` option namespaces intended as plugin-tuning surfaces (e.g. `rtx.weather.preset.*`). Internal `rtx.*` options are published to `RtxOptions.md` automatically and need no separate document.
+
+Reserve new version numbers and `remixapi_StructType` values on the trunk before a game branch uses them, in the [version number list](docs/RemixApi.md#version-numbers-shared-with-the-fallout-4-line) of `docs/RemixApi.md`. A number taken only on a branch can later mean something else here, and plugins built against that branch break.
 
 Documents to keep in sync:
 

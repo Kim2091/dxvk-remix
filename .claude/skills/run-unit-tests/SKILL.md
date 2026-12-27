@@ -5,7 +5,7 @@ description: Build and run dxvk-remix unit tests. Use when the user asks to run 
 
 # Run Unit Tests
 
-All commands run in PowerShell from the repo root.
+All commands run in PowerShell from the repo root. On Linux, build with `scripts/build-linux.sh` and run the tests under Wine as described in [`documentation/Linux.md`](../../../documentation/Linux.md#running-the-unit-tests): `meson test` reports every test as skipped there.
 
 Unit tests live in `tests/rtx/unit/`. New test files must be added to `tests/rtx/unit/meson.build`.
 
@@ -19,7 +19,7 @@ Configure and build the unit test directory with the same toolchain as your othe
 
 ```powershell
 $vcvars = '<VS install>\VC\Auxiliary\Build\vcvarsall.bat'
-cmd.exe /c "call `"$vcvars`" x64 >nul 2>&1 && cd /d <repo> && meson setup --buildtype release --backend ninja -Denable_tracy=false _Comp64UnitTest && cd _Comp64UnitTest && meson compile -j 4 unit_tests && meson install --tags unit"
+cmd.exe /c "call `"$vcvars`" x64 >nul 2>&1 && cd /d <repo> && meson setup --buildtype release --backend ninja -Denable_tracy=false _Comp64UnitTest && cd _Comp64UnitTest && meson compile -j <jobs> unit_tests && meson install --tags unit"
 ```
 
 ## Running Tests
@@ -37,7 +37,7 @@ Append a test name to run one test.
 If test source files have changed, rebuild before running:
 
 ```powershell
-cmd.exe /c "call `"$vcvars`" x64 >nul 2>&1 && cd /d <repo>\_Comp64UnitTest && meson compile -j 4 unit_tests && meson install --tags unit && meson test --verbose <name>"
+cmd.exe /c "call `"$vcvars`" x64 >nul 2>&1 && cd /d <repo>\_Comp64UnitTest && meson compile -j <jobs> unit_tests && meson install --tags unit && meson test --verbose <name>"
 ```
 
 ## Test Guidelines

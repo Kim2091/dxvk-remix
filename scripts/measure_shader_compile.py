@@ -16,7 +16,7 @@ Usage:
   measure_shader_compile.py --new <dir> [options]   (absolute budget only)
 
 A build dir is one that holds src/dxvk/rtx_shaders. The exit code is 0 within the budgets, 1 on a budget
-breach and 2 on a usage or driver error. See .agents/skills/shader-compile-time/SKILL.md.
+breach and 2 on a usage or driver error. See .claude/skills/shader-compile-time/SKILL.md.
 """
 
 import argparse

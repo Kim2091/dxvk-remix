@@ -27,7 +27,7 @@ meson install --tags unit      # copies the DLLs the tests load next to them
 meson test --verbose           # or: meson test --verbose <test name>
 ```
 
-The [`run-unit-tests` skill](../.agents/skills/run-unit-tests/SKILL.md) has the exact commands and the build rules. On Linux, see the [Linux build page](../wiki/developers/building-linux.md#unit-tests).
+The [`run-unit-tests` skill](../.claude/skills/run-unit-tests/SKILL.md) has the exact commands and the build rules. On Linux, see the [Linux build page](../wiki/developers/building-linux.md#unit-tests).
 
 ## Scripted Tests in a Game
 
