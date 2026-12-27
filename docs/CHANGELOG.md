@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### A damaged or cut-off mod package is noticed
+Reading a texture from a package ignored how much was read, so a package that was cut off or damaged gave black or wrong textures without a word. Such a texture now fails with a line in the log, and keeps the detail it already has. Two threads that read from the same package at the same time no longer get each other's data.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### DLSS frame generation stops at a failed swap chain image
 With more than one generated frame, a failed swap chain image (resizing the window, switching away from the game) could be followed by a successful one, and the next generated frame was then recorded into a command list that had just been reset. That could crash or hang the game. The loop ends at the first failure now.
 - Options: none.
