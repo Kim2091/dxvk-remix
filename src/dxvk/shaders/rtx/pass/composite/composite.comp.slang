@@ -1165,6 +1165,39 @@ float applyFog(
 }
 // NV-DXVK end
 
+// Whether this pixel shows sky with no surface near it, for the upscaler's bias mask (cb.skyWriteBiasMask 2).
+// NVIDIA's guide asks for a mask of only 0 and 1, on few spots, and warns of its borders (DLSS Programming Guide 3.15).
+// DLSS and ray reconstruction seem to read it in blocks of 2x2 pixels and to widen it by a block to every side: the
+// leaves around the sky in a gap of a tree crown, up to 3 pixels away, turned into flat grey squares.
+bool isOpenSky(uint2 pixelCoordinate, bool primaryMiss)
+{
+  if (!primaryMiss)
+  {
+    return false;
+  }
+
+  const int kReach = 3;
+  const int2 last = int2(cb.camera.resolution) - 1;
+  // The outer ring and the pixels next to this one: a twig or leaf in reach crosses one of the two.
+  for (int y = -kReach; y <= kReach; ++y)
+  {
+    for (int x = -kReach; x <= kReach; ++x)
+    {
+      const int ring = max(abs(x), abs(y));
+      if (ring != kReach && ring != 1)
+      {
+        continue;
+      }
+      const int2 neighbor = clamp(int2(pixelCoordinate) + int2(x, y), int2(0), last);
+      if (PrimaryLinearViewZ[neighbor] != cb.primaryDirectMissLinearViewZ)
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 vec4 compositeResult(
   uint2 pixelCoordinate,
   bool pixelIsActive,
@@ -1181,7 +1214,8 @@ vec4 compositeResult(
   // step to the layer part alone carries that part through it: T * layer + S. It starts at zero; each
   // step adds its S (and attenuates what earlier steps added), and the host's own radiance never
   // enters it.
-  const bool trackSkyLayer = kSkyProvider && cb.skyWriteBiasMask != 0;
+  // Only mode 1 of the mask needs the share; mode 2 is 0 or 1 (isOpenSky).
+  const bool trackSkyLayer = kSkyProvider && cb.skyWriteBiasMask == 1;
   skyLayerOutput = vec3(0.0f);
   RNG randomState = createRNG(pixelCoordinate, cb.frameIdx, 0);
 
@@ -1662,7 +1696,8 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 localIndex : SV_GroupTh
   // Written from composite (rather than the prepare RR pass) so the value is gated by sparse activity
   if (cb.writeRayReconstructionHitDistance)
   {
-    float hitDistance = 0;
+    // 2 = sky counts as infinitely far, as the DLSS-RR Integration Guide (3.4.9) asks (rtx.rayreconstruction.skyGuides).
+    float hitDistance = cb.writeRayReconstructionHitDistance == 2 && primaryMiss ? float16Max : 0.0f;
     if (pixelIsActive && !primaryMiss &&
         (cb.enableReSTIRGI || geometryFlags.firstSampledLobeIsSpecular))
     {
@@ -1691,8 +1726,16 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 localIndex : SV_GroupTh
     // temporally filtered by NUMOS already, and move with the wind and the view direction rather than
     // with the surface motion vectors the upscaler reprojects by, so the upscaler takes this frame's
     // colour in proportion.
-    const float total = calcBt709Luminance(max(finalOutput.rgb, vec3(0.0f)));
-    const float layerShare = total > 0.0f ? saturate(calcBt709Luminance(max(skyLayer, vec3(0.0f))) / total) : 0.0f;
+    float layerShare = 0.0f;
+    if (cb.skyWriteBiasMask == 2)
+    {
+      layerShare = isOpenSky(pixelCoordinate, primaryMiss) ? 1.0f : 0.0f;
+    }
+    else
+    {
+      const float total = calcBt709Luminance(max(finalOutput.rgb, vec3(0.0f)));
+      layerShare = total > 0.0f ? saturate(calcBt709Luminance(max(skyLayer, vec3(0.0f))) / total) : 0.0f;
+    }
     const float unorderedEmissive = cb.skyBiasMaskKeepUnorderedEmissive != 0 ? BiasCurrentColorMask[pixelCoordinate] : 0.0f;
     BiasCurrentColorMask[pixelCoordinate] = max(unorderedEmissive, layerShare);
   }

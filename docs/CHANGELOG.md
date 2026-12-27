@@ -177,6 +177,13 @@ Each captured draw read its material, vertices and constants again in every fram
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 - Tests: `test_capture_plan.cpp`, `test_unchanged_draw.cpp`.
 
+### What DLSS and Ray Reconstruction are told about sky and black surfaces
+Three options for the extra inputs the upscaler gets, all off or as before by default.
+- `rtx.numos.upscalerSkyMask` (default 1, as before; 2 = only open sky; 0 = off), in the menu under Clouds > Motion vectors. DLSS, Ray Reconstruction and FSR are told to take this frame's colour, not their history, by each pixel's share of sky, clouds and air. NVIDIA's DLSS Programming Guide (3.15) asks for a mask of only 0 and 1, on single problem spots, and warns of its borders. In fog the leaves around every gap to the sky turned into flat grey squares. The mask can now be 1 for sky with no surface within 3 pixels and 0 everywhere else. The composite then no longer carries the sky's share of each pixel through the haze.
+- `rtx.rayreconstruction.skyGuides` (default off): NVIDIA's DLSS-RR Integration Guide (3.4) recommends a diffuse albedo of 0.5 and a reflection distance of 65504 for sky pixels. The runtime gives 0 for both; the option gives the recommended ones.
+- `rtx.rayreconstruction.albedoGuideFloor` (default 0 = off): the least diffuse albedo Ray Reconstruction is told a surface has. It takes surfaces with next to none for brightly lit ones. Setting them to exactly 0, as the runtime does, did not help burnt logs whose picture is almost black: they came out white.
+- Commits: the commit that adds this entry.
+
 ### World-space capture: raster work that nobody sees is left out
 Captured draws still went through the whole raster pipeline into a picture that the ray traced image then covers. They can now run without pixels, and the game's shadow maps, reflections and other targets are left out when nothing reads them.
 - Options: added `rtx.worldSpaceCapture.captureWithoutPixels`, `skipReplacedRaster` and `skipUnreadTargets`.

@@ -613,7 +613,8 @@ namespace dxvk {
       waterFog.has_value() || rtOutput.m_raytraceArgs.startInMediumMaterialIndex != SURFACE_INDEX_INVALID ? 1u : 0u;
     // The upscaler's bias mask: NUMOS's layer share, and the unordered-emissive bits only where the
     // active upscaler's anti-ghost option asks for them (DLSS and ray reconstruction only).
-    compositeArgs.skyWriteBiasMask = ctx->getCommonObjects()->metaNumos().writesUpscalerBiasMask() ? 1u : 0u;
+    compositeArgs.skyWriteBiasMask = ctx->getCommonObjects()->metaNumos().writesUpscalerBiasMask()
+      ? uint32_t(RtxNumos::upscalerSkyMask()) : 0u;
     compositeArgs.skyBiasMaskKeepUnorderedEmissive =
       (RtxOptions::isDLSSEnabled() && ctx->getCommonObjects()->metaDLSS().biasCurrentColorEnabled()) ||
       (RtxOptions::isRayReconstructionEnabled() && rayReconstruction.biasCurrentColorEnabled()) ? 1u : 0u;
@@ -626,7 +627,7 @@ namespace dxvk {
     compositeArgs.previousLensMask = rtOutput.m_raytraceArgs.previousLensMask;
     compositeArgs.lensFeatureMask = rtOutput.m_raytraceArgs.lensFeatureMask;
     compositeArgs.enhanceAlbedo = ctx->useRayReconstruction() && rayReconstruction.enableDetailEnhancement();
-    compositeArgs.writeRayReconstructionHitDistance = ctx->useRayReconstruction() ? 1u : 0u;
+    compositeArgs.writeRayReconstructionHitDistance = !ctx->useRayReconstruction() ? 0u : rayReconstruction.skyGuides() ? 2u : 1u;
     compositeArgs.enableDlssNrVolumetricControlMask = rtOutput.m_raytraceArgs.enableDlssNrVolumetricControlMask;
 
     NrdArgs primaryDirectNrdArgs;

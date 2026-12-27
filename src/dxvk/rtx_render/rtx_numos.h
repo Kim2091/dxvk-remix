@@ -53,6 +53,14 @@ namespace dxvk {
     Full,
   };
 
+  // Which pixels tell the upscaler to take this frame's colour because sky, clouds or air fill them
+  // (rtx.numos.upscalerSkyMask). The values are CompositeArgs::skyWriteBiasMask.
+  enum class UpscalerSkyMask : int {
+    Off = 0,
+    Everywhere,
+    OpenSky,
+  };
+
   class RtxNumos : public CommonDeviceObject {
   public:
     RTX_OPTION_FLAG("rtx.skyProvider", bool, argsProbe, false, RtxOptionFlags::NoSave,
@@ -95,6 +103,12 @@ namespace dxvk {
       "(rtx.numos.cloudMotionVectors). The motion vectors blend from the surface's to the clouds' over 0.15 either "
       "side of it, and the depth switches at the value itself.",
       args.minValue = 0.0f, args.maxValue = 1.0f);
+    RTX_OPTION("rtx.numos", UpscalerSkyMask, upscalerSkyMask, UpscalerSkyMask::Everywhere,
+      "Which pixels tell the upscaler (DLSS, ray reconstruction, FSR) to take this frame's colour instead of "
+      "its history, because the sky, its clouds and the air move on their own. 0: Off, none. 1: Everywhere, every "
+      "pixel by its share of sky, clouds and air. 2: Open sky, only sky with no surface within 3 pixels, and fully. "
+      "NVIDIA's guide asks for a mask of only 0 and 1 on few spots. With 1, leaves around every gap to the sky "
+      "can turn into flat grey squares, and in dense fog every surface loses part of its history.");
     RTX_OPTION("rtx.numos", bool, gameFogInHaze, false,
       "V3 haze: adds the game's own fog (the fixed-function fog it draws) to the haze. The haze's fog becomes the "
       "denser of the configured fog and the game's, and takes the game's fog colour as the game's fog gets the "
@@ -135,9 +149,9 @@ namespace dxvk {
     // This frame's outputs, or null while NUMOS is not rendering.
     const numos::FrameOutputs* outputs() const;
     // The composite folds NUMOS's layer (clouds, aerial perspective) into the upscaler's
-    // bias-current-colour mask this frame (CompositeArgs::skyWriteBiasMask): NUMOS is rendering and the
-    // active upscaler reads the mask (DLSS, Ray Reconstruction, FSR). The upscalers pass the mask whenever
-    // this holds, their own anti-ghost option aside.
+    // bias-current-colour mask this frame (CompositeArgs::skyWriteBiasMask): NUMOS is rendering, the active
+    // upscaler reads the mask (DLSS, Ray Reconstruction, FSR) and rtx.numos.upscalerSkyMask is not off. The
+    // upscalers pass the mask whenever this holds, their own anti-ghost option aside.
     bool writesUpscalerBiasMask() const;
     // The composite gives cloud-covered pixels the clouds' depth and motion vectors this frame
     // (CompositeArgs::cloudMotionVectors): NUMOS is rendering and rtx.numos.cloudMotionVectors is on.

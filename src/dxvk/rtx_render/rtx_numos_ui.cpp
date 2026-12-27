@@ -55,6 +55,15 @@ namespace dxvk {
       } }
     };
 
+    RemixGui::ComboWithKey<UpscalerSkyMask> g_upscalerSkyMaskCombo {
+      "Sky Without Upscaler History###rtx.numos.upscalerSkyMask",
+      RemixGui::ComboWithKey<UpscalerSkyMask>::ComboEntries { {
+        { UpscalerSkyMask::Off, "Off" },
+        { UpscalerSkyMask::Everywhere, "Sky and air in every pixel" },
+        { UpscalerSkyMask::OpenSky, "Only open sky" },
+      } }
+    };
+
     // Opens the Weather Presets window (defined with the window below).
     void openPresetWindow();
 
@@ -582,6 +591,10 @@ namespace dxvk {
         RemixGui::SetTooltipToLastRow("The cloud opacity from which a pixel takes the clouds' motion vectors and depth. "
                                       "The debug view \"Cloud Motion Vector Mask\" shows where they apply.");
         ImGui::EndDisabled();
+        g_upscalerSkyMaskCombo.getKey(&RtxNumos::upscalerSkyMaskObject());
+        RemixGui::SetTooltipToLastWidgetOnHover("Where the upscaler takes only the current frame's colour, because sky, clouds and "
+                                                "air move on their own. In every pixel it also reaches the leaves around gaps to the "
+                                                "sky, which then look like flat grey squares. Only open sky leaves them alone.");
         ImGui::TreePop();
       }
 

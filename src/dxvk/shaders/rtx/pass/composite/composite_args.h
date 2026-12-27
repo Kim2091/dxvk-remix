@@ -109,7 +109,7 @@ struct CompositeArgs {
 
   float alphaBlendSurfacePackMult; // for packing/unpacking hitT into Float16 in AlphaBlendSurface
   float postFilterThreshold;
-  uint writeRayReconstructionHitDistance;
+  uint writeRayReconstructionHitDistance;  // 2 = sky pixels get an infinite distance (rtx.rayreconstruction.skyGuides)
   uint timeSinceStartMS;
   uint enableDlssNrVolumetricControlMask;
 
@@ -127,6 +127,7 @@ struct CompositeArgs {
   uint skyCloudsValid;
   // Writes BiasCurrentColorMask with the share of each pixel's radiance from the sky provider's temporally
   // filtered layer, so the upscaler does not reproject it with surface motion. 0 when no upscaler reads it.
+  // 1 = every pixel by its share, 2 = 1 for sky well away from any surface, else 0 (isOpenSky, rtx.numos.upscalerSkyMask).
   uint skyWriteBiasMask;
   // Keeps the geometry resolver's unordered-emissive bits in the mask. When off, the mask holds the sky layer only.
   uint skyBiasMaskKeepUnorderedEmissive;

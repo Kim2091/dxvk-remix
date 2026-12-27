@@ -215,7 +215,7 @@ namespace dxvk {
   }
 
   bool RtxNumos::writesUpscalerBiasMask() const {
-    return outputs() != nullptr &&
+    return outputs() != nullptr && upscalerSkyMask() != UpscalerSkyMask::Off &&
            (RtxOptions::isDLSSOrRayReconstructionEnabled() || RtxOptions::isFSREnabled());
   }
 
