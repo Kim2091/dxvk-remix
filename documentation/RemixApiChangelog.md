@@ -119,6 +119,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `remixapi_DestroyConfigLayer` and `remixapi_GetConfigValue`. No interface or header change.
   See `docs/RemixApi.md`, "Updates and config layers through the bridge".
 
+- 2026-12-26: version 1.23.0, the water simulation. Two interface slots at the end of the table,
+  also as exports: `SetWaterSim` with `remixapi_WaterSimInfo` (`REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO`
+  = 0x4E560108) and `AddWaterDisturbance` with `remixapi_WaterDisturbanceInfo`
+  (`REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO` = 0x4E560109). The category bit
+  `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE` (`1u << 27`), which was still free. From NVIDIA's
+  `878b12bc5e9` and `a5894ee531d`, whose header has the struct types 30 and 31. The 32-bit bridge
+  forwards both functions. `remix.h` has `remix::WaterSimInfo`, `remix::WaterDisturbanceInfo`,
+  `Interface::SetWaterSim` and `Interface::AddWaterDisturbance`. See `docs/RemixApi.md`,
+  "Water simulation".
 - 2026-12-26: version 1.22.0, the look of water. The flat struct
   `remixapi_MaterialInfoTranslucentAnimatedNormalEXT`
   (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT` = 0x4E56100C,

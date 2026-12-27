@@ -33,6 +33,14 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### Water can move with simulated waves (Remix API 1.23)
+Animated water scrolled a normal map over a flat surface. NVIDIA's water simulation can now move it instead: wind waves that tilt the light and hide each other, a water line that follows the shore, ripples where a game reports a splash, and a floating layer such as sludge that opens around them. The wind waves need nothing from the game, so they also work in D3D9 games. Reflection, sun sparkle, colour and shore line of a material's own water look stay and use the simulated waves. The simulation has G-buffer shaders of its own, which are bound only while it runs. All other shaders are unchanged.
+- Options: added `rtx.waterSim.*` (`rtx.waterSim.enable` off by default, `rtx.waterSim.sludge.enable` off) and `rtx.sludgeTextures`. The graphics presets leave them alone.
+- API: `SetWaterSim` and `AddWaterDisturbance`, two new interface slots, and `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE`. Both functions go through the 32-bit bridge. USD category `remix_category:sludge`.
+- Measured: not yet.
+- Commits: the commits that add this entry, from NVIDIA's `878b12bc5e9`, `63e281adc06` and `a5894ee531d`.
+- Docs: [WaterSimulation.md](../documentation/WaterSimulation.md), [RemixApi.md](RemixApi.md)
+
 ### Each water body can have its own look (Remix API 1.22)
 All animated water of a scene shared one wave strength, flow and layer scale, and deep water was black: it only absorbed light and scattered none back. A host can now set these per material, and give the water a colour of its own that the sky lights, a stronger or weaker reflection, a soft shore line and sun sparkle on its ripples. The colour gets darker under roofs, bridges and trees. Materials that set none of it keep their hashes and look as before.
 - API: `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` (`0x4E56100C`) revision 3, version 1.22.0, no new interface slot.

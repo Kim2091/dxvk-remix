@@ -133,7 +133,7 @@ client forwards:
 
 | Table slot | Through the bridge |
 | :-- | :-- |
-| `CreateMaterial`, `DestroyMaterial`, `CreateTexture`, `DestroyTexture`, `CreateMesh`, `CreateMeshBatched`, `DestroyMesh`, `SetupCamera`, `SetCameraMediumMaterial`, `DrawInstance`, `CreateLight`, `DestroyLight`, `DrawLightInstance`, `UpdateLightDefinition`, `AutoInstancePersistentLights`, `SetConfigVariable`, `SetGameValue` | Forwarded. The client checks a few arguments and returns without waiting for the server, so a failure on the server shows only in the server's log. `UpdateLightDefinition` forwards every light shape, as `CreateLight` does. |
+| `CreateMaterial`, `DestroyMaterial`, `CreateTexture`, `DestroyTexture`, `CreateMesh`, `CreateMeshBatched`, `DestroyMesh`, `SetupCamera`, `SetCameraMediumMaterial`, `DrawInstance`, `CreateLight`, `DestroyLight`, `DrawLightInstance`, `UpdateLightDefinition`, `AutoInstancePersistentLights`, `SetConfigVariable`, `SetGameValue`, `SetWaterSim`, `AddWaterDisturbance` | Forwarded. The client checks a few arguments and returns without waiting for the server, so a failure on the server shows only in the server's log. `UpdateLightDefinition` forwards every light shape, as `CreateLight` does. |
 | `GetGameValue`, `GetVramStats`, and the named exports `remixapi_GetMemoryPressure` and `remixapi_GetMemoryReport` | Forwarded, and they wait for the server's answer. A value longer than 4096 bytes reads as `GENERAL_FAILURE`. |
 | `GetUIState` | Answered by the client without a wait: `REMIXAPI_UI_STATE_ADVANCED` while any Remix menu is open, and `REMIXAPI_UI_STATE_NONE` otherwise. |
 | `SetUIState` | A stub that logs a warning once and returns `GENERAL_FAILURE`. |
@@ -902,6 +902,7 @@ bits:
 | `DECAL_STATIC`, `DECAL_DYNAMIC` | Decals blended over the surface beneath them. |
 | `ALPHA_BLEND_TO_CUTOUT` | Blended content that ray tracing should treat as alpha-tested. |
 | `TERRAIN`, `ANIMATED_WATER` | Terrain blends and water surfaces. |
+| `SLUDGE` | An opaque layer that floats on water, such as slime or duckweed, and that disturbances open while the [water simulation](WaterSimulation.md) runs. From API 1.23. |
 | `VIEWER_LIT` | People, in a game that lights its characters a little from the camera. They get `rtx.hostCalibration.viewerLight`. From API 1.22. |
 | `HEX_TILING` | Hides the visible repetition of a tiled ground, rock or dirt texture ([HexTiling.md](HexTiling.md)). Not for bricks, planks or tiles. From API 1.13. |
 | `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY` | The player's own body, kept out of the primary view but in shadows and reflections. |

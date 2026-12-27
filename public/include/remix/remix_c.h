@@ -3142,8 +3142,7 @@ extern "C" {
     void*                          pNext;
     remixapi_Float3D               position;            // In the space of this frame's instances and camera.
     float                          radius;              // In game units.
-    float                          strength;            // Depth of the dent in game units. A negative depth raises the
-                                                        // water, and 0 makes no wave.
+    float                          strength;            // Depth in game units. Negative raises the water, 0 makes no wave.
     remixapi_WaterDisturbanceFlags flags;               // REMIXAPI_WATER_DISTURBANCE_BIT_*. Unknown bits are ignored.
     float                          sludgeClearStrength; // 0 or more, in game units. Read only with SLUDGE_CLEAR_ENABLED.
   } remixapi_WaterDisturbanceInfo;
