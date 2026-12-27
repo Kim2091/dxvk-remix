@@ -98,6 +98,12 @@ The raster snow had one look for every game, and flakes born under a roof stayed
 - Commits: the commit that adds this entry.
 - Docs: [RemixPrecipAPI.md](../documentation/RemixPrecipAPI.md), [RasterParticles.md](../documentation/RasterParticles.md)
 
+### Smoke and other raster particles can be blended on the picture's scale
+Many games mix a particle's color with the finished picture on its gamma scale, and the opacities of their textures are made for that. Blended as light, thin smoke in front of something dark shows about 2.5 times too strong, and dark smoke and faint glows too weak. With the new option the particles a host sends and the ones a game draws go into a layer of their own that one compute pass lays over the picture, which is the game's blend. Rain and snow are not part of it.
+- Options: added `rtx.rasterParticles.hostPictureBlend` (off).
+- Commits: the commit that adds this entry.
+- Docs: [RasterParticles.md](../documentation/RasterParticles.md)
+
 ### Terrain layers read gloss from normal maps that load late
 Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
 - Options: none.

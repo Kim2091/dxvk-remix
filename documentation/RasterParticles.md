@@ -282,6 +282,16 @@ emissive effects that must light the scene stay geometry.
 - **Drawing.** One draw per batch, six vertices per quad from a buffer written for the frame, at output
   resolution with the unjittered camera, tested as in Occlusion and Glass, mirrors and portals with the batch's
   soft distance. The debug view (`rtx.rasterParticles.debugView`) shows their overdraw too.
+- **Blending on the picture's scale** (`rtx.rasterParticles.hostPictureBlend`, off by default). Games without linear
+  blending mix a particle's colour with the finished picture on its gamma scale, and their textures' opacities are made
+  for that. The same opacity as a share of light looks different: over a background at a display level of 0.05, a grey of
+  0.3 with an opacity of 10 % adds 0.063 instead of 0.025, so thin smoke in front of something dark shows 2.5 times too
+  strong, while dark smoke and faint additive effects are too weak. With the option the batches go into a layer of their
+  own (RGBA16F, output size): their colours to the power of 1/2.2 times the opacity in RGB, and the share of the picture
+  they let through in alpha, blended in the same order. One compute pass
+  (`raster_particles_host_composite.comp.slang`) lays the layer over the picture:
+  `(picture^(1/2.2) * alpha + rgb)^2.2`. That is the game's blend for any number of particles and for both blend modes,
+  and the exposure drops out of it. Pixels without particles stay untouched. The emitters' rain and snow are not part of it.
 - **The rest of the frame.** As for emitters: drawn after the upscaler and ray reconstruction, so the particles
   are sharp but get no temporal anti-aliasing. They write no depth or motion vectors, so frame generation moves
   them with the scene behind them.

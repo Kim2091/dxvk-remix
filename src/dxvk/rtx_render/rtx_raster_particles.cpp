@@ -42,6 +42,7 @@
 #include <rtx_shaders/raster_particles_tagged_gather.h>
 #include <rtx_shaders/raster_particles_tagged_vertex.h>
 #include <rtx_shaders/raster_particles_tagged_fragment.h>
+#include <rtx_shaders/raster_particles_host_composite.h>
 
 // The composite's air inputs besides the far field, for rasterParticleAir (raster_particles_light.slangh) and the host
 // particles' per-pixel air (raster_particles_host_air.slangh).
@@ -250,6 +251,15 @@ namespace dxvk {
       INTERFACE_OUTPUT_SLOTS(1);
     };
 
+    class RasterParticlesHostCompositeShader : public ManagedShader {
+      SHADER_SOURCE(RasterParticlesHostCompositeShader, VK_SHADER_STAGE_COMPUTE_BIT, raster_particles_host_composite)
+
+      BEGIN_PARAMETER()
+        TEXTURE2D(RASTER_PARTICLES_BINDING_HOST_LAYER)
+        RW_TEXTURE2D(RASTER_PARTICLES_BINDING_HOST_OUTPUT)
+      END_PARAMETER()
+    };
+
     // Per-frame limits of host particle batches. Batches over them are dropped and counted.
     constexpr uint32_t kMaxHostQuads = 1u << 18;
     constexpr uint32_t kMaxHostBatches = 4096;
@@ -389,7 +399,8 @@ namespace dxvk {
                                            DxvkMemoryStats::Category::RTXBuffer, name);
     }
 
-    void setupRasterState(RtxContext& ctx, const Resources::Resource& output) {
+    // transmittanceInAlpha: the target's alpha collects what the particles let through, instead of staying as it is.
+    void setupRasterState(RtxContext& ctx, const Resources::Resource& output, bool transmittanceInAlpha = false) {
       DxvkInputAssemblyState iaState;
       iaState.primitiveTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
       iaState.primitiveRestart = VK_FALSE;
@@ -441,7 +452,7 @@ namespace dxvk {
       blendMode.colorDstFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
       blendMode.colorBlendOp = VK_BLEND_OP_ADD;
       blendMode.alphaSrcFactor = VK_BLEND_FACTOR_ZERO;
-      blendMode.alphaDstFactor = VK_BLEND_FACTOR_ONE;
+      blendMode.alphaDstFactor = transmittanceInAlpha ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
       blendMode.alphaBlendOp = VK_BLEND_OP_ADD;
       blendMode.writeMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
       ctx.setBlendMode(0, blendMode);
@@ -869,6 +880,19 @@ namespace dxvk {
     return skyActive && skyUnitsPerKm > 0.0f ? skyUnitsPerKm : 0.0f;
   }
 
+  void RtxRasterParticles::prepareHostLayer(RtxContext& ctx, const VkExtent3D& extent) {
+    if (m_hostLayer.isValid()) {
+      const VkExtent3D& current = m_hostLayer.image->info().extent;
+      if (current.width == extent.width && current.height == extent.height) {
+        return;
+      }
+    }
+    Rc<DxvkContext> dxvkCtx = &ctx;
+    m_hostLayer = Resources::createImageResource(dxvkCtx, "raster host particle layer", { extent.width, extent.height, 1 },
+                                                 VK_FORMAT_R16G16B16A16_SFLOAT, 1, VK_IMAGE_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D, 0,
+                                                 VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+  }
+
   void RtxRasterParticles::drawBatches(RtxContext& ctx, DxvkContextState& contextState, const Resources::RaytracingOutput& rtOutput) {
     std::vector<QueuedHostBatch> batches = std::move(m_hostBatches);
     m_hostBatches.clear();
@@ -876,6 +900,10 @@ namespace dxvk {
     m_hostStatistics.dropped = m_hostDroppedQuads;
     m_hostQueuedQuads = 0;
     m_hostDroppedQuads = 0;
+    const bool pictureBlend = hostPictureBlend();
+    if (!pictureBlend) {
+      m_hostLayer.reset();
+    }
     std::vector<frontend::RasterParticleDraw> tagged = std::move(m_taggedDraws);
     m_taggedDraws.clear();
     m_taggedStatistics = {};
@@ -1091,7 +1119,7 @@ namespace dxvk {
     args.media = vec4(skyActive && !skyHostOverride && !cameraInMedium ? 1.0f : 0.0f, skyRadianceScale > 0.0f ? 1.0f / skyRadianceScale : 0.0f,
                       skyActive ? 1.0f : 0.0f, psrDistanceScale(rtOutput, skyActive != 0, skyUnitsPerKm));
     args.resolution = uvec4 { outputExtent.width, outputExtent.height, renderExtent.width, renderExtent.height };
-    args.counts = uvec4 { vertexCount, uint32_t(debugView()), hideAtViewModel() ? 1u : 0u, 0 };
+    args.counts = uvec4 { vertexCount, uint32_t(debugView()), hideAtViewModel() ? 1u : 0u, pictureBlend ? 1u : 0u };
     float jitter[2] = { 0.0f, 0.0f };
     camera.getJittering(jitter);
     args.exposure = vec4(preExposure, jitter[0], jitter[1], 0.0f);
@@ -1157,7 +1185,16 @@ namespace dxvk {
       ctx.bindResourceView(RASTER_PARTICLES_BINDING_SHARED_FLAGS, rtOutput.m_sharedFlags.view, nullptr);
       ctx.bindResourceView(RASTER_PARTICLES_BINDING_PRIMARY_SURFACE_FLAGS, rtOutput.m_primarySurfaceFlags.view, nullptr);
       ctx.bindResourceView(RASTER_PARTICLES_BINDING_ATMOSPHERE_FOREGROUND, rtOutput.m_atmosphereForeground.view, nullptr);
-      setupRasterState(ctx, rtOutput.m_finalOutput.resource(Resources::AccessType::ReadWrite));
+      if (pictureBlend) {
+        prepareHostLayer(ctx, outputExtent);
+        setupRasterState(ctx, m_hostLayer, true);
+        // Nothing drawn yet: no light, and everything behind it shows.
+        VkClearValue empty = {};
+        empty.color.float32[3] = 1.0f;
+        ctx.clearRenderTarget(m_hostLayer.view, VK_IMAGE_ASPECT_COLOR_BIT, empty);
+      } else {
+        setupRasterState(ctx, rtOutput.m_finalOutput.resource(Resources::AccessType::ReadWrite));
+      }
       const auto drawTagged = [&](uint32_t index) {
         const frontend::RasterParticleDraw& draw = tagged[index];
         const LegacyMaterialData& material = *draw.material;
@@ -1232,6 +1269,14 @@ namespace dxvk {
 
       contextState = stateCopy;
     }
+
+    if (pictureBlend) {
+      ScopedGpuProfileZone(&ctx, "Raster Host Particle Composite");
+      ctx.bindResourceView(RASTER_PARTICLES_BINDING_HOST_LAYER, m_hostLayer.view, nullptr);
+      ctx.bindResourceView(RASTER_PARTICLES_BINDING_HOST_OUTPUT, rtOutput.m_finalOutput.view(Resources::AccessType::ReadWrite), nullptr);
+      ctx.bindShader(VK_SHADER_STAGE_COMPUTE_BIT, RasterParticlesHostCompositeShader::getShader());
+      ctx.dispatch((outputExtent.width + 7) / 8, (outputExtent.height + 7) / 8, 1);
+    }
   }
 
   void RtxRasterParticles::prewarmShaders() {
@@ -1242,6 +1287,7 @@ namespace dxvk {
     RasterParticlesSimulateShader::getShader();
     RasterParticlesSpawnShader::getShader();
     RasterParticlesHostLightShader::getShader();
+    RasterParticlesHostCompositeShader::getShader();
   }
 
   void RtxRasterParticles::dispatch(RtxContext& ctx, DxvkContextState& contextState, const Resources::RaytracingOutput& rtOutput) {
@@ -1611,6 +1657,7 @@ namespace dxvk {
     ImGui::Text("Host particle batches: %u, quads: %u", m_hostStatistics.batches, m_hostStatistics.quads);
     ImGui::Text("Host batches waiting for a texture: %u, quads over the limit: %u", m_hostStatistics.waiting,
                 m_hostStatistics.dropped);
+    RemixGui::Checkbox("Blend Host Particles on the Picture's Scale", &hostPictureBlendObject());
 
     static const char* kTaggedModes[] = { "Path Traced", "Automatic", "Rasterize All" };
     int taggedMode = std::clamp(taggedParticles(), 0, 2);

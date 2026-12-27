@@ -100,6 +100,11 @@ namespace dxvk {
     RTX_OPTION_ARGS("rtx.rasterParticles", float, minWidthPixels, 1.5f,
                     "Particles narrower than this many output pixels are widened and faded in proportion, so distant "
                     "ones do not flicker.", args.minValue = 0.0f, args.maxValue = 8.0f);
+    RTX_OPTION("rtx.rasterParticles", bool, hostPictureBlend, false,
+               "Lays the smoke, dust and steam a host or a game draws over the picture as most older games do: on the picture's gamma "
+               "scale, not as light. Blended as light, thin smoke shows several times too strong in front of something dark, "
+               "faint additive effects and dark smoke too weak. While there are such particles, it costs one pass over "
+               "the screen and an image of the output's size.");
     RTX_OPTION("rtx.rasterParticles", bool, hideAtViewModel, true,
                "Hides particles at pixels covered by the view model (first-person hands and weapon), whose depth does "
                "not match the world camera's.");
@@ -313,6 +318,8 @@ namespace dxvk {
 
     // Draws the frame's host batches and the game's own particle draws.
     void drawBatches(RtxContext& ctx, DxvkContextState& contextState, const Resources::RaytracingOutput& rtOutput);
+    // The layer host batches are collected in with rtx.rasterParticles.hostPictureBlend.
+    void prepareHostLayer(RtxContext& ctx, const VkExtent3D& extent);
     // Returns world units per unit of the PSR surface distance in AtmosphereForeground.w, or 0 when it is not known.
     static float psrDistanceScale(const Resources::RaytracingOutput& rtOutput, bool skyActive, float skyUnitsPerKm);
 
@@ -352,6 +359,7 @@ namespace dxvk {
     Rc<DxvkBuffer> m_hostVertices;
     Rc<DxvkBuffer> m_hostBatchTable;
     Rc<DxvkBuffer> m_hostLight;
+    Resources::Resource m_hostLayer;
     HostStatistics m_hostStatistics;
 
     std::vector<frontend::RasterParticleDraw> m_taggedDraws;

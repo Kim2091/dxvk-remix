@@ -172,7 +172,7 @@ struct RasterHostParticleArgs {
   vec4 media;
   // output width, height, render width, height
   uvec4 resolution;
-  // vertices, debug view, hide at view model pixels, unused
+  // vertices, debug view, hide at view model pixels, rtx.rasterParticles.hostPictureBlend
   uvec4 counts;
   // x: this frame's pre-exposure, yz: the camera jitter in render pixels (rasterParticleRenderCoordinate), w: unused.
   vec4 exposure;
@@ -272,6 +272,8 @@ struct RasterTaggedParticleGatherArgs {
 #define RASTER_PARTICLES_BINDING_GATHER_INDICES 60
 #define RASTER_PARTICLES_BINDING_GATHER_OUTPUT 61
 #define RASTER_PARTICLES_BINDING_PICTURE 62
+#define RASTER_PARTICLES_BINDING_HOST_LAYER 63
+#define RASTER_PARTICLES_BINDING_HOST_OUTPUT 64
 
 #define RASTER_PARTICLES_MIN_BINDING RASTER_PARTICLES_BINDING_ARGS
 
