@@ -71,3 +71,83 @@ float traceSkyShare(RasterParticleEmitterGpu emitter, vec3 position, uint direct
   }
   return traceShelterRay(position, direction, 1000.0f * particleArgs.worldUp.w, true) < 0.0f ? 1.0f : 0.0f;
 }
+
+// Cover this high above a wrapped particle hides it even where the wind would carry it in from the side.
+static const float kWrappedCoverMetres = 12.0f;
+// Cover this near against its path hides it too: the lee side of a wall. Not farther: in a storm snow blows almost level, and a hill
+// or a house a hundred metres upwind does not keep it out of the street.
+static const float kWrappedLeeMetres = 2.0f;
+
+// Returns the cover (RASTER_PARTICLES_OPEN_*) at a wrapped particle: along its path in the air, and straight up.
+uint traceWrappedCover(RasterParticleEmitterGpu emitter, vec3 position, vec3 velocity, uint known, uint wanted)
+{
+  if ((emitter.kind.z & RASTER_PARTICLES_FLAG_SHELTER) == 0 || particleArgs.cameraPosition.w == 0.0f)
+  {
+    return RASTER_PARTICLES_OPEN_ALL;
+  }
+  uint open = known & ~wanted;
+  const float speed = length(velocity);
+  if ((wanted & RASTER_PARTICLES_OPEN_PATH) != 0
+      && (speed <= 1.0e-6f || traceShelterRay(position, velocity / -speed, kWrappedLeeMetres * particleArgs.worldUp.w, true) < 0.0f))
+  {
+    open |= RASTER_PARTICLES_OPEN_PATH;
+  }
+  if ((wanted & RASTER_PARTICLES_OPEN_ABOVE) != 0
+      && traceShelterRay(position, particleArgs.worldUp.xyz, kWrappedCoverMetres * particleArgs.worldUp.w, true) < 0.0f)
+  {
+    open |= RASTER_PARTICLES_OPEN_ABOVE;
+  }
+  return open;
+}
+
+// Cover and light of a wrapped particle, where it is drawn. One that is new here (it came in on the other side, or was made)
+// traces all its rays at once. The others trace one a frame in turn: their path, straight up, a direction of the sky.
+void updateWrappedParticle(RasterParticleEmitterGpu emitter, inout RasterParticle p, bool isNew)
+{
+  const uint seed = uint(p.data.z);
+  const vec3 position = p.positionAge.xyz + wrappedSwirl(emitter, seed);
+  const uint turn = seed + particleArgs.counts.y;
+  uint open = p.light.w;
+  float skyShare = unpackParticleSkyShare(p.light);
+  if (isNew)
+  {
+    open = traceWrappedCover(emitter, position, p.velocityLifetime.xyz, 0, RASTER_PARTICLES_OPEN_ALL);
+  }
+  else if (turn % 3 != 2)
+  {
+    open = traceWrappedCover(emitter, position, p.velocityLifetime.xyz, open,
+                             turn % 3 == 0 ? RASTER_PARTICLES_OPEN_PATH : RASTER_PARTICLES_OPEN_ABOVE);
+  }
+
+  // Goes in a twentieth of a second and comes back in a seventh.
+  const float shown = open == RASTER_PARTICLES_OPEN_ALL ? 1.0f : 0.0f;
+  p.data.y = isNew ? shown : p.data.y + clamp(shown - p.data.y, -20.0f * particleArgs.time.x, 7.0f * particleArgs.time.x);
+
+  vec3 light = vec3(0.0f);
+  if (p.data.y > 0.0f)
+  {
+    if (!takesSkyLight(emitter))
+    {
+      skyShare = 1.0f;
+    }
+    else
+    {
+      const uint directions = skyDirectionCount(emitter);
+      if (isNew)
+      {
+        skyShare = 0.0f;
+        for (uint i = 0; i < directions; ++i)
+        {
+          skyShare += traceSkyShare(emitter, position, i) / float(directions);
+        }
+      }
+      else if (turn % 3 == 2)
+      {
+        skyShare = lerp(skyShare, traceSkyShare(emitter, position, (turn / 3) % directions), 1.0f / float(directions));
+      }
+    }
+    light = rasterParticleLight(emitter, position, skyShare);
+  }
+  p.light = packParticleLight(light, skyShare);
+  p.light.w = open;
+}

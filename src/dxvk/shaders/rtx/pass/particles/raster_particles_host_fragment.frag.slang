@@ -124,5 +124,10 @@ float4 main(RasterHostParticleVertexOutput input) : SV_Target
   }
 
   const vec3 radiance = albedo.rgb * light + inScatter;
+  // rtx.rasterParticles.hostPictureBlend: into the layer raster_particles_host_composite.comp.slang lays over the picture.
+  if (hostArgs.counts.w != 0)
+  {
+    return float4(linearToGamma(max(radiance, vec3(0.0f))) * alpha, additive ? 0.0f : alpha);
+  }
   return float4(radiance * alpha, additive ? 0.0f : alpha);
 }

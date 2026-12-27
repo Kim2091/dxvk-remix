@@ -1,0 +1,78 @@
+/*
+* Copyright (c) 2026, Remix Plus contributors.
+*
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in
+* all copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+* DEALINGS IN THE SOFTWARE.
+*/
+#pragma once
+
+// rtx.skyProvider.glowFog*: a fog that shines by itself, for places whose air glows without any light on it.
+// The share of the picture it takes in front of a surface at `distance` (world units): nothing up to startDistance,
+// maxShare at startDistance + 1 / inverseRange and beyond. cutAtMax (rtx.skyProvider.glowFogCutAtMax): the fog grows toward
+// the whole picture there and stops where it reaches maxShare, so that near the camera it does not depend on maxShare.
+float glowFogShare(float distance, float startDistance, float inverseRange, float power, float maxShare, bool cutAtMax)
+{
+  if (maxShare <= 0.0f || distance <= startDistance)
+  {
+    return 0.0f;
+  }
+  const float grown = pow(saturate((distance - startDistance) * inverseRange), power);
+  return cutAtMax ? min(grown, maxShare) : maxShare * grown;
+}
+
+// rtx.skyProvider.layerFog*: how far a see-through layer in fog of that share counts as part of the distance. Layers near the camera,
+// flames and river mist, keep what they have: 0 up to half of the most the fog takes, 1 from four fifths of it on.
+float layerFogFar(float share, float maxShare)
+{
+  return smoothstep(0.5f, 0.8f, share / max(maxShare, 1e-3f));
+}
+
+// The same for how much a layer hides of what is behind it: light that is only added (an aurora, a lit window) hides nothing.
+float layerFogCovers(float opacity)
+{
+  return smoothstep(0.0f, 0.25f, opacity);
+}
+
+// The light of the fog where it takes that share of the picture: from the color of its thin part (rtx.skyProvider.glowFogNearColor)
+// to that of its thick part, mixed as display values.
+float3 glowFogRadianceAt(float share, float3 nearRadiance, float3 farRadiance)
+{
+  return pow(lerp(pow(nearRadiance, 1.0f / 2.2f), pow(farRadiance, 1.0f / 2.2f), share), 2.2f);
+}
+
+// What that share does to linear light: how much of the fog's light is added (x) and how much of the surface's stays (y).
+// onDisplay (rtx.skyProvider.glowFogDisplayBlend): a game that lays its fog over the finished picture blends display
+// values, ((1 - share) surface^(1/2.2) + share fog^(1/2.2))^2.2. In front of a dark surface a thin fog then adds only
+// share^2.2 of its light, much less than here without it. The formula itself would bias the noisy light before the
+// denoiser, so these two weights stand in for it: exact on black, within a third of a stop on a surface a quarter to
+// four times as bright as the fog.
+float2 glowFogWeights(float share, bool onDisplay)
+{
+  return onDisplay ? float2(pow(share, 2.2f), 1.0f - pow(share, 1.5f)) : float2(share, 1.0f - share);
+}
+
+// How much of the surface's light stays with that blend on the display where it is known how bright the surface should be
+// (rtx.skyProvider.glowFogSurfaceLight): surface is that light on its albedo, fog the light of the fog, in the same units. The
+// weight above fits a surface somewhat brighter than the fog. Moonlit snow is ten times as bright as a night's fog, and would keep
+// twice as much of its light as in a game that blends so: mountains would stand out of fog that hides them there. Exact where the
+// surface is as bright as expected, and still a plain factor on the noisy light.
+float glowFogSurfaceKept(float share, float surface, float fog)
+{
+  const float brighter = clamp(pow(max(surface, 0.0f) / max(fog, 1e-12f), 1.0f / 2.2f), 1.5f, 8.0f);
+  return max(pow((1.0f - share) * brighter + share, 2.2f) - pow(share, 2.2f), 0.0f) / pow(brighter, 2.2f);
+}

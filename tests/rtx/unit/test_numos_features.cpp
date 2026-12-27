@@ -68,6 +68,7 @@ namespace {
     case Feature::SkyFogLutCheck:     s.hazeSkyFogLut = true; s.hazeSkyFogLutCheck = true; break;
     case Feature::CloudFogShortcut:   s.hazeCloudFogShortcut = true; break;
     case Feature::CloudHalfMarch:     s.cloudMarchRate = 4; break;
+    case Feature::CloudUnseenTiles:   s.cloudSkipUnseenTiles = true; break;
     case Feature::Count:              break;
     }
     return s;
@@ -131,6 +132,7 @@ namespace {
       s.hazeSkyFogLutCheck = (mask & 1024u) != 0u;
       s.cloudMarchHalfAuto = (mask & 2048u) != 0u;
       s.hazeCloudFogShortcut = (mask & 4096u) != 0u;
+      s.cloudSkipUnseenTiles = (mask & 8192u) != 0u;
       s.cloudPerformancePreset = (mask & 1u) != 0u ? 1 : 0;
       const std::set<PassId> passes = neededPasses(s);
       covered.insert(passes.begin(), passes.end());
@@ -174,7 +176,8 @@ namespace {
     for (uint32_t i = 0; i < kFeatureCount; ++i) {
       s = withFeature(Feature(i));
       s.hazeMode = 0;
-      const bool applies = Feature(i) == Feature::FarLutInterval || Feature(i) == Feature::CloudHalfMarch;
+      const bool applies = Feature(i) == Feature::FarLutInterval || Feature(i) == Feature::CloudHalfMarch ||
+        Feature(i) == Feature::CloudUnseenTiles;
       check(isOn(Feature(i), s) == applies, "Legacy haze compiles no pass of the v3 haze's features");
     }
   }

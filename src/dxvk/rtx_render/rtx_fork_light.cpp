@@ -25,7 +25,8 @@ namespace dxvk {
     }
 
     // Note: A gobo is immutable, so the same gobo object means the same gobo.
-    if (m_gobo != newLight.m_gobo || std::memcmp(&m_goboUp, &newLight.m_goboUp, sizeof(m_goboUp)) != 0) {
+    if (m_gobo != newLight.m_gobo || std::memcmp(&m_goboUp, &newLight.m_goboUp, sizeof(m_goboUp)) != 0 ||
+        m_nearLightLimit != newLight.m_nearLightLimit || m_reach != newLight.m_reach) {
       return false;
     }
 

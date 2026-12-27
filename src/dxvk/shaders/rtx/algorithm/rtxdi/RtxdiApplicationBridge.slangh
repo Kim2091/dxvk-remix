@@ -726,9 +726,11 @@ MemoryPolymorphicLight RAB_GetMemoryPolymorphicLight(uint lightID, bool usePrevi
     memoryPolymorphicLight = previousLights[lightID];
 
     // Note: The previous frame's gobo texture indices are invalid after a texture cache reset, so the gobo is dropped.
-    if (!cb.lightGoboArgs.enablePreviousLightGobos)
+    if (!cb.lightGoboArgs.enablePreviousLightGobos && (memoryPolymorphicLight.data3.w & lightFlagGobo) != 0u)
     {
       memoryPolymorphicLight.data3.w &= ~lightFlagGobo;
+      // Note: Without the flag these bits are the near softening (sphereLightCreate), not a texture index.
+      memoryPolymorphicLight.data0.w &= 0xFFFFu;
     }
   }
   else

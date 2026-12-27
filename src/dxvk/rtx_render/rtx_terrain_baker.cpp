@@ -1812,6 +1812,7 @@ namespace dxvk {
       0.f, // TextureRotation
       Vector3(0.f), // DielectricSpecular: the standard F0
       false, // DielectricSpecularDirectOnly
+      false, // DielectricSpecularInNormalAlpha
       1.f, // SpecularOcclusionConstant: none
       1.f, // SpecularOcclusionStrength
       0, // BsdfModel: the global mode decides

@@ -109,7 +109,7 @@ struct CompositeArgs {
 
   float alphaBlendSurfacePackMult; // for packing/unpacking hitT into Float16 in AlphaBlendSurface
   float postFilterThreshold;
-  uint writeRayReconstructionHitDistance;
+  uint writeRayReconstructionHitDistance;  // 2 = sky pixels get an infinite distance (rtx.rayreconstruction.skyGuides)
   uint timeSinceStartMS;
   uint enableDlssNrVolumetricControlMask;
 
@@ -127,6 +127,7 @@ struct CompositeArgs {
   uint skyCloudsValid;
   // Writes BiasCurrentColorMask with the share of each pixel's radiance from the sky provider's temporally
   // filtered layer, so the upscaler does not reproject it with surface motion. 0 when no upscaler reads it.
+  // 1 = every pixel by its share, 2 = 1 for sky well away from any surface, else 0 (isOpenSky, rtx.numos.upscalerSkyMask).
   uint skyWriteBiasMask;
   // Keeps the geometry resolver's unordered-emissive bits in the mask. When off, the mask holds the sky layer only.
   uint skyBiasMaskKeepUnorderedEmissive;
@@ -145,7 +146,8 @@ struct CompositeArgs {
   float denoiserToFrame;
 
   uint stochasticAlphaBlendAverageSearchMatches;
-  // Sky pixels show the game's clear colour (RaytraceArgs::backdropIntensity), so they get no disks, clouds or air.
+  // Sky pixels show the game's clear colour (RaytraceArgs::backdropIntensity) or the
+  // backdrop of rtx.skyProvider.visibleToCamera, so they get no disks, clouds or air.
   uint skyIsBackdrop;
   float stochasticAlphaBlendBackingDistance;
   // The disocclusion mask value that makes Ray Reconstruction drop a sky pixel's history after something see-through
@@ -157,6 +159,35 @@ struct CompositeArgs {
   uint lensMask;
   uint previousLensMask;
   uint lensFeatureMask;
+  uint storeHazeForMeter;   // 1 = rtx.autoExposure.halo.excludeHaze needs the haze of each surface
+
+  vec3 skyDisplayGain;        // rtx.skyProvider.displayGain (applySkyDisplayLimit)
+  float skyDisplayLimitThinHaze;  // rtx.skyProvider.displayLimitThinHaze (applySkyDisplayLimit), 0..1
+
+  vec3 skyDisplayFloor;       // rtx.skyProvider.displayFloor as a radiance of this frame (skyDisplayLifted), 0 = none
+  float skyDisplayLimit;      // rtx.skyProvider.displayLimit as a radiance of this frame (sky_display_limit.slangh). 0 = no limit.
+
+  SkyPaletteArgs skyPalette;  // rtx.skyProvider.palette* (applySkyDisplayLimit)
+
+  vec3 farVeilNearColor;      // rtx.skyProvider.farVeilNearColor, next to the air's own colour (farVeilColor)
+  float farVeilMax;           // rtx.skyProvider.farVeilMax, 0 = off
+  vec3 farVeilFarColor;       // rtx.skyProvider.farVeilFarColor
+  float farVeilInverseRange;  // rtx.skyProvider.farVeilMeters, 1 / world units (farVeilShare)
+  vec3 farVeilAirColor;       // rtx.skyProvider.farVeilAirColor, strongest channel 1 (farVeilColor)
+  float farVeilAirShare;      // how much of it, 0 = the air's own colour
+
+  vec3 glowFogRadiance;       // rtx.skyProvider.glowFog* (glow_fog.slangh): the fog's light in this frame, pre-exposed
+  float glowFogMax;           // the largest share of the picture it takes, 0 = off
+  vec3 glowFogNearRadiance;   // the light of its thin part (glowFogRadianceAt)
+  float glowFogStart;         // world units
+  float glowFogInverseRange;
+  float glowFogPower;
+  uint glowFogDisplayBlend;   // 1 = blended as on the finished picture (glowFogWeights)
+  uint glowFogCutAtMax;       // rtx.skyProvider.glowFogCutAtMax (glowFogShare)
+  float glowFogSurfaceLight;  // rtx.skyProvider.glowFogSurfaceLight as a radiance of this frame (glowFogSurfaceKept), 0 = not known
+  float hazeDisplayBlend;     // rtx.skyProvider.hazeDisplayBlend (applyHazeDisplayBlend), 0 = off
+  float layerFogLift;         // how much a see-through layer that glows is brightened to stand at the glowing fog's level (applyLayerFog)
   // The cloud's depth and motion also go to the first hit images of frame generation (rtx.dlfg.useFirstHitMotionAndDepth).
   uint cloudMotionVectorsFirstHit;
+  vec4 layerFog;              // rtx.skyProvider.layerFog*: start and 1 / range in world units, power, max (glowFogShare), max 0 = off
 };

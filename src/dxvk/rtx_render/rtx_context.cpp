@@ -1015,6 +1015,10 @@ namespace dxvk {
         m_common->metaRasterParticles().dispatch(*this, m_state, rtOutput);
         recordGpuStageTiming("RasterParticles");
 
+        // The shadow in a game's light in the air, for the effects of the post-processing stack.
+        m_common->metaAirShadow().dispatch(*this, rtOutput);
+        recordGpuStageTiming("AirShadow");
+
         // Final output pass converts the linear post-tonemap LDR image to sRGB and applies
         // dithering as the very last step. SRGB conversion is suppressed for screenshot
         // captures (WAR for TREX-553: NVTT implicitly applies sRGB during dds->png conversion
@@ -1111,6 +1115,7 @@ namespace dxvk {
           m_perfCpu.transientBuiltMovedFull = transient.builtMovedFull;
           m_perfCpu.transientBuiltDescription = transient.builtDescription;
           m_perfCpu.transientBuiltAssets = transient.builtAssets;
+          m_perfCpu.transientContent = transient.content;
           m_perfCpu.transientBuiltBlocked = transient.builtBlocked;
           m_perfCpu.lightSlotsUploaded = getSceneManager().getLightManager().getLightSlotsUploaded();
           m_perfCpu.apiLightsReplaced = getSceneManager().getLightManager().getExternalLightsReplaced();
@@ -1800,6 +1805,7 @@ namespace dxvk {
 
     constants.camera = camera.getShaderConstants();
     constants.renderToCacheOffset = Vector3 { getSceneManager().renderOrigin().renderToCacheOffset() };
+    constants.renderOrigin = Vector3 { getSceneManager().renderOrigin().origin() };
 
     // Set the Raytraced Render Target camera matrices
     auto const& renderTargetCamera { getSceneManager().getCameraManager().getCamera(CameraType::RenderToTexture) };
@@ -2252,6 +2258,31 @@ namespace dxvk {
       constants.underwaterMurkAbsorbB = murk.z;
     }
 
+    // The room's own light, see rtx/algorithm/room_light.slangh.
+    {
+      // On the same scale as a lamp's radiance (RtLight::writeGPUData): pre-exposure and the lights' calibration.
+      const float strength =
+        std::max(RtxOptions::RoomLight::strength(), 0.0f) * PreExposure::get() * HostCalibration::lightScale();
+      const float reach = RtxOptions::RoomLight::reach() > 0.0f
+        ? RtxOptions::RoomLight::reach()
+        : 1.5f * RtxOptions::getMeterToWorldUnitScale();
+      const Vector3 posX = RtxOptions::RoomLight::posX() * strength;
+      const Vector3 negX = RtxOptions::RoomLight::negX() * strength;
+      const Vector3 posY = RtxOptions::RoomLight::posY() * strength;
+      const Vector3 negY = RtxOptions::RoomLight::negY() * strength;
+      const Vector3 posZ = RtxOptions::RoomLight::posZ() * strength;
+      const Vector3 negZ = RtxOptions::RoomLight::negZ() * strength;
+      const Vector3 total = posX + negX + posY + negY + posZ + negZ;
+      constants.roomLightActive = total.x + total.y + total.z > 0.0f ? 1u : 0u;
+      constants.roomLightInverseReach = 1.0f / std::max(reach, 1e-4f);
+      constants.roomLightPosX = posX;
+      constants.roomLightNegX = negX;
+      constants.roomLightPosY = posY;
+      constants.roomLightNegY = negY;
+      constants.roomLightPosZ = posZ;
+      constants.roomLightNegZ = negZ;
+    }
+
     m_common->metaRtxdiRayQuery().setRaytraceArgs(rtOutput);
     getSceneManager().getLightManager().setRaytraceArgs(
       constants,
@@ -2300,6 +2331,8 @@ namespace dxvk {
         constants.seenEmissiveScale = std::min(1.0f, HostCalibration::seenEmissiveDisplayLevel() / exposedIntensity);
       }
     }
+
+    constants.viewerLight = HostCalibration::viewerLightRadiance(PreExposure::averageLight());
 
     constants.skyMode = static_cast<uint32_t>(RtxOptions::skyMode());
     // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE.

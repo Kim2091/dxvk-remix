@@ -28,6 +28,7 @@
 #include "rtx/utility/packing.slangh"
 #include "rtx/utility/froxel.slangh"
 #include "rtx/concept/billboard.slangh"
+#include "rtx/utility/layer_distance.h"
 #include "rtx/concept/ray/ray.slangh"
 #include "rtx/concept/surface/surface.slangh"
 #include "rtx/concept/surface_material/surface_material.slangh"
@@ -201,6 +202,15 @@ bool evaluateOpaqueApproximations(
     // for some contribution from behind) distribution so more directionality is respected rather than this simple multiply by 4 hack (which is not super physically correct).
     // Finally, albedo has opacity baked into it already so it does not need to be multiplied in here.
     emissiveRadiance += opaqueSurfaceMaterialInteraction.albedo * accumulatedOutgoingRadiance * incomingRadianceAttenuation;
+
+    // The room's own light (rtx.roomLight.*). It is everywhere in the air, so smoke, mist and blown snow get the mean of
+    // its six sides. Without it they stand black before surfaces that have this light.
+    if (cb.roomLightActive != 0)
+    {
+      const vec3 roomLight = (cb.roomLightPosX + cb.roomLightNegX + cb.roomLightPosY + cb.roomLightNegY +
+                              cb.roomLightPosZ + cb.roomLightNegZ) * (1.0f / 6.0f);
+      emissiveRadiance += opaqueSurfaceMaterialInteraction.albedo * roomLight * incomingRadianceAttenuation;
+    }
 
 #ifdef RESOLVE_SKY_LIT_PARTICLES
     // Skylight for sky-lit particle materials. The froxel radiance cache sampled above holds NEE over the analytic
@@ -1126,13 +1136,14 @@ void resolveVertexUnorderedParticles<
 #endif
   float accumulatedHitDistance,
   float pathSelectionProbability,
+  float fogPerUnit,
   inout vec3 radianceAttenuation, inout vec3 emissiveRadiance,
   out uint numInteractions,
   out int surfaceIndex,
-  out float nearestContributorDistance)
+  out LayerDistance layerDistance)
 {
   surfaceIndex = -1;
-  nearestContributorDistance = floatMax;
+  layerDistance = layerDistanceNone();
 
   const bool separateUnorderedApproximations = packedFlagGet(resolveMode, resolveModeSeparateUnorderedApproximations);
 
@@ -1378,9 +1389,9 @@ void resolveVertexUnorderedParticles<
     currentRadianceAttenuation = mix(1.0f, currentRadianceAttenuation, blendFactor);
     currentEmissiveRadiance = mix(vec3(0.0f), currentEmissiveRadiance, blendFactor);
 
-    if (currentRadianceAttenuation < 1.0f || any(currentEmissiveRadiance > 0.0f)) {
-      nearestContributorDistance = min(nearestContributorDistance, accumulatedHitDistance + rayInteraction.hitDistance);
-    }
+    layerDistance = layerDistanceAdd(layerDistance, accumulatedHitDistance + rayInteraction.hitDistance,
+      layerDistanceWeight(max(currentEmissiveRadiance.r, max(currentEmissiveRadiance.g, currentEmissiveRadiance.b)),
+                          saturate(1.0f - currentRadianceAttenuation)), fogPerUnit);
 
     if (any(currentEmissiveRadiance > 0.0f))
     {
@@ -1491,13 +1502,14 @@ void resolveVertexUnordered<
 #endif
   float accumulatedHitDistance,
   float pathSelectionProbability,
+  float fogPerUnit,
   inout vec3 radianceAttenuation, inout vec3 emissiveRadiance,
   out uint numInteractions,
   inout bool decalEncountered,
   inout uint4 decalMemory,
   inout vec3 decalEmissiveRadiance,
   inout int surfaceIndex,
-  inout float nearestContributorDistance)
+  inout LayerDistance layerDistance)
 {
   // Early out if approximations are not desired to be separated out
 
@@ -1849,10 +1861,9 @@ void resolveVertexUnordered<
       currentRadianceAttenuation = mix(1.0f, currentRadianceAttenuation, blendFactor);
       currentEmissiveRadiance = mix(vec3(0.0f), currentEmissiveRadiance, blendFactor);
 
-      if (currentRadianceAttenuation < 1.0f || any(currentEmissiveRadiance > 0.0f))
-      {
-        nearestContributorDistance = min(nearestContributorDistance, accumulatedHitDistance + rayInteraction.hitDistance);
-      }
+      layerDistance = layerDistanceAdd(layerDistance, accumulatedHitDistance + rayInteraction.hitDistance,
+        layerDistanceWeight(max(currentEmissiveRadiance.r, max(currentEmissiveRadiance.g, currentEmissiveRadiance.b)),
+                            saturate(1.0f - currentRadianceAttenuation)), fogPerUnit);
 
       if (any(currentEmissiveRadiance) > 0)
       {

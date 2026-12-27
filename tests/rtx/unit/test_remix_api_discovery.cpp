@@ -22,6 +22,8 @@
 
 // The struct discovery tables and the ignored-struct log (self-contained, no runtime link).
 
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <type_traits>
@@ -313,13 +315,13 @@ namespace {
     check(bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_ALBEDO_EXT, k16) == 2 &&
           bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_ALBEDO_EXT, k15) == 0,
           "the bridge forwards the made albedo's description with the mapping");
-    // Dielectric specular (1.10), revision 2 with the highlights-only flag.
-    check(runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT) == 2 &&
+    // Dielectric specular (1.10), revision 2 with the highlights-only flag, revision 3 with the level in the normal alpha.
+    check(runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT) == 3 &&
           runtimeStructRevision(REMIXAPI_FUNCTION_DRAW_INSTANCE, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT) == 0,
           "CreateMaterial reads the dielectric specular");
     check(isFlatStruct(REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT) &&
           bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT,
-                                         REMIXAPI_VERSION_MAKE(1, 10, 0)) == 2,
+                                         REMIXAPI_VERSION_MAKE(1, 10, 0)) == 3,
           "the bridge forwards the dielectric specular as a flat struct");
     // Specular occlusion (1.11, revision 2 adds occlusionTexture).
     static_assert(offsetof(remixapi_MaterialInfoSpecularOcclusionEXT, occlusionTexture) -
@@ -356,8 +358,9 @@ namespace {
           bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_DRAW_INSTANCE, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_WIND_EXT, k15) == 0,
           "the bridge forwards the instance wind as a flat struct to 1.6 and later callers");
     for (uint32_t function : kFunctions) {
-      check(runtimeStructRevision(function, static_cast<remixapi_StructType>(0x4E56100Cu)) == 0,
-            "0x4E56100C, reserved for the Fallout 4 line's 1.16, is read by no function");
+      check(runtimeStructRevision(function, static_cast<remixapi_StructType>(0x4E56100Cu)) ==
+              (function == REMIXAPI_FUNCTION_CREATE_MATERIAL ? 3u : 0u),
+            "only CreateMaterial reads the translucent animated normals (0x4E56100C), at revision 3");
     }
     // The bounce light factor of lights (1.19).
     check(REMIXAPI_STRUCT_TYPE_LIGHT_INFO_INDIRECT_EXT == 0x4E56100F && isFlatStruct(REMIXAPI_STRUCT_TYPE_LIGHT_INFO_INDIRECT_EXT),
@@ -379,6 +382,22 @@ namespace {
           "only lights read the light gobo");
     check(bridgeStructRevision(REMIXAPI_FUNCTION_CREATE_LIGHT, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_GOBO_EXT) == 0,
           "the bridge does not forward the light gobo");
+    // The falloff of lights (1.22).
+    check(isFlatStruct(REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) &&
+          runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_LIGHT, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) == 1 &&
+          runtimeStructRevision(REMIXAPI_FUNCTION_UPDATE_LIGHT_DEFINITION, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) == 1 &&
+          runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) == 0,
+          "only the light functions read a falloff");
+    check(bridgeStructRevision(REMIXAPI_FUNCTION_CREATE_LIGHT, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) == 0,
+          "the bridge does not forward the falloff");
+    // Material covers (1.22).
+    check(isFlatStruct(REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT), "the cover is a flat struct");
+    check(runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT) == 1 &&
+          runtimeStructRevision(REMIXAPI_FUNCTION_DRAW_INSTANCE, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT) == 0,
+          "only CreateMaterial reads the cover");
+    check(bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT, k16) == 1 &&
+          bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT, k15) == 0,
+          "the bridge forwards the cover as it does every flat struct");
     // A newer client gets every struct that an older one gets.
     const uint64_t versions[] = {
       REMIXAPI_VERSION_MAKE(1, 0, 0), REMIXAPI_VERSION_MAKE(1, 1, 0), REMIXAPI_VERSION_MAKE(1, 4, 0), k15, k16,
@@ -387,6 +406,7 @@ namespace {
       REMIXAPI_STRUCT_TYPE_OBJECT_IDENTITY_EXT, REMIXAPI_STRUCT_TYPE_INSTANCE_STREAM_EXT,
       REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_EXT, REMIXAPI_STRUCT_TYPE_INSTANCE_TINT_EXT,
       REMIXAPI_STRUCT_TYPE_TEXTURE_INFO_HOST_IMPORT_EXT, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_ALBEDO_EXT,
+      REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT,
     };
     for (uint32_t function : kFunctions) {
       for (size_t v = 1; v < sizeof(versions) / sizeof(versions[0]); ++v) {
@@ -433,6 +453,52 @@ namespace {
           !formatSupported(REMIXAPI_FORMAT_USE_TEXTURE, 0), "formats past the BC range are not texture formats");
     check(isKnownFormatUse(REMIXAPI_FORMAT_USE_TEXTURE) && !isKnownFormatUse(REMIXAPI_FORMAT_USE_TEXTURE, false),
           "the texture use is known from 1.6 on");
+  }
+
+  // The checks of remixapi_MaterialInfoCoverEXT that need no texture.
+  void testMaterialCover() {
+    using namespace remixapi_discovery;
+
+    remixapi_MaterialInfoCoverEXT cover = {};
+    cover.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT;
+    cover.bodySize = uint32_t(sizeof(cover) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize));
+    cover.revision = 1;
+    cover.roughness = 0.9f;
+    cover.albedo.texture = 0x10;
+    cover.noise.texture = 0x11;
+    cover.threshold = 0.5f;
+    cover.noiseAmount = 0.25f;
+    cover.edge = 0.2f;
+    cover.axisU[0] = 0.01f;
+    cover.axisV[1] = 0.01f;
+    check(cover.bodySize == 216, "the cover's body is 216 bytes");
+    check(materialCoverReadable(cover), "a cover is read");
+
+    const auto rejected = [&](auto&& change, const char* what) {
+      remixapi_MaterialInfoCoverEXT bad = cover;
+      change(bad);
+      check(!materialCoverReadable(bad), what);
+    };
+    using Cover = remixapi_MaterialInfoCoverEXT;
+    rejected([](Cover& c) { c.bodySize = 212; }, "a short body is rejected");
+    rejected([](Cover& c) { c.revision = 0; }, "revision 0 is rejected");
+    rejected([](Cover& c) { c.flags = 0x2u; }, "a reserved flag is rejected");
+    rejected([](Cover& c) { c.roughness = 1.5f; }, "a roughness above 1 is rejected");
+    rejected([](Cover& c) { c.tint[1] = -1.f; }, "a negative tint is rejected");
+    rejected([](Cover& c) { c.threshold = std::nanf(""); }, "a NaN threshold is rejected");
+    rejected([](Cover& c) { c.edge = -0.1f; }, "a negative edge is rejected");
+    rejected([](Cover& c) { c.textureScale = -1.f; }, "a negative texture scale is rejected");
+    rejected([](Cover& c) { c.up[2] = std::nanf(""); }, "a NaN direction is rejected");
+    rejected([](Cover& c) { c.axisU[0] = 0.f; }, "a texture needs both of its directions");
+    rejected([](Cover& c) { c.vertexAlphaShift = std::nanf(""); }, "a NaN alpha shift is rejected");
+
+    remixapi_MaterialInfoCoverEXT plain = cover;
+    plain.flags = REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA;
+    plain.albedo.texture = 0;
+    plain.noise.texture = 0;
+    plain.axisU[0] = 0.f;
+    plain.axisV[1] = 0.f;
+    check(materialCoverReadable(plain), "a cover of one color needs no directions");
   }
 
   void testChainWalk() {
@@ -507,6 +573,7 @@ namespace {
 int main() {
   testTables();
   testFormatTable();
+  testMaterialCover();
   testChainWalk();
   testIgnoredStructLog();
 

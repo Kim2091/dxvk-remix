@@ -564,6 +564,8 @@ dxvk_src = files([
   'rtx_render/rtx_wave_size.cpp',
   'rtx_render/rtx_wave_size.h',
   'rtx_render/rtx_wave_size_choice.h',
+  'rtx_render/rtx_air_shadow.cpp',
+  'rtx_render/rtx_air_shadow.h',
   'rtx_render/rtx_xess.cpp',
   'rtx_render/rtx_xess.h',
   'rtx_render/rtx_zone.h',

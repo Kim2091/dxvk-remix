@@ -15,6 +15,7 @@ static const uint REMIXFX_INPUT_EXPOSURE = 1u << 9;
 static const uint REMIXFX_INPUT_FOCUS_STATE = 1u << 10;
 static const uint REMIXFX_INPUT_PROJECTED_DEPTH = 1u << 11;
 static const uint REMIXFX_INPUT_DISTORTION_VOLUMES = 1u << 12;
+static const uint REMIXFX_INPUT_AIR_SHADOW = 1u << 13;
 
 static const uint REMIXFX_SURFACE_VIEW_MODEL = 1u << 0;
 static const uint REMIXFX_SURFACE_STATIC = 1u << 1;
@@ -157,6 +158,11 @@ StructuredBuffer<RemixFxDistortionVolume> RemixFxDistortionVolumes;
 
 [[vk::binding(18)]]
 ConstantBuffer<RemixFxParameters> remixFxParams;
+
+// How much of a game's light in the air reaches the air in front of the picture (rtx.airShadow): x, y = the picture, layer i =
+// the lit share of all the air before slice i, so the last layer is the whole way. Read it with remixFxAirLit().
+[[vk::binding(19)]]
+Texture3D<float> RemixFxAirShadow;
 
 // Textures an effect declares with '//! remixfx texture.<name> = ...'. The
 // runtime passes each one's index in as REMIXFX_TEX_<name> on the compiler
@@ -603,6 +609,18 @@ float remixFxBlueNoise(uint2 pixel, uint dimensionOffset = 0u) {
   const uint2 noisePixel = pixel & 127u;
   const uint layer = (cb.frameIndex + dimensionOffset) & 63u;
   return RemixFxBlueNoise.Load(int4(noisePixel, layer, 0)).r;
+}
+
+// The part of a game's light in the air that is in front of a point of the picture, with its shadows. share: the part without
+// shadows, exp(-rtx.airShadow.reach / distance), 1 in front of the sky. Without REMIXFX_INPUT_AIR_SHADOW it returns share.
+float remixFxAirLit(float2 uv, float share) {
+  if (!remixFxHasInput(REMIXFX_INPUT_AIR_SHADOW)) {
+    return share;
+  }
+  uint width, height, layers;
+  RemixFxAirShadow.GetDimensions(width, height, layers);
+  const float layer = (saturate(share) * float(layers - 1u) + 0.5f) / float(layers);
+  return RemixFxAirShadow.SampleLevel(RemixFxSceneLinearSampler, float3(uv, layer), 0.0f);
 }
 
 float2 remixFxScreenUvToNdc(float2 uv) {

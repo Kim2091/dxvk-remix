@@ -66,7 +66,7 @@
 // The runtime writes only the part of remixapi_Interface that the caller's
 // version knows. See docs/RemixApi-Migration.md, "Version and compatibility".
 #define REMIXAPI_VERSION_MAJOR 1
-#define REMIXAPI_VERSION_MINOR 21
+#define REMIXAPI_VERSION_MINOR 22
 #define REMIXAPI_VERSION_PATCH 0
 
 // The oldest version of the Remix Plus 1.x line. A caller that passes it loads on every 1.x runtime
@@ -195,9 +195,8 @@ extern "C" {
     REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPEN_PBR_EXT           = 0x4E56100A,
     // Added in 1.15.
     REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_WIND_EXT               = 0x4E56100B,
-    // 0x4E56100C (translucent animated normals, 1.16) is taken on the Fallout 4 alpha line, which shares this
-    // numbering; never give it to another struct here. See docs/RemixApi.md, "Version numbers shared with the
-    // Fallout 4 line".
+    // Added in 1.16 on the Fallout 4 line, which shares this numbering, and here in 1.22. A flat struct.
+    REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT = 0x4E56100C,
     // Added in 1.17. It holds a pointer and does not cross the bridge.
     REMIXAPI_STRUCT_TYPE_PARTICLE_BATCH_INFO                  = 0x4E560020,
     // Added in 1.17. A flat struct.
@@ -208,6 +207,9 @@ extern "C" {
     // Added in 1.21. Neither is a flat struct.
     REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT                 = 0x4E560107,
     REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT     = 0x4E560106,
+    // Added in 1.22. Flat structs.
+    REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT              = 0x4E561010,
+    REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT               = 0x4E561011,
     // NOTE: if adding a new struct, register it in 'rtx_remix_specialization.inl'
     //       and only extend this enum by appending, never adjust the order of these 
     //       as that will break backwards compatibility.
@@ -594,13 +596,14 @@ extern "C" {
   // their albedo as F0. Components are clamped to [0, 1]. Applied while rtx.hostImport.enableMaterialDielectricSpecular
   // is on. Read by a runtime whose QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...) reports revision 1 or
   // later. A flat struct (docs/api-vnext-design.md, section 3.5). Added in 1.10.
-  // Revision 2: flags (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*), 0 in revision 1.
+  // Revision 2: flags (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*), 0 in revision 1. Revision 3: LEVEL_IN_NORMAL_ALPHA.
   #define REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY 1u  // the F0 lights highlights only; reflections use at most 0.04
+  #define REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA 2u  // the F0 is multiplied by the normal texture's alpha
   typedef struct remixapi_MaterialInfoDielectricSpecularEXT {
     remixapi_StructType sType;         // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT
     void*               pNext;
-    uint32_t            bodySize;      // 24 for revisions 1 and 2
-    uint32_t            revision;      // 2
+    uint32_t            bodySize;      // 24 for revisions 1 to 3
+    uint32_t            revision;      // 3
     remixapi_Float3D    dielectricSpecular;
     uint32_t            flags;         // REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*; revision 1: 0
   } remixapi_MaterialInfoDielectricSpecularEXT;
@@ -694,6 +697,71 @@ extern "C" {
     float               thinWallThickness_value;
     remixapi_Bool       useDiffuseLayer;
   } remixapi_MaterialInfoTranslucentEXT;
+
+  // Flags of remixapi_MaterialInfoTranslucentAnimatedNormalEXT. Each set bit makes the material use its own value
+  // instead of a global setting. Other bits are reserved and must be 0.
+  // normalIntensity replaces rtx.translucentMaterial.normalIntensity.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY 0x1u
+  // primaryNormalMotion and secondaryNormalMotion replace rtx.translucentMaterial.animatedWaterPrimaryNormalMotion and
+  // rtx.translucentMaterial.animatedWaterSecondaryNormalMotion.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION           0x2u
+  // secondaryNormalScale replaces rtx.translucentMaterial.animatedWaterSecondaryNormalScale.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE  0x4u
+  // Revision 2. The material's thick medium scatters sky light back toward the viewer: over a path of length d through
+  // the medium it adds inScatterColor x sky light x (1 - T(d)), T being the medium's transmittance. The sky light is that
+  // of the scene's sky from above (sky provider, dome light or rasterized sky probe), so the scattered light follows time of
+  // day and weather and is dark where the sky is dark. No global setting is replaced: without the flag the
+  // medium only absorbs, as before.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER       0x8u
+  // Revision 2. The Fresnel reflectance seen from outside the material is multiplied by reflectionScale; the
+  // transmission becomes 1 - Fresnel x reflectionScale, so no energy is created. Without the flag the scale is 1.
+  // Above 1 the scale raises the reflectance at normal incidence (at most to 1) and keeps the curve toward a full mirror
+  // at grazing angles. Runtimes that only know [0, 1] take a larger value as 1.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE 0x10u
+  // Revision 2. Shore fade: where the first opaque surface behind a camera-visible point of the material is closer than
+  // shoreFadeDepth (world units, measured along the surface's inward geometry normal), the normal map, the reflection,
+  // the absorption and the in-scatter fade out toward that surface, by smoothstep(0, shoreFadeDepth, distance). Costs
+  // one short ray per camera-visible pixel of the material, and nothing without the flag.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE       0x20u
+  // Revision 3. Sparkle of a rippled water surface: where the rippled normal points close to one fixed direction, about
+  // 8 degrees from straight up, a camera-visible point of the surface adds sunLight x sparkleStrength x
+  // pow(dot(normal, direction), sparklePower). sunLight is what a white surface facing the sun would send back (every
+  // distant light, with the sky provider's cloud shadow), so it follows the time of day, and a point in shadow has none.
+  // It is a look, not a reflection: the glints depend neither on the view nor on the sun's position, and light nothing.
+  // Costs one shadow ray per glinting pixel and distant light, and nothing without the flag.
+  #define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE          0x40u
+
+  // Valid only if remixapi_MaterialInfo contains remixapi_MaterialInfoTranslucentEXT in its pNext chain. Per-material
+  // values for the translucent material's normal map and its animated-water layers, so that water bodies of one scene
+  // can have their own wave strength, flow and layer scale. Each value applies only while its flag is set; a field
+  // whose flag is clear is ignored and the material uses the global setting, so a zero-initialised struct has no effect.
+  // The motion and the secondary scale apply only where the animated-water path runs: the surface is in the
+  // AnimatedWater category and rtx.translucentMaterial.animatedWaterEnable is on. normalIntensity applies to every
+  // normal-mapped surface of the material. Revision 2 adds the medium's look (in-scatter, reflection scale, shore fade),
+  // for thick translucent materials such as water, and revision 3 the sparkle of its surface; each again only while its
+  // flag is set. The values reach the GPU as 16-bit floats. Read by a runtime whose
+  // QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...) reports revision 1 or later; a runtime reads the fields of the revisions it knows from a longer body and ignores the rest, and other
+  // runtimes ignore the struct. Shorter bodies (bodySize 40 for revision 1, 64 for revision 2) are read as before.
+  // A flat struct (docs/api-vnext-design.md, section 3.5). Its number is that of 1.16 on the Fallout 4 line;
+  // on this line it came with 1.22, at revision 3.
+  typedef struct remixapi_MaterialInfoTranslucentAnimatedNormalEXT {
+    remixapi_StructType sType;                    // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT
+    void*               pNext;
+    uint32_t            bodySize;                 // 40 for revision 1, 64 for revision 2, 72 for revision 3
+    uint32_t            revision;                 // 1, 2 or 3
+    uint32_t            flags;                    // REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_*
+    float               normalIntensity;          // [0, 16], the strength of the decoded normal (1 = as stored)
+    float               primaryNormalMotion[2];   // [-16, 16], UV per second of the first normal sample
+    float               secondaryNormalMotion[2]; // [-16, 16], UV per second of the second normal sample
+    float               secondaryNormalScale;     // [1/64, 64], UV scale of the second sample relative to the first
+    uint32_t            reserved;                 // 0
+    float               inScatterColor[3];        // revision 2: [0, 64] per channel, linear, multiplies the sky light
+    float               reflectionScale;          // revision 2: [0, 64], scales the Fresnel reflectance seen from outside
+    float               shoreFadeDepth;           // revision 2: [0, 65504] world units, 0 = no fade
+    uint32_t            reserved2;                // revision 2: 0
+    float               sparkleStrength;          // revision 3: [0, 64], times a white surface facing the sun, 0 = none
+    float               sparklePower;             // revision 3: [1, 65504], larger = smaller, rarer glints
+  } remixapi_MaterialInfoTranslucentAnimatedNormalEXT;
 
   typedef struct remixapi_MaterialInfoPortalEXT {
     remixapi_StructType sType;
@@ -1135,6 +1203,9 @@ extern "C" {
     REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE               = 1 << 29,
     // Hides the visible repetition of the instance's textures (rtx.hexTiling). Ignored before version 1.13.
     REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING                = 1 << 30,
+    // Lit a little from the viewer's side, as many games light their people (rtx.hostCalibration.viewerLight). Ignored
+    // before version 1.22.
+    REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT                = 1u << 31,
   } remixapi_InstanceCategoryBit;
 
   typedef uint32_t remixapi_InstanceCategoryFlags;
@@ -1294,6 +1365,27 @@ extern "C" {
     float               indirectRadianceScale;
     uint32_t            reserved;      // 0
   } remixapi_LightInfoIndirectEXT;
+
+  // Chain on the remixapi_LightInfo of a sphere light (remixapi_LightInfoSphereEXT) to shape how its light falls off, next
+  // to the lamp and far from it. On a light with a gobo the struct does nothing.
+  // Read by a runtime whose QueryStructSupport(REMIXAPI_FUNCTION_CREATE_LIGHT, ...) reports revision 1 or later;
+  // other runtimes ignore it. CreateLight, CreateLightBatched and UpdateLightDefinition read it; the 32-bit bridge does
+  // not carry it yet. A flat struct (docs/api-vnext-design.md, section 3.5). Added in 1.22.
+  typedef struct remixapi_LightInfoFalloffEXT {
+    remixapi_StructType sType;         // REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT
+    void*               pNext;
+    uint32_t            bodySize;      // 16 for revision 1
+    uint32_t            revision;      // 1
+    // Lets a strong lamp shine brighter on a surface right next to it than rtx.hostCalibration.nearLightLimit allows: that
+    // option is one value for all lights, right for a candle and far too low for a large fire. The most this light gives a
+    // surface, as radiance x pi x radius^2 / distance^2 in the light's own units. The larger of the two values counts.
+    // Without the option (0, the physical falloff) it does nothing. Finite, 0 or more.
+    float               nearLightLimit;
+    // The distance in world units at which the light is gone, for games whose lamps end at a radius of their own. The light
+    // is multiplied by (1 - (distance / reach)^4)^2: unchanged near the lamp, half as bright at 0.74 x reach. A light out
+    // of reach is not sampled either. 0 = no end. Finite, 0 or more.
+    float               reach;
+  } remixapi_LightInfoFalloffEXT;
 
   typedef struct remixapi_LightInfoRectEXT {
     remixapi_StructType            sType;
@@ -2883,6 +2975,58 @@ extern "C" {
     uint32_t            paletteBands;  // revision 2: 0 or 1 = one row, at most REMIXAPI_MAX_PALETTE_BANDS
     float               paletteRowEnd; // revision 2: the row of the last band's far edge, 0 to 1
   } remixapi_MaterialInfoMappingAlbedoEXT;
+
+  // remixapi_MaterialInfoCoverEXT::flags. Other bits are reserved and must be 0.
+  // The alpha of the vertex color scales how far the surface counts as facing the cover, so a mesh can keep the cover
+  // off some of its parts. A mesh without vertex colors has an alpha of 1.
+  #define REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA 0x1u
+
+  // Chain on remixapi_MaterialInfo, together with remixapi_MaterialInfoOpaqueEXT: a cover that settled on the surface
+  // from above, as snow, moss, dust or sand do. It lies where the surface faces up, broken up by a noise texture, and
+  // its textures are laid on in world space from above, so its pattern runs on from one mesh to the next and stays in
+  // place when the render origin moves. See docs/RemixApi.md, "Cover layer".
+  //   facing   = dot(shading normal, up) * (vertex alpha with REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA, otherwise 1)
+  //              + vertexAlphaShift * (vertex alpha - 0.5)
+  //   uv       = (dot(position, axisU), dot(position, axisV)), with the absolute world position
+  //   weight   = facing - threshold - noiseAmount * noise(uv)
+  //   coverage = smoothstep(clamp(weight / edge + 0.5, 0, 1)); an edge of 0 covers fully where weight is above 0
+  // The shading normal is the material's, with its normal map and its terrain layers. The cover then replaces the albedo,
+  // the normal and the roughness by its own where the coverage is 1, and lies as a dielectric over a metal, the detail
+  // layers, the emission, and a clear coat that the energy-conserving BSDF shades. The vertex color still multiplies the
+  // covered albedo when the material's does. The opacity, the height, the subsurface inputs, a fuzz and a clear coat of the
+  // legacy BSDF stay the material's own.
+  // The slots read their textures as the slots of the same names in remixapi_MaterialInfoMappingEXT do, noise as a scalar
+  // slot. albedo is read at uv * textureScale and multiplied by tint; without a texture the cover has the color tint.
+  // normal is read at uv * textureScale and detailNormal at uv * detailScale, and both are combined; without both the
+  // surface keeps its own normal under the cover. Their X and Y run along axisU and axisV. Without noise its value is 0.
+  // Wrap modes of the material do not apply: the cover's textures repeat.
+  // The textures must exist before the material.
+  // Returns REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS for a cover it cannot read, or without remixapi_MaterialInfoOpaqueEXT.
+  // Read by a runtime whose QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...) reports revision 1 or later;
+  // others draw the material without its cover. A flat struct (docs/api-vnext-design.md, section 3.5).
+  // Added in 1.22. Through the bridge for callers of 1.6 or later.
+  typedef struct remixapi_MaterialInfoCoverEXT {
+    remixapi_StructType  sType;         // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT
+    void*                pNext;
+    uint32_t             bodySize;      // 216 for revision 1
+    uint32_t             revision;      // 1
+    uint32_t             flags;         // REMIXAPI_MATERIAL_COVER_FLAG_*
+    float                roughness;     // the cover's perceptual roughness, 0 to 1
+    remixapi_TextureSlot albedo;
+    remixapi_TextureSlot normal;
+    remixapi_TextureSlot detailNormal;
+    remixapi_TextureSlot noise;
+    float                tint[3];       // gamma space, multiplies the albedo; all zero means (1, 1, 1)
+    float                threshold;     // the facing from which the cover lies, e.g. the cosine of the steepest slope
+    float                up[3];         // the world direction the cover settled from; all zero means the scene's up
+    float                noiseAmount;   // how much facing the noise takes away
+    float                axisU[3];      // world direction of u, times the noise tiles per world unit
+    float                edge;          // the range of weight over which the cover fades in, 0 or more
+    float                axisV[3];      // world direction of v, times the noise tiles per world unit
+    float                textureScale;  // tiles of the albedo and the normal per noise tile; 0 means 1
+    float                detailScale;   // tiles of the detail normal per noise tile; 0 means 1
+    float                vertexAlphaShift; // how much more (above 0.5) or less facing the vertex alpha adds; 0 means none
+  } remixapi_MaterialInfoCoverEXT;
 
   // A screen distortion volume: a sphere that bends the view of what is behind it, as a game's refraction or
   // heat-haze shells do. The runtime hands the volumes to RemixFX effects (docs/RemixFx.md, "Distortion volumes");

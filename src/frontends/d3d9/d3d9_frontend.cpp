@@ -1242,6 +1242,11 @@ namespace dxvk {
             rejectHandover(scene, handle, reason);
             return;
           }
+          if (replacement.loading && !replacement.keepsOriginal) {
+            // The draw is left out while its replacement is read, and tried again.
+            channel->push(handle, translator::Channel::Kind::Retry);
+            return;
+          }
           DrawCallState kept = std::move(state);
           if (kept.worldSpaceCaptureSkipped) {
             totals.skippedCaptureUpdates++;
@@ -1771,6 +1776,10 @@ namespace dxvk {
 
         // The draw thread was sent what the mods have for the meshes of copies.
         bool copyModelsSent = false;
+        // One of them was still being read (rtx.usd.loadMeshesOnDemand), so they are looked up again from time to time.
+        bool copyModelsLoading = false;
+        uint32_t copyModelsFrame = 0;
+        static constexpr uint32_t kCopyModelsInterval = 60;
         // Meshes of copies whose model the scene could not show, each logged once.
         std::unordered_set<uint64_t> loggedCopyMeshes;
 
@@ -1791,7 +1800,10 @@ namespace dxvk {
         translator::CopyModel findCopyModel(const frontend::SceneInterface& scene, const frontend::AssetKeys& keys) {
           translator::CopyModel model;
           const frontend::ReplacementQuery replacement = scene.findReplacement(keys);
-          if (replacement.keepsOriginal) {
+          if (replacement.loading) {
+            // The game's own copies are shown until it is known what takes their place.
+            copyModelsLoading = true;
+          } else if (replacement.keepsOriginal) {
             model.keepsOriginal = true;
           } else if (replacement.hasMesh) {
             model.kind = translator::CopyModel::Kind::Model;
@@ -1805,6 +1817,7 @@ namespace dxvk {
 
         // What the mods have for every mesh they replace, whether the game draws it or not.
         std::shared_ptr<const translator::CopyModels> findCopyModels(const frontend::SceneInterface& scene) {
+          copyModelsLoading = false;
           std::vector<uint64_t> meshes;
           scene.collectReplacedMeshes(meshes);
           auto found = std::make_shared<translator::CopyModels>();
@@ -1913,7 +1926,9 @@ namespace dxvk {
           // The models go ahead of the releases below, since a draw that is prepared again needs to know that there are any.
           if (!D3D9Rtx::WorldSpaceCapture::replaceTableCopies() && !D3D9Rtx::WorldSpaceCapture::placeMeshReplacements()) {
             copyModelsSent = false;
-          } else if (!copyModelsSent || modsChanged || (events & frontend::kSceneEventTranslationInvalid) != 0) {
+          } else if (!copyModelsSent || modsChanged || (events & frontend::kSceneEventTranslationInvalid) != 0 ||
+                     (copyModelsLoading && frame - copyModelsFrame >= kCopyModelsInterval)) {
+            copyModelsFrame = frame;
             channel->sendCopyModels(findCopyModels(sceneInterface));
             copyModelsSent = true;
           }

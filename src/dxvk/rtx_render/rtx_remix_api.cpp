@@ -834,6 +834,13 @@ namespace {
         bool normalsRgbTangentSpace = false;
       };
       std::shared_ptr<const TerrainLayers> terrainLayers;
+
+      // remixapi_MaterialInfoCoverEXT, with its textures still unresolved.
+      struct Cover {
+        std::filesystem::path textures[MaterialCoverData::kTextureCount];
+        MaterialCoverData::Values values;
+      };
+      std::shared_ptr<const Cover> cover;
     };
 
     // Copies remixapi_MaterialInfoTerrainLayersEXT out of an opaque material's chain.
@@ -936,20 +943,28 @@ namespace {
     // The textures of a material description (remixapi_MaterialInfoMappingEXT) replace the material's own fields.
     // The material names them by hash, as it names any API texture.
     void applyMapping(PreloadSource& preload, const remix_material::Plan& plan) {
-      const auto hashPath = [](uint64_t hash) {
-        char text[32];
-        std::snprintf(text, sizeof(text), "0x%016llx", static_cast<unsigned long long>(hash));
-        return std::filesystem::path(text);
-      };
       std::filesystem::path* const fields[remix_material::kOutputCount] = {
         &preload.albedoTexture, &preload.normalTexture, &preload.roughnessTexture, &preload.metallicTexture,
         &preload.emissiveTexture, &preload.heightTexture,
       };
       for (uint32_t output = 0; output < remix_material::kOutputCount; ++output) {
         if (plan.textures[output] != 0) {
-          *fields[output] = hashPath(plan.textures[output]);
+          *fields[output] = textureHashPath(plan.textures[output]);
         }
       }
+    }
+
+    // Gives the material its cover (remixapi_MaterialInfoCoverEXT), with the textures that the plan chose for it.
+    void applyCover(PreloadSource& preload, const remix_material::Plan& plan, const MaterialCoverData::Values& values) {
+      auto cover = std::make_shared<PreloadSource::Cover>();
+      for (uint32_t i = 0; i < MaterialCoverData::kTextureCount; ++i) {
+        const uint64_t hash = plan.textures[remix_material::kCoverOutputs + i];
+        if (hash != 0) {
+          cover->textures[i] = textureHashPath(hash);
+        }
+      }
+      cover->values = values;
+      preload.cover = std::move(cover);
     }
 
     MaterialData toRtMaterialFinalized(dxvk::DxvkContext& ctx, const MaterialData& materialWithoutPreload, const PreloadSource& preload) {
@@ -1043,6 +1058,7 @@ namespace {
           src.getTextureRotation(),
           src.getDielectricSpecular(),
           src.getDielectricSpecularDirectOnly(),
+          src.getDielectricSpecularInNormalAlpha(),
           src.getSpecularOcclusionConstant(),
           src.getSpecularOcclusionStrength(),
           src.getBsdfModel(),
@@ -1061,7 +1077,7 @@ namespace {
           src.getFuzzRoughness(),
           src.getThinFilmIor()
         };
-        if (src.getLayers().isSet() || preload.terrainLayers != nullptr) {
+        if (src.getLayers().isSet() || preload.terrainLayers != nullptr || preload.cover != nullptr) {
           OpaqueMaterialLayers layers = src.getLayers();
           layers.detailNormalTexture = preloadTexture(preload.detailNormalTexture);
           layers.layerMaskTexture = preloadTexture(preload.layerMaskTexture);
@@ -1081,6 +1097,14 @@ namespace {
             terrain->weightUvOffset = source.weightUvOffset;
             terrain->normalsRgbTangentSpace = source.normalsRgbTangentSpace;
             layers.terrainLayers = std::move(terrain);
+          }
+          if (preload.cover != nullptr) {
+            auto cover = std::make_shared<MaterialCoverData>();
+            for (uint32_t i = 0; i < MaterialCoverData::kTextureCount; ++i) {
+              cover->textures[i] = preloadTexture(preload.cover->textures[i]);
+            }
+            cover->values = preload.cover->values;
+            layers.cover = std::move(cover);
           }
           opaque.setLayers(layers);
         }
@@ -1113,7 +1137,19 @@ namespace {
           src.getTextureScrollAngle(),
           src.getTextureScale(),
           src.getTextureOffset(),
-          src.getTextureRotation()
+          src.getTextureRotation(),
+          src.getAnimatedNormalFlags(),
+          src.getAnimatedNormalIntensity(),
+          src.getAnimatedNormalPrimaryMotionU(),
+          src.getAnimatedNormalPrimaryMotionV(),
+          src.getAnimatedNormalSecondaryMotionU(),
+          src.getAnimatedNormalSecondaryMotionV(),
+          src.getAnimatedNormalSecondaryScale(),
+          src.getInScatterColor(),
+          src.getReflectionScale(),
+          src.getShoreFadeDepth(),
+          src.getSparkleStrength(),
+          src.getSparklePower()
         } };
       }
       case MaterialDataType::RayPortal:
@@ -1173,6 +1209,80 @@ namespace {
       }
       layers.sanitize();
       return layers;
+    }
+
+    // The per-material values of remixapi_MaterialInfoTranslucentAnimatedNormalEXT as the material keeps them.
+    // A value whose flag is clear, or which is not finite, keeps its default and its flag stays clear, so the material
+    // and its key are the same as without the struct.
+    struct TranslucentAnimatedNormal {
+      uint8_t flags = 0;
+      float intensity = 1.f;
+      float primaryMotion[2] = { 0.f, 0.f };
+      float secondaryMotion[2] = { 0.f, 0.f };
+      float secondaryScale = 1.f;
+      // Revision 2.
+      dxvk::Vector3 inScatterColor = dxvk::Vector3(0.f);
+      float reflectionScale = 1.f;
+      float shoreFadeDepth = 0.f;
+      // Revision 3.
+      float sparkleStrength = 0.f;
+      float sparklePower = 1.f;
+    };
+
+    TranslucentAnimatedNormal toTranslucentAnimatedNormal(const remixapi_MaterialInfo& info) {
+      TranslucentAnimatedNormal out;
+      const remixapi_MaterialInfoTranslucentAnimatedNormalEXT* ext =
+        dxvk::remix_material::findTranslucentAnimatedNormal(info.pNext);
+      if (ext == nullptr) {
+        return out;
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY) != 0 && std::isfinite(ext->normalIntensity)) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY;
+        out.intensity = ext->normalIntensity;
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION) != 0 &&
+          std::isfinite(ext->primaryNormalMotion[0]) && std::isfinite(ext->primaryNormalMotion[1]) &&
+          std::isfinite(ext->secondaryNormalMotion[0]) && std::isfinite(ext->secondaryNormalMotion[1])) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION;
+        out.primaryMotion[0] = ext->primaryNormalMotion[0];
+        out.primaryMotion[1] = ext->primaryNormalMotion[1];
+        out.secondaryMotion[0] = ext->secondaryNormalMotion[0];
+        out.secondaryMotion[1] = ext->secondaryNormalMotion[1];
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE) != 0 && std::isfinite(ext->secondaryNormalScale)) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE;
+        out.secondaryScale = ext->secondaryNormalScale;
+      }
+      // The revision 2 fields exist only in a revision 2 body; a revision 1 body ends before them.
+      if (!dxvk::remix_material::translucentAnimatedNormalHasRevision2(*ext)) {
+        return out;
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER) != 0 &&
+          std::isfinite(ext->inScatterColor[0]) && std::isfinite(ext->inScatterColor[1]) && std::isfinite(ext->inScatterColor[2])) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER;
+        out.inScatterColor = dxvk::Vector3(ext->inScatterColor[0], ext->inScatterColor[1], ext->inScatterColor[2]);
+      }
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE) != 0 && std::isfinite(ext->reflectionScale)) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE;
+        out.reflectionScale = ext->reflectionScale;
+      }
+      // A depth of 0 fades nothing, so the flag stays clear and the shader traces no ray.
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE) != 0 && std::isfinite(ext->shoreFadeDepth) &&
+          ext->shoreFadeDepth > 0.f) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE;
+        out.shoreFadeDepth = ext->shoreFadeDepth;
+      }
+      if (!dxvk::remix_material::translucentAnimatedNormalHasRevision3(*ext)) {
+        return out;
+      }
+      // A strength of 0 adds nothing, so the flag stays clear.
+      if ((ext->flags & REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE) != 0 && std::isfinite(ext->sparkleStrength) &&
+          std::isfinite(ext->sparklePower) && ext->sparkleStrength > 0.f) {
+        out.flags |= TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE;
+        out.sparkleStrength = ext->sparkleStrength;
+        out.sparklePower = ext->sparklePower;
+      }
+      return out;
     }
 
     // mappingTint: the albedo tint of a material description (remixapi_MaterialInfoMappingEXT), which multiplies the
@@ -1289,6 +1399,8 @@ namespace {
           extDielectricSpecular ? tovec3(extDielectricSpecular->dielectricSpecular) : Vector3{ 0.f, 0.f, 0.f },
           extDielectricSpecular != nullptr && extDielectricSpecular->revision >= 2 &&
             (extDielectricSpecular->flags & REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY) != 0,
+          extDielectricSpecular != nullptr && extDielectricSpecular->revision >= 3 &&
+            (extDielectricSpecular->flags & REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA) != 0,
           // Specular occlusion. 0 in the struct means 1, so a zero-initialized struct has no effect.
           extSpecularOcclusion && extSpecularOcclusion->occlusionConstant > 0.f ? extSpecularOcclusion->occlusionConstant : 1.f,
           extSpecularOcclusion && extSpecularOcclusion->strength > 0.f ? extSpecularOcclusion->strength : 1.f,
@@ -1318,6 +1430,7 @@ namespace {
         return MaterialData { opaque };
       }
       if (auto extTranslucent = pnext::find<remixapi_MaterialInfoTranslucentEXT>(&info)) {
+        const TranslucentAnimatedNormal animatedNormal = toTranslucentAnimatedNormal(info);
         return MaterialData { TranslucentMaterialData {
           {},
           {},
@@ -1343,6 +1456,18 @@ namespace {
           textureScale,
           textureOffset,
           textureRotation,
+          animatedNormal.flags,
+          animatedNormal.intensity,
+          animatedNormal.primaryMotion[0],
+          animatedNormal.primaryMotion[1],
+          animatedNormal.secondaryMotion[0],
+          animatedNormal.secondaryMotion[1],
+          animatedNormal.secondaryScale,
+          animatedNormal.inScatterColor,
+          animatedNormal.reflectionScale,
+          animatedNormal.shoreFadeDepth,
+          animatedNormal.sparkleStrength,
+          animatedNormal.sparklePower,
         } };
       }
       if (auto extPortal = pnext::find<remixapi_MaterialInfoPortalEXT>(&info)) {
@@ -1589,6 +1714,11 @@ namespace {
             return {};
           }
         }
+        if (const remixapi_LightInfoFalloffEXT* falloff = remix_light::findFalloff(info.pNext)) {
+          if (!remix_light::applyFalloff(*light, *falloff)) {
+            return {};
+          }
+        }
       }
       return light;
     }
@@ -1635,8 +1765,9 @@ namespace {
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE)         { result.set(InstanceCategories::HighlightHostile); }
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE)               { result.set(InstanceCategories::HeatSource); }
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING)                { result.set(InstanceCategories::HexTiling); }
+      if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT)                { result.set(InstanceCategories::ViewerLit); }
       
-      static_assert((int)InstanceCategories::Count == 28, "Instance categories changed, please update Remix SDK");
+      static_assert((int)InstanceCategories::Count == 29, "Instance categories changed, please update Remix SDK");
       return result;
     }
 
@@ -2220,6 +2351,18 @@ namespace {
       bytes(&openPbr->bodySize, sizeof(*openPbr) - offsetof(remixapi_MaterialInfoOpenPbrEXT, bodySize));
     }
 
+    if (const remixapi_MaterialInfoCoverEXT* cover = dxvk::remix_material::findCover(info.pNext)) {
+      pod(cover->sType);
+      bytes(&cover->bodySize, sizeof(*cover) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize));
+    }
+
+    if (const remixapi_MaterialInfoTranslucentAnimatedNormalEXT* animatedNormal =
+          dxvk::remix_material::findTranslucentAnimatedNormal(info.pNext)) {
+      pod(animatedNormal->sType);
+      // Only the body the caller passed: a 40-byte revision 1 body has no revision 2 fields.
+      bytes(&animatedNormal->bodySize, dxvk::remix_material::translucentAnimatedNormalKnownBodySize(*animatedNormal));
+    }
+
     if (const remixapi_AssetKeyEXT* assetKey = findAssetKey(info.pNext)) {
       pod(assetKey->sType);
       pod(assetKey->key);
@@ -2270,6 +2413,22 @@ namespace {
                            "The recording replays those materials with their own fields.");
       }
     }
+    const remixapi_MaterialInfoCoverEXT* cover = dxvk::remix_material::findCover(info->pNext);
+    dxvk::MaterialCoverData::Values coverValues;
+    if (cover != nullptr) {
+      if (pnext::find<remixapi_MaterialInfoOpaqueEXT>(info) == nullptr) {
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      }
+      const remixapi_ErrorCode status = dxvk::remix_material::addCover(*cover, info->hash, plan, coverValues);
+      if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
+        return status;
+      }
+      static std::atomic<bool> s_coverWarned { false };
+      if (dxvk::ApiRecorder::shouldRecord() && !s_coverWarned.exchange(true)) {
+        dxvk::Logger::warn("[ApiRecord] Material covers (remixapi_MaterialInfoCoverEXT) are not recorded. "
+                           "The recording replays those materials without their cover.");
+      }
+    }
 
     const uint64_t digest = materialDigest(*info);
 
@@ -2295,6 +2454,9 @@ namespace {
     auto preload = convert::makePreloadSource(*info);
     if (mapping != nullptr) {
       convert::applyMapping(preload, plan);
+    }
+    if (cover != nullptr) {
+      convert::applyCover(preload, plan, coverValues);
     }
     // The mapping's textures are made before the material that names them, and a material made again drops the ones
     // it made before.
@@ -2447,6 +2609,7 @@ namespace {
     bool blendIndexFixed = false;
     const bool refreshInPlace = refreshGeometry && dxvk::RtxOptions::HostImport::refreshGeometryInPlace();
     const bool deviceLocalStatic = dxvk::RtxOptions::HostImport::deviceLocalStaticMeshes();
+    const bool compareShape = refreshGeometry && dxvk::RtxOptions::HostImport::keepBlasOnContentRefresh();
 
     for (size_t i = 0; i < info->surfaces_count && info->surfaces_values != nullptr; i++) {
       const remixapi_MeshInfoSurfaceTriangles& src = info->surfaces_values[i];
@@ -2650,6 +2813,13 @@ namespace {
         dst.hashes[dxvk::HashComponents::GeometryDescriptor] = hack_getNextGeomHash();
         dst.hashes[dxvk::HashComponents::VertexLayout] = hack_getNextGeomHash();
         dst.hashes.precombine();
+        if (compareShape && !src.skinning_hasvalue) {
+          constexpr size_t kShapeBytes = offsetof(remixapi_HardcodedVertex, texcoord);
+          static_assert(offsetof(remixapi_HardcodedVertex, position) == 0 &&
+                        offsetof(remixapi_HardcodedVertex, normal) + sizeof(remixapi_HardcodedVertex::normal) == kShapeBytes);
+          dst.shapeHash = dxvk::mesh_refresh::shapeHash(src.vertices_values, sizeof(remixapi_HardcodedVertex), kShapeBytes,
+                                                        src.vertices_count, src.indices_values, src.indices_count);
+        }
       }
       allocatedSurfaces.push_back(std::move(dst));
     }
