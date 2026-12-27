@@ -458,8 +458,15 @@ namespace dxvk {
           throw DxvkError("Compressed data blobs are not supported for CPU readback.");
         }
 
+        // The caller copies the size the package declares for the level, which the blob must cover.
+        if (blobDesc->size < declaredSize(level)) {
+          throw DxvkError("Packaged asset data is shorter than its declared size.");
+        }
+
         std::vector<uint8_t> data(blobDesc->size);
-        m_package->readDataBlob(blobIdx, data.data(), data.size());
+        if (m_package->readDataBlob(blobIdx, data.data(), data.size()) != data.size()) {
+          throw DxvkError("Unable to read asset data from the package.");
+        }
 
         const auto [insertedIterator, insertionSuccessful] = m_data.try_emplace(blobIdx, std::move(data));
 
@@ -503,6 +510,18 @@ namespace dxvk {
     }
 
   private:
+    // Bytes of one layer of a mip level, or of the whole buffer.
+    size_t declaredSize(int level) const {
+      if (type() == AssetType::Buffer) {
+        return m_info.extent.width;
+      }
+
+      const DxvkFormatInfo* formatInfo = imageFormatInfo(m_info.format);
+      const VkExtent3D blockCount =
+        util::computeBlockCount(util::computeMipLevelExtent(m_info.extent, level), formatInfo->blockSize);
+      return size_t(formatInfo->elementSize) * util::flattenImageExtent(blockCount);
+    }
+
     uint32_t getBlobIndex(int       layer,
                           int       face,
                           int       level) const {

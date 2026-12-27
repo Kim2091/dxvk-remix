@@ -29,6 +29,43 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Skin light rays that hit nothing no longer look up a surface
+A subsurface ray that missed still read a surface and its material with an invalid number, and the result was thrown away. It ends right away now. The picture is meant to stay the same.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### RTX IO waits for its reads when the game closes
+With `rtx.io.enabled` on, closing the game while textures were still loading took RTX IO away under the running reads. It waits for them now, and later requests are refused. RTX IO is off by default.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### The automatic graphics preset looks at the card in use
+On a PC with two NVIDIA cards the automatic preset (`rtx.graphicsPreset` on Auto) was picked for the first card, also when the game runs on the other one. It is picked for the card that renders now. If that card cannot be told apart, the first one still decides, and the log says so.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Neural radiance cache: path data follows the render resolution
+With `rtx.neuralRadianceCache.includeDirectLighting` off, one image of the neural radiance cache kept its old size after a change of the resolution or the upscaler mode. After a change to a larger picture, part of it had no path data. The image is made again now. The option is on by default, and then nothing changes.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### The bridge server checks its launch arguments
+Starting the 64-bit bridge program by hand, without the arguments a game passes, could crash it. It writes a line to its log and closes now, also for an incomplete id.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### A damaged or cut-off mod package is noticed
+Reading a texture from a package ignored how much was read, so a package that was cut off or damaged gave black or wrong textures without a word. Such a texture now fails with a line in the log, and keeps the detail it already has. Two threads that read from the same package at the same time no longer get each other's data.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### DLSS frame generation stops at a failed swap chain image
+With more than one generated frame, a failed swap chain image (resizing the window, switching away from the game) could be followed by a successful one, and the next generated frame was then recorded into a command list that had just been reset. That could crash or hang the game. The loop ends at the first failure now.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-26
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
