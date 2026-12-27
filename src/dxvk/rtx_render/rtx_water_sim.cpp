@@ -489,6 +489,8 @@ namespace dxvk {
 
   void RtxWaterSim::update(RtxContext* ctx, bool sceneHasWater) {
     m_active = false;
+    m_previousShown = m_shown;
+    m_shown = false;
     if (!enable()) {
       // The images go, so that the waves start flat again when the simulation is switched back on. Disturbances that came
       // before would be stale by then.
@@ -707,6 +709,7 @@ namespace dxvk {
 
   void RtxWaterSim::bindSurfaceResources(RtxContext* ctx, uint32_t sludgeWaterMaterialIndex) {
     assert(m_active && m_display.isValid());
+    m_shown = true;
     if (m_surfaceConstants == nullptr) {
       DxvkBufferCreateInfo info;
       info.size = sizeof(WaterSimArgs);
@@ -746,7 +749,9 @@ namespace dxvk {
 
   void RtxWaterSim::showImguiSettings() {
     RemixGui::Checkbox("Enable", &enableObject());
-    ImGui::TextWrapped(m_active ? "Running." : !enable() ? "Off." : "Not running: no animated water or sludge in the scene, or its shaders are still compiling.");
+    ImGui::TextWrapped(m_active && m_previousShown ? "Running."
+      : m_active ? "The waves run, but the water is drawn flat: its shaders are still compiling, or this render mode cannot show the waves (see the guide)."
+      : !enable() ? "Off." : "Not running: no animated water or sludge in the scene, or its shaders are still compiling.");
 
     RemixGui::Separator();
     RemixGui::DragInt("Resolution", &resolutionObject(), 1.f, 64, 2048, "%d", ImGuiSliderFlags_AlwaysClamp);

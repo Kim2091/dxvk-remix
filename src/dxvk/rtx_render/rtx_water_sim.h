@@ -172,6 +172,9 @@ namespace dxvk {
     uint32_t m_latestState = 0;
 
     bool m_active = false;
+    // Whether the G-buffer pass of this and of the previous frame read the simulated surface, for the menu.
+    bool m_shown = false;
+    bool m_previousShown = false;
     bool m_hasOrigin = false;
     int m_originX = 0;
     int m_originY = 0;
