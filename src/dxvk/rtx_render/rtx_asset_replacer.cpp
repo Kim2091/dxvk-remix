@@ -33,6 +33,18 @@
 
 namespace dxvk {
 
+namespace {
+  // Returns a mod's replacement for a mesh. The first lookup of one that has not been read yet asks for its geometry.
+  std::shared_ptr<const ReplacementBucket> findMesh(Mod& mod, XXH64_hash_t hash) {
+    std::shared_ptr<const ReplacementBucket> bucket = mod.replacements().get<AssetReplacement::eMesh>(hash);
+    if (bucket != nullptr && bucket->isUnread() && !bucket->isRequested) {
+      bucket->isRequested = true;
+      mod.requestMesh(hash, bucket);
+    }
+    return bucket;
+  }
+}
+
 // Each lookup asks the winner of a clash on the hash first, then walks the mods from the highest
 // precedence down. See documentation/RemixModOrder.md, "Precedence".
 void AssetReplacer::getGlobalGraphs(std::vector<AssetReplacements::GlobalGraph>& out) {
@@ -58,14 +70,14 @@ std::shared_ptr<const ReplacementBucket> AssetReplacer::getReplacementsForMesh(X
   }
 
   if (Mod* winner = m_modManager.clashWinner(ModAssetKind::Mesh, hash)) {
-    if (auto replacement = winner->replacements().get<AssetReplacement::eMesh>(hash)) {
+    if (auto replacement = findMesh(*winner, hash)) {
       return replacement;
     }
   }
 
   const auto& mods = m_modManager.mods();
   for (auto mod = mods.rbegin(); mod != mods.rend(); ++mod) {
-    if (auto replacement = (*mod)->replacements().get<AssetReplacement::eMesh>(hash)) {
+    if (auto replacement = findMesh(**mod, hash)) {
       return replacement;
     }
   }

@@ -57,7 +57,14 @@ namespace lss {
       }
 
       size_t offset = size * index;
-      memcpy((void*) value, &m_buffer[0] + offset, size);
+      const uint8_t* pSource = &m_buffer[0] + offset;
+
+      // Nearly every attribute has two or three floats, and a copy of a constant size needs no call.
+      switch (size) {
+      case sizeof(float) * 3: memcpy(value, pSource, sizeof(float) * 3); break;
+      case sizeof(float) * 2: memcpy(value, pSource, sizeof(float) * 2); break;
+      default: memcpy(value, pSource, size); break;
+      }
 
       return true;
     }
@@ -153,6 +160,10 @@ namespace lss {
     size_t m_elementSize;
     static pxr::VtValue triangulate(pxr::VtValue const& value, UsdMeshUtil& meshUtil, size_t elementSize) {
       const pxr::VtArray<int>& buffer = value.UncheckedGet<pxr::VtArray<int>>();
+      // The values of a plain triangle list are in the right order already.
+      if (meshUtil.IsPlainTriangleList(buffer.size())) {
+        return value;
+      }
       pxr::VtValue triangulated;
       if (!meshUtil.ComputeTriangulatedFaceVaryingPrimvar(buffer.cdata(), buffer.size(), elementSize, &triangulated)) {
         throw dxvk::DxvkError("Could not triangulate face-varying data primvar");

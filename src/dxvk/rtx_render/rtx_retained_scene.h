@@ -117,7 +117,7 @@ namespace dxvk {
     // frame(), and queues its result for takeFeedback (frontend::SceneInterface::buildInstance).
     void buildNow(const Rc<DxvkContext>& ctx, uint64_t handle, ExternalDrawState&& state);
     // The feedback queue of frontend-resolved entries: buildNow's results, and Released for an entry a later build
-    // rejected.
+    // rejected or whose mesh replacement has been read since.
     void takeFeedback(std::vector<frontend::InstanceFeedback>& out);
     // Queues feedback for a description the scene did not build, such as one the input checks rejected.
     void pushFeedback(const frontend::InstanceFeedback& feedback) { m_feedback.push_back(feedback); }
@@ -317,6 +317,9 @@ namespace dxvk {
     uint32_t m_rejected = 0;                      // frontend-resolved entries rejected (total)
     size_t m_frontendEntries = 0;
     std::vector<frontend::InstanceFeedback> m_feedback;
+    // Entries buildNow expanded from a bucket that was not read yet, which holds only the original mesh.
+    std::vector<std::pair<uint64_t, std::shared_ptr<const ReplacementBucket>>> m_unreadExpansions;
+    void releaseReadExpansions();
     bool m_buildingNow = false;                   // buildNow's build: its result is queued by buildNow
     uint64_t m_eventsClearEpoch = ~0ull;          // takeSceneEvents
     uint64_t m_eventsAssetEpoch = ~0ull;

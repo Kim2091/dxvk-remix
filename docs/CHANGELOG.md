@@ -205,6 +205,16 @@ A captured mesh is turned into world-space triangles, so it has no place of its 
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 - Tests: `test_mesh_place.cpp`, `test_table_copies.cpp`.
 
+### Replacement meshes can be read when they are first drawn
+All meshes of a mod are read at the start, also those that never come into the picture: a mod with 2,565 meshes and 77.7 million triangles took 20.5 seconds and 3 GB of system memory. With the new option the start only notes which meshes a mod replaces. The first draw of one asks for it, two to six threads read, and the mesh appears once it and its color texture are there. Until then the draw is left out. It is not shown with the game's own mesh, unless the mod keeps that or the wait gets longer than the time limit. Materials, lights and replacements without geometry are still read at the start, and so is everything with `rtx.initializer.asyncAssetLoading` off.
+- Options: added `rtx.usd.loadMeshesOnDemand` (default off) and `rtx.usd.loadMeshesOnDemandTimeLimit` (default 5 seconds, only used with it), in the developer menu under Enhancements.
+- Where Remix places replacements for the copies a D3D9 game draws from a table, it has to know all of them, so there all meshes are read in the background right after the start. The game's own copies are shown until then.
+- Without the option, reading takes less time too: equal vertices are found with a flat table instead of a hash map (4.9 instead of 10 to 12.4 ms for 250,632 triangles, measured alone), meshes that hold triangles already skip the triangulation, and a mesh with subsets that is used twice is read once.
+- A replacement of which no mesh can be read leaves the game's mesh in place. Before, nothing was drawn there.
+- A reload reads the meshes that are in use again at once, and the others when they are drawn. Meshes that are no longer drawn stay in system memory.
+- Log: `[ModMeshes] <mod>: N meshes with T triangles read in X ms, M MB in system memory` after a load. With the option also how many meshes are known at the start, and at most one line every 10 seconds on what was read since.
+- Commits: the commit that adds this entry.
+
 ### Mesh replacements follow the colours of the game's variants
 A game can draw one mesh in several colours that differ only in the vertices. One replacement for all of them now takes the colour of each variant. A replacement can also use its own vertex colours, and plants can differ a little from place to place.
 - Options: added `rtx.replacementMeshVertexColor` and `rtx.replacementFoliageColorVariation` (0).

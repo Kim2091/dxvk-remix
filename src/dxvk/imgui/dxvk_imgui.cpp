@@ -3638,6 +3638,11 @@ namespace dxvk {
     RemixGui::Checkbox("  Reload on any usd file change", &UsdMod::watchDependenciesObject());
     ImGui::EndDisabled();
 
+    RemixGui::Checkbox("Read meshes when they are first drawn (from the next reload or start)", &UsdMod::loadMeshesOnDemandObject());
+    ImGui::BeginDisabled(!UsdMod::loadMeshesOnDemand());
+    RemixGui::DragFloat("Show the game's mesh after (seconds)", &UsdMod::loadMeshesOnDemandTimeLimitObject(), 0.1f, 0.f, 60.f, "%.1f");
+    ImGui::EndDisabled();
+
     if (!states.empty() && RemixGui::CollapsingHeader("Mod Conflicts", collapsingHeaderClosedFlags)) {
       ImGui::Indent();
       showModConflicts(replacer->getModConflictReport());

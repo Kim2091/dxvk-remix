@@ -208,6 +208,10 @@ exe = executable('test_pending_slot_queues',  files('test_pending_slot_queues.cp
 test('test_pending_slot_queues', exe, env: test_env)
 tests += exe
 
+exe = executable('test_vertex_welder',  files('test_vertex_welder.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_vertex_welder', exe, env: test_env)
+tests += exe
+
 exe = executable('test_memory_block_reuse',  files('test_memory_block_reuse.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_memory_block_reuse', exe, env: test_env)
 tests += exe

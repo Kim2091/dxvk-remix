@@ -26,6 +26,8 @@
 
 #include "usd_mesh_util.h"
 
+#include <algorithm>
+
 #include "usd_include_begin.h"
 #include <pxr/base/gf/vec3i.h>
 #include <pxr/base/gf/vec2f.h>
@@ -265,6 +267,14 @@ namespace lss {
     }
 
     *triangulated = results;
+  }
+
+  bool UsdMeshUtil::IsPlainTriangleList(size_t numElements) const {
+    if (m_orientation != TfToken("rightHanded") || !m_holeIndices.empty() || numElements < m_faceVertexCounts.size() * 3) {
+      return false;
+    }
+    const int* pCounts = m_faceVertexCounts.cdata();
+    return std::all_of(pCounts, pCounts + m_faceVertexCounts.size(), [](int count) { return count == 3; });
   }
 
   bool UsdMeshUtil::ComputeTriangulatedFaceVaryingPrimvar(void const* source,
