@@ -1006,6 +1006,10 @@ namespace dxvk {
         m_common->metaRasterParticles().dispatch(*this, m_state, rtOutput);
         recordGpuStageTiming("RasterParticles");
 
+        // The shadow in a game's light in the air, for the effects of the post-processing stack.
+        m_common->metaAirShadow().dispatch(*this, rtOutput);
+        recordGpuStageTiming("AirShadow");
+
         // Final output pass converts the linear post-tonemap LDR image to sRGB and applies
         // dithering as the very last step. SRGB conversion is suppressed for screenshot
         // captures (WAR for TREX-553: NVTT implicitly applies sRGB during dds->png conversion

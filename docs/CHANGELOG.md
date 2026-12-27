@@ -78,6 +78,12 @@ Games light their rooms with a light that has no source, a colour per direction 
 - Commits: the commit that adds this entry.
 - Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "Rooms"
 
+### A shadow for a game's own light in the air
+Some games draw light beams in the air as a color of their own, and an effect that repeats them shone through walls. A host can now give the direction of that light, and the runtime traces shadow rays through a coarse grid in front of the camera: 64 x 36 cells and 12 slices, joined with the frames before. Effects read it as `RemixFxAirShadow` with `remixFxAirLit`. Nothing is traced until a host sets a reach.
+- Options: added `rtx.airShadow.direction`, `rtx.airShadow.reach` (0 = off), `rtx.airShadow.rayLengthMeters` (400), `rtx.airShadow.newShare` (0.08).
+- Commits: the commit that adds this entry.
+- Docs: [RemixFx.md](RemixFx.md), "Light in the air"
+
 ### Terrain layers read gloss from normal maps that load late
 Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
 - Options: none.

@@ -5547,6 +5547,8 @@ namespace dxvk {
 
       common->metaRasterParticles().showImguiSettings();
 
+      common->metaAirShadow().showImguiSettings();
+
       ImGui::Unindent();
     }
 
