@@ -336,7 +336,7 @@ A cut-out surface can pass a share of the light that falls on it to its other si
 - Commits: 1954ee1e7e7, 3ece05e3ce4.
 
 ### The light meter: a held exposure, glowing effects, haze and very dark scenes
-Five options for the Halo Meter, all neutral by default. They are for games with a day and a night, and for games whose effects follow the exposure (`rtx.hostCalibration.emissiveBlendMinDisplayLevel`).
+Five options for the Halo Meter, all neutral by default. They are for games with a day and a night, and for games whose effects follow the exposure (`rtx.hostCalibration.emissiveBlendsFollowExposure`).
 - `rtx.autoExposure.halo.holdMaxStops` (default 0 = no limit): the meter holds the exposure while almost only sky is in view. Waiting from night to noon with the camera up kept the night's exposure, and everything turned white. With this, a bright sky limits how far a held exposure may be off.
 - `rtx.autoExposure.halo.excludeGlowBeforeSky` and `excludeGlowBeforeSurfaces` (default off): the glow of effects in front of the sky or of a surface no longer counts as light. An aurora that fills the view could drive the exposure to its floor, and bright clouds on a mountain made the landscape about a stop darker.
 - `rtx.autoExposure.halo.excludeHaze` (default off, needs `excludeGlowBeforeSurfaces` and the v3 haze): the meter divides each pixel by the albedo of its surface, so haze in front of a dark tree counted as several times the light it is and misty views came out too dark, about half a stop at noon and three stops with the sun at the horizon. The composite pass now stores the haze of each surface pixel for the meter to take off.

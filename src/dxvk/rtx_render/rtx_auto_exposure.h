@@ -174,12 +174,12 @@ namespace dxvk {
                "0 = no limit, 2 suits a game with a day and a night. Range 0 to 16.");
     RTX_OPTION("rtx.autoExposure.halo", bool, excludeGlowBeforeSky, false,
                "Halo Meter: leaves out the glow of effects in front of the sky, such as auroras. Needs a sky provider "
-               "(NUMOS). With rtx.hostCalibration.emissiveBlendMinDisplayLevel that glow follows the exposure, so an "
+               "(NUMOS). With rtx.hostCalibration.emissiveBlendsFollowExposure that glow follows the exposure, so an "
                "effect that fills the view would otherwise drive the exposure to its floor.");
     RTX_OPTION("rtx.autoExposure.halo", bool, excludeGlowBeforeSurfaces, false,
                "Halo Meter: leaves out the glow of effects in front of surfaces as well, such as clouds on a mountain or a "
                "fire. A pixel counts only for what the surface behind the effect adds. Turn it on for a game whose effects "
-               "follow the exposure (rtx.hostCalibration.emissiveBlendMinDisplayLevel): bright clouds would otherwise "
+               "follow the exposure (rtx.hostCalibration.emissiveBlendsFollowExposure): bright clouds would otherwise "
                "darken the landscape around them. Needs a sky provider (NUMOS).");
     RTX_OPTION("rtx.autoExposure.halo", bool, excludeHaze, false,
                "Halo Meter: leaves out the haze and the clouds in front of surfaces, so the exposure goes by the light on the "

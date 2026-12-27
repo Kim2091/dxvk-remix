@@ -171,7 +171,7 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
     const float primaryLinearViewZ = PrimaryLinearViewZ[gbufferPixel];
     const bool primaryMiss = primaryLinearViewZ == cb.primaryMissLinearViewZ;
 
-    // Effects in front of the sky are left out. With rtx.hostCalibration.emissiveBlendMinDisplayLevel their glow follows
+    // Effects in front of the sky are left out. With rtx.hostCalibration.emissiveBlendsFollowExposure their glow follows
     // the exposure, so one that fills the view (an aurora, a sky made of effects) would drive the exposure to its floor.
     if (primaryMiss && cb.excludeGlowBeforeSky != 0 && (uint(SharedFlags[gbufferPixel]) & kGeometryFlagsPsr) == 0)
     {
