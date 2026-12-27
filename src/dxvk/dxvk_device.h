@@ -694,6 +694,13 @@ namespace dxvk {
       ++m_d3d9DeviceCount;
     }
 
+    // Notes that a D3D11 game runs on this device, which then uses the common objects until the process ends.
+    // A D3D9 device that comes and goes beside it, such as an overlay's probe, must not destroy them.
+    void addD3D11Device() {
+      std::lock_guard<sync::Spinlock> lock(m_d3d9DeviceLock);
+      m_usedByD3D11 = true;
+    }
+
     // Unregisters a D3D9 device.
     // Returns true when it was the last one. The caller then destroys the common objects,
     // and the device is retired so that no new frontend reuses it.
@@ -702,7 +709,7 @@ namespace dxvk {
       if (m_d3d9DeviceCount > 0) {
         --m_d3d9DeviceCount;
       }
-      if (m_d3d9DeviceCount > 0) {
+      if (m_d3d9DeviceCount > 0 || m_usedByD3D11) {
         return false;
       }
       m_retired = true;
@@ -751,6 +758,7 @@ namespace dxvk {
 
     sync::Spinlock              m_d3d9DeviceLock;
     uint32_t                    m_d3d9DeviceCount = 0;
+    bool                        m_usedByD3D11 = false;
     std::atomic<bool>           m_retired = { false };
 
     sync::Spinlock              m_statLock;

@@ -47,6 +47,7 @@
 
 #include "../dxvk/rtx_render/rtx_context.h"
 #include "../dxvk/rtx_render/rtx_options.h"
+#include "../dxvk/rtx_render/rtx_remix_api_device.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 
 #include "d3d9_initializer.h"
@@ -173,10 +174,14 @@ namespace dxvk {
 
     m_dxvkDevice->waitForIdle(); // Sync Device
     // NV-DXVK start: clean exit
+    // The Remix API's buffers and its device reference go first.
+    remix_api::onD3D9DeviceDestroyed(this);
+
     // Every D3D9 device on the shared DXVK device uses the same common objects.
     // An overlay's short-lived probe device must not destroy them under the game's device.
     if (m_dxvkDevice->removeD3D9Device()) {
       m_dxvkDevice->getCommon()->onDestroy();
+      DxvkAdapter::releaseRetiredDevices();
     }
     // NV-DXVK end
   }

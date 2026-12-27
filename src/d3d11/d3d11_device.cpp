@@ -3427,6 +3427,7 @@ namespace dxvk {
     DxvkDeviceFeatures deviceFeatures = D3D11Device::GetDeviceFeatures(m_dxvkAdapter, FeatureLevel);
     // NV-DXVK start: D3D11 hosts the shared Remix device
     auto device = m_dxvkAdapter->createDevice(m_dxvkInstance, deviceFeatures, true);
+    device->addD3D11Device();
     Logger::info(str::format("D3D11: shared VkDevice ", device->handle()));
     return device;
     // NV-DXVK end

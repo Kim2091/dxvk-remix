@@ -7,6 +7,7 @@
 #include "dxvk_device.h"
 #include "rtx_auto_exposure.h"
 #include "rtx_context.h"
+#include "rtx_device_state.h"
 #include "rtx_host_calibration.h"
 #include "rtx_imgui.h"
 #include "rtx_pre_exposure.h"
@@ -38,8 +39,7 @@ namespace dxvk {
     };
 
     State& state() {
-      static State s;
-      return s;
+      return deviceState<State>();
     }
 
     float halfToFloat(uint16_t h) {

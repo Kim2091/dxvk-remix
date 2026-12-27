@@ -29,6 +29,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Remix lets go of the graphics device when the game does
+When a Direct3D 9 game released its device, to quit or to make a new one, the Remix menu's renderer and the texture loading thread still held it. The old device stayed in memory with everything on it until the process ended, and its threads were cut off while they ran. They end in order now: the mod loaders first, then the texture loader and the file watcher, the menu with its input window, the denoisers and upscalers, the neural radiance cache, and at last the shader manager and RTX IO. A Remix API host that destroys the game's device without `remixapi_Shutdown` gets `REMIX_DEVICE_WAS_NOT_REGISTERED` from later calls instead of a call into the freed device. Direct3D 11 games keep their device until the process ends, as before, and an overlay's short Direct3D 9 device beside such a game no longer shuts Remix down.
+- Options: none.
+- From upstream b5376509ad9 and d4181f42f38, with an order for the parts that only Remix Plus has.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-26
 
 ### Terrain layers read gloss from normal maps that load late
