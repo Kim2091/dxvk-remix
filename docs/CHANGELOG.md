@@ -230,6 +230,11 @@ Blended particles beyond the range of the volumetric light cache are lit by the 
 - Options: added `rtx.particles.skyLitGameParticles`, `rtx.stochasticAlphaBlendBackingDistance` (0) and `rtx.rayreconstruction.clearSkyHistoryBehindParticles`.
 - Commits: 1954ee1e7e7.
 
+### See-through layers behind clouds take the air once
+Smoke, glass cards and other blended surfaces that lie behind or inside a cloud got the clouds and the air in the wrong way: a stochastic alpha blended surface took the air on top of the cloud's light, which already has its own, and the other layers took it before the cloud was laid over them. All now go the way of solid surfaces: first the cloud, then the air on what is not cloud. Pixels without clouds in front of a see-through layer do not change.
+- Needs a NUMOS that can lay one evaluated cloud over several values (the submodule moves along).
+- Commits: the commit that adds this entry.
+
 ### Lamps are no longer lost behind a sun that is blocked
 RTXDI ranks its light candidates without a shadow test, so a sun that is blocked everywhere, as in a room, won against the lamps in many pixels and made their light sparse and noisy. The distant light can now be tested first, with at most one shadow ray per pixel.
 - Options: added `rtx.di.distantLightVisibility`.

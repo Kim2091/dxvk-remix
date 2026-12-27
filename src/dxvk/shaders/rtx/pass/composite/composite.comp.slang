@@ -988,7 +988,8 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
 
 // This frame's clouds over the sky and the surfaces in front of or inside them: the opaque result,
 // the separate foreground layer (depth foregroundDepthKm) and alpha-blended surfaces.
-// cloudOverPixel (NUMOS's scale): what was laid over the opaque result, for applyAerialPerspective.
+// cloudOverPixel, cloudOverAlphaBlend, cloudOverForeground (NUMOS's scale): what was laid over each of them, for
+// applyAerialPerspective.
 // The sun's and moons' aureoles (the light the clouds' droplets diffract off the disks' paths) are
 // part of the cloud render's radiance (NUMOS docs/night-sky.md, "Disk aureole").
 void applyCloudComposite(
@@ -1005,9 +1006,13 @@ void applyCloudComposite(
   float foregroundDepthKm,
   // Reflected rays already received their cloud contribution during path tracing.
   bool performedPSR,
-  out vec4 cloudOverPixel)
+  out vec4 cloudOverPixel,
+  out vec4 cloudOverAlphaBlend,
+  out vec4 cloudOverForeground)
 {
   cloudOverPixel = vec4(0.0f);
+  cloudOverAlphaBlend = vec4(0.0f);
+  cloudOverForeground = vec4(0.0f);
 #if COMPOSITE_SKY_PROVIDER
   if (cb.skyProviderActive == 0 || cb.skyCloudsValid == 0 || (primaryMiss && cb.skyIsBackdrop))
   {
@@ -1017,10 +1022,13 @@ void applyCloudComposite(
   radianceOutput *= scale;
   alphaBlendOutput *= scale;
   foregroundRadiance *= scale;
-  numosApplyCloudComposite(cb.camera, skyArgs, SkyCloudRender, SkyCloudDepth, SkyApFarScatter, SkyApFarTransmittance,
-    SkyApSampler, pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, radianceThroughput,
-    radianceOutput, alphaBlendOutput, alphaBlendSurfaceValid, alphaBlendHitDistance,
-    foregroundRadiance, foregroundDepthKm, performedPSR, cloudOverPixel);
+  const NumosCloudComposite cloud = numosEvaluateCloud(cb.camera, skyArgs, SkyCloudRender, SkyCloudDepth, SkyApFarScatter,
+    SkyApFarTransmittance, SkyApSampler, pixelCoordinate, alphaBlendSurfaceValid, alphaBlendHitDistance, foregroundDepthKm,
+    performedPSR);
+  numosLayCloud(cloud, backgroundAlpha, radianceThroughput, radianceOutput, alphaBlendOutput, foregroundRadiance, cloudOverPixel);
+  // As numosLayCloud lays it over these two.
+  cloudOverAlphaBlend = vec4(cloud.cloud.rgb * (1.0f - backgroundAlpha), cloud.cloud.a) * cloud.alphaVisibility;
+  cloudOverForeground = vec4(cloud.cloud.rgb * saturate(vec3(1.0f) - radianceThroughput), cloud.cloud.a) * cloud.foregroundVisibility;
   radianceOutput /= scale;
   alphaBlendOutput /= scale;
   foregroundRadiance /= scale;
@@ -1278,25 +1286,6 @@ vec4 compositeResult(
   vec3 foregroundRadiance = separateForeground ? min(max(foreground.rgb, vec3(0.0f)), max(sharedRadiance, vec3(0.0f))) : vec3(0.0f);
   radianceOutput += sharedRadiance - foregroundRadiance;
   vec3 foregroundLayer = vec3(0.0f);
-  float foregroundDistance = 0.0f;
-  vec3 foregroundVolumeAttenuation = vec3(1.0f);
-  if (separateForeground) {
-    foregroundDistance = numosKmToWorld(foreground.w, skyArgs);
-    foregroundVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
-      foregroundDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
-    // The radiance and its sky layer part share one copy of the aerial perspective.
-    [loop]
-    for (uint layer = 0u; layer < (trackSkyLayer ? 2u : 1u); ++layer) {
-      vec3 value = layer == 0u ? foregroundRadiance : foregroundLayer;
-      applyAerialPerspective(pixelCoordinate, false, foregroundDistance, foregroundVolumeAttenuation,
-        saturate(vec3(1.0f) - primaryAttenuation), vec4(0.0f), value);
-      if (layer == 0u) {
-        foregroundRadiance = value;
-      } else {
-        foregroundLayer = value;
-      }
-    }
-  }
 
   // Each inlined copy of NUMOS's haze adds tens of thousands of instructions and seconds to minutes to the
   // pipeline's driver compile, so the radiance and its sky layer part share one copy where both take the
@@ -1305,6 +1294,8 @@ vec4 compositeResult(
   // The PSR split stays out of that loop: inside it, the driver allocates the most registers and the pass
   // takes about 25 % longer.
   vec4 cloudOverPixel = vec4(0.0f);
+  vec4 cloudOverAlphaBlend = vec4(0.0f);
+  vec4 cloudOverForeground = vec4(0.0f);
   vec3 radianceLayer = vec3(0.0f);
   vec3 alphaBlendLayer = vec3(0.0f);
   vec3 primaryPart = vec3(0.0f);
@@ -1346,27 +1337,50 @@ vec4 compositeResult(
     // or on a sky pixel the cloudless sky the geometry resolver wrote (plus volumetrics). PSR pixels
     // received their clouds along their paths while path tracing.
     // The radiance and its sky layer part share one copy of the cloud composite.
-    // cloudOverPixel is the radiance's, from the first pass.
+    // The cloudOver values are the radiance's, from the first pass.
     [loop]
     for (uint layer = 0u; layer < (trackSkyLayer ? 2u : 1u); ++layer) {
       vec3 radiance = layer == 0u ? radianceOutput : radianceLayer;
       vec3 alphaBlend = layer == 0u ? alphaBlendOutput : alphaBlendLayer;
       vec3 foregroundValue = layer == 0u ? foregroundRadiance : foregroundLayer;
       vec4 layerCloudOverPixel;
+      vec4 layerCloudOverAlphaBlend;
+      vec4 layerCloudOverForeground;
       applyCloudComposite(
         pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, primaryAttenuation,
         radiance, alphaBlend, alphaBlendSurfaceValid, alphaBlendHitDistance,
         foregroundValue, separateForeground ? foreground.w : 0.0f,
-        geometryFlags.performedAnyPSR(), layerCloudOverPixel);
+        geometryFlags.performedAnyPSR(), layerCloudOverPixel, layerCloudOverAlphaBlend, layerCloudOverForeground);
       if (layer == 0u) {
         radianceOutput = radiance;
         alphaBlendOutput = alphaBlend;
         foregroundRadiance = foregroundValue;
         cloudOverPixel = layerCloudOverPixel;
+        cloudOverAlphaBlend = layerCloudOverAlphaBlend;
+        cloudOverForeground = layerCloudOverForeground;
       } else {
         radianceLayer = radiance;
         alphaBlendLayer = alphaBlend;
         foregroundLayer = foregroundValue;
+      }
+    }
+  }
+
+  // The see-through layers take their air after the clouds, as the surface does: a cloud before them carries its own air.
+  if (separateForeground) {
+    const float foregroundDistance = numosKmToWorld(foreground.w, skyArgs);
+    const vec3 foregroundVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
+      foregroundDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
+    // The radiance and its sky layer part share one copy of the aerial perspective.
+    [loop]
+    for (uint layer = 0u; layer < (trackSkyLayer ? 2u : 1u); ++layer) {
+      vec3 value = layer == 0u ? foregroundRadiance : foregroundLayer;
+      applyAerialPerspective(pixelCoordinate, false, foregroundDistance, foregroundVolumeAttenuation,
+        saturate(vec3(1.0f) - primaryAttenuation), cloudOverForeground, value);
+      if (layer == 0u) {
+        foregroundRadiance = value;
+      } else {
+        foregroundLayer = value;
       }
     }
   }
@@ -1478,6 +1492,7 @@ vec4 compositeResult(
       distance = alphaBlendHitDistance;
       jobVolumeAttenuation = alphaVolumeAttenuation;
       throughput = vec3(1.0f - backgroundAlpha);
+      jobCloudOverPixel = cloudOverAlphaBlend;
       value = layer ? alphaBlendLayer : alphaBlendOutput;
     } else if (!psrAerialSurface) {
       miss = primaryMiss;
