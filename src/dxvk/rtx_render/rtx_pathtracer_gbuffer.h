@@ -137,5 +137,6 @@ namespace dxvk {
     uint32_t m_compactPsrFailedPixelCount = 0;
     bool m_loggedDeferParticles = false; // The last logged state of the deferred unordered particle resolve.
     bool m_loggedPassViewModelLayers = false; // The last logged state of rtx.viewModel.passSeeThroughLayers.
+    bool m_loggedWaterSim = false; // The last logged state of the water simulation in the Primary Rays kernel.
   };
 }

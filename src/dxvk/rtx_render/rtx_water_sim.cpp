@@ -735,6 +735,15 @@ namespace dxvk {
     ctx->bindResourceSampler(GBUFFER_BINDING_WATER_SIM_RINGS, detailSampler);
   }
 
+  void RtxWaterSim::unbindSurfaceResources(RtxContext* ctx) const {
+    ctx->bindResourceBuffer(GBUFFER_BINDING_WATER_SIM_CONSTANTS, DxvkBufferSlice());
+    for (const uint32_t binding : { GBUFFER_BINDING_WATER_SIM_HEIGHT, GBUFFER_BINDING_WATER_SIM_WAVES_0,
+                                    GBUFFER_BINDING_WATER_SIM_WAVES_1, GBUFFER_BINDING_WATER_SIM_RINGS }) {
+      ctx->bindResourceView(binding, nullptr, nullptr);
+      ctx->bindResourceSampler(binding, nullptr);
+    }
+  }
+
   void RtxWaterSim::showImguiSettings() {
     RemixGui::Checkbox("Enable", &enableObject());
     ImGui::TextWrapped(m_active ? "Running." : !enable() ? "Off." : "Not running: no animated water or sludge in the scene, or its shaders are still compiling.");

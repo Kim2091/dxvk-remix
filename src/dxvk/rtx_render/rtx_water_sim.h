@@ -66,6 +66,8 @@ namespace dxvk {
     // Binds what the kernels that read the simulated surface need (GBUFFER_BINDING_WATER_SIM_*). Call it only while active.
     void bindSurfaceResources(RtxContext* ctx, uint32_t sludgeWaterMaterialIndex);
 
+    void unbindSurfaceResources(RtxContext* ctx) const;
+
     // Requests the simulation's own shaders. The caller asks isEnabled() first.
     static void prewarmShaders();
 

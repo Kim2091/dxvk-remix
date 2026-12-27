@@ -685,6 +685,10 @@ struct SurfaceInteraction : MinimalSurfaceInteraction
 #endif
   vec3 rawTangent = 0.f;
   vec3 rawBitangent = 0.f;
+#ifdef WATER_SIM_SAMPLE
+  // World units per texture coordinate unit along the longer raw tangent, 0 without usable texture coordinates.
+  float rawTangentScale = 0.f;
+#endif
   vec4 vertexColor = 0.0f;
   float triangleArea = 0.f;
   // SCCR displacement fields (surface_interaction_sccr.slangh). surfaceInteractionCreate fills them in SCCR mode only.

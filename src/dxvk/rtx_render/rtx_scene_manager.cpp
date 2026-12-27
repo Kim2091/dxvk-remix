@@ -256,6 +256,11 @@ namespace dxvk {
   }
 
   uint32_t SceneManager::getCoreMaterialTableIndex() const {
+    // The table has a record per surface only. A hole in sludge shows a material that belongs to no surface, which the
+    // kernels without the table read from the full material records.
+    if (m_sludgeWaterMaterialIndex != SURFACE_INDEX_INVALID) {
+      return UINT32_MAX;
+    }
     return m_coreMaterials ? m_coreMaterials->getTableIndex() : UINT32_MAX;
   }
 

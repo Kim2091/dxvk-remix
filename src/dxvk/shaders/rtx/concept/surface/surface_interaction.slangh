@@ -773,6 +773,9 @@ SurfaceInteraction surfaceInteractionCreate<let GenerateTangents : bool>(
       genTangSpace(
       texcoords, worldPositions, surfaceInteraction.geometryNormal,
       surfaceInteraction.geometryTangent, surfaceInteraction.geometryBitangent, surfaceInteraction.rawTangent, surfaceInteraction.rawBitangent);
+#ifdef WATER_SIM_SAMPLE
+      surfaceInteraction.rawTangentScale = calcRawTangentScale(texcoords, worldPositions);
+#endif
     }
 
     // Convert texcoords from the 1st cascade to a corresponding cascade in a combined tiled cascades texture space

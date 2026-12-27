@@ -27,6 +27,10 @@
 
 #include "rtxdi/RtxdiParameters.h"
 
+#ifdef WATER_SIM_SAMPLE
+#include "rtx/pass/water_sim/water_sim_args.h"
+#endif
+
 // Inputs
 
 layout(binding = GBUFFER_BINDING_LINEAR_WRAP_SAMPLER)
@@ -296,3 +300,20 @@ layout(binding = GBUFFER_BINDING_RASTER_FIRST_HIT_INPUT)
 Texture2D<uint2> RasterFirstHitIds;
 #endif
 
+#ifdef WATER_SIM_SAMPLE
+// The water simulation, bound only for the kernels of gbuffer_water.comp.slang (rtx/pass/water_sim/water_sim_args.h).
+layout(binding = GBUFFER_BINDING_WATER_SIM_CONSTANTS)
+ConstantBuffer<WaterSimArgs> cbWaterSim;
+
+layout(binding = GBUFFER_BINDING_WATER_SIM_HEIGHT)
+Sampler2D<float4> WaterSimHeight;
+
+layout(binding = GBUFFER_BINDING_WATER_SIM_WAVES_0)
+Sampler2D<float4> WaterSimWaves0;
+
+layout(binding = GBUFFER_BINDING_WATER_SIM_WAVES_1)
+Sampler2D<float4> WaterSimWaves1;
+
+layout(binding = GBUFFER_BINDING_WATER_SIM_RINGS)
+Sampler2D<float4> WaterSimRings;
+#endif

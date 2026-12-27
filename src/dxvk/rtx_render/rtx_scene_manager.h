@@ -421,7 +421,8 @@ public:
   OpacityMicromapManager* getOpacityMicromapManager() const { return m_opacityMicromapManager.get(); }
   // Bindless index of the per-surface software micromap table, UINT32_MAX = none.
   uint32_t getSoftwareOmmTableIndex() const;
-  // RaytraceArgs::coreMaterialTable, UINT32_MAX while the table is not current.
+  // RaytraceArgs::coreMaterialTable, UINT32_MAX while the table is not current or the scene has
+  // the water of rtx.waterSim.sludge.
   uint32_t getCoreMaterialTableIndex() const;
   // RaytraceArgs::coreMaterialExtTable, and the core table's surfaces per class (false while not current).
   uint32_t getCoreMaterialExtTableIndex() const;
