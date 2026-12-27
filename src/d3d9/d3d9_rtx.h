@@ -1647,6 +1647,15 @@ namespace dxvk {
       bool known = false;
     };
     fast_unordered_map<RewrittenMeshDirection> m_rewrittenMeshDirections;
+    // The latest measured direction by shaders, stages and switches. It stands in for a mesh that has to wait.
+    fast_unordered_map<DxsoBumpFrame> m_pairDirections;
+    // The time this frame spent on measuring. Past the budget, further meshes wait for a later frame.
+    static constexpr double kNormalDirectionBudgetMs = 2.0;
+    struct DirectionBudget {
+      uint32_t frame = 0;
+      double ms = 0.0;
+    };
+    DirectionBudget m_directionBudget;
     fast_unordered_map<Rc<DxvkImageView>> m_flippedNormalMaps;
     fast_unordered_set m_normalMapDirectionsLogged;
     fast_unordered_set m_loggedMaterialColorShaders;
@@ -2585,6 +2594,8 @@ namespace dxvk {
       uint32_t weightSelector = 0;
       // Which way the draw's shaders take its normal map, when followNormalMapDirection could prove it.
       std::optional<DxsoBumpFrame> normalFrame;
+      // The direction stands in for one that is not measured yet, so nothing may keep it.
+      bool normalFrameProvisional = false;
       // An instanced draw is captured per instance: instanceCount copies of instanceVertices vertices. The streams in
       // instancedStreams hold one element per instance. See documentation/WorldSpaceShaderCapture.md, Instanced draws.
       uint32_t instancedStreams = 0;

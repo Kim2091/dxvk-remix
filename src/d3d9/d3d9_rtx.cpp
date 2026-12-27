@@ -7947,12 +7947,17 @@ namespace dxvk {
       // Every piece of one mesh names the same vertices and place, and only its own indices.
       const uint64_t mesh[7] = { range[0], range[1], vertexContext[0].stride, range[3], drawContext.MinVertexIndex, drawContext.NumVertices,
                                  placementKey(m_worldSpaceDraw.placement) };
-      prepareShaderLayers();
+      {
+        const perf::ApiScope perfLayersScope { perf::Api::D3D9Layers }; // [PerfApi] rtx.profile.detailedLogging
+        prepareShaderLayers();
+      }
+      const perf::ApiScope perfGroundScope { perf::Api::D3D9Surface }; // [PerfApi] rtx.profile.detailedLogging
       if (!m_worldSpaceDraw.layerRepeat) {
         decideGroundDraw(pVertices != nullptr ? XXH3_64bits(range, sizeof(range)) : 0,
                          pVertices != nullptr && drawContext.Indexed ? XXH3_64bits(mesh, sizeof(mesh)) : 0);
       }
     }
+    perf::ApiScope perfSurfaceScope { perf::Api::D3D9Surface }; // [PerfApi] rtx.profile.detailedLogging
     layPaintOnSurfaceBelow();
     // A mix of paints let through as a repeat pass shows only in the ground bake, since one of its paints alone is wrong.
     if (m_worldSpaceDraw.paintMixRepeat && !m_activeDrawCallState.groundRatio.active && !m_activeDrawCallState.keepsBakedGround) {
@@ -7963,6 +7968,7 @@ namespace dxvk {
     orderFirstPersonLayer();
     recordMeshIdentity();
     decideMeshDump();
+    perfSurfaceScope.stop();
 #endif
     m_activeDrawCallState.bakeInputs = m_activeDrawCallState.categories.test(InstanceCategories::Terrain) ? bakeInputsKey() : 0;
     if (m_worldSpaceDraw.active && !m_worldSpaceDraw.deferSubmission &&
@@ -9195,6 +9201,7 @@ namespace dxvk {
     if (!m_probeDraw.active) {
       return;
     }
+    const perf::ApiScope perfProbeScope { perf::Api::D3D9Probe }; // [PerfApi] rtx.profile.detailedLogging
     MaterialProbe& probe = m_parent->GetDXVKDevice()->getCommon()->metaMaterialProbe();
     MaterialProbe::Use use;
     use.vertexShader = m_probeDraw.desc.vertexShader;
@@ -12207,9 +12214,29 @@ namespace dxvk {
           rewrittenKey = XXH3_64bits(rewrittenParts, sizeof(rewrittenParts));
           pRewritten = &m_rewrittenMeshDirections[rewrittenKey];
         }
-        measured = pRewritten == nullptr || pRewritten->pace.due();
         rewritten = pRewritten != nullptr && pRewritten->known;
-        frame = measured ? measureNormalMapDirection(vertexContext, vertexIndexOffset) : pRewritten->frame;
+        const uint64_t pairParts[5] = { parts[1], parts[2], parts[3], parts[4], parts[5] };
+        const XXH64_hash_t pairKey = XXH3_64bits(pairParts, sizeof(pairParts));
+        const auto pair = m_pairDirections.find(pairKey);
+        if (m_directionBudget.frame != m_d3d9FrameIndex) {
+          m_directionBudget = { m_d3d9FrameIndex, 0.0 };
+        }
+        // A mesh waits for a later frame only when something can stand in for its answer until then.
+        m_worldSpaceDraw.normalFrameProvisional = keep && m_directionBudget.ms >= kNormalDirectionBudgetMs &&
+          (rewritten ? pRewritten->pace.isDue() : pair != m_pairDirections.end());
+        if (m_worldSpaceDraw.normalFrameProvisional) {
+          frame = rewritten ? pRewritten->frame : pair->second;
+        } else {
+          measured = pRewritten == nullptr || pRewritten->pace.due();
+          if (measured) {
+            const auto start = std::chrono::steady_clock::now();
+            frame = measureNormalMapDirection(vertexContext, vertexIndexOffset);
+            m_directionBudget.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            m_pairDirections[pairKey] = frame;
+          } else {
+            frame = pRewritten->frame;
+          }
+        }
         if (measured && pRewritten != nullptr) {
           const DxsoBumpFrame& last = pRewritten->frame;
           pRewritten->pace.measured(pRewritten->known && last.direction == frame.direction && last.flipX == frame.flipX && last.flipY == frame.flipY,
@@ -14636,6 +14663,7 @@ namespace dxvk {
     if (m_unchanged.check && !m_unchanged.compared) {
       compareUnchangedDraw(nullptr, nullptr);
     }
+    const perf::ApiScope perfReportScope { perf::Api::D3D9DrawReport }; // [PerfApi] rtx.profile.detailedLogging
     recordDrawCensus(flags);
     listDraw(context, flags, false);
     recordReport(flags, false);
@@ -17354,6 +17382,10 @@ namespace dxvk {
       m_unchangedAccount.addRefusal(pRefusal);
       return;
     }
+    if (m_worldSpaceDraw.normalFrameProvisional) {
+      m_unchangedAccount.addRefusal("normal map direction not measured yet");
+      return;
+    }
     const WorldSpaceCaptureDraw& capture = m_worldSpaceDraw;
     const MaterialProbe::DrawDesc& desc = m_probeDraw.desc;
     const UnchangedShader& shader = unchangedShader(*d3d9State().vertexShader->GetCommonShader());
@@ -17603,6 +17635,7 @@ namespace dxvk {
 
   void D3D9Rtx::observeFrontendInputs(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
                                       const DrawContext& drawContext, bool userPointer, PrepareDrawFlags flags) {
+    const perf::ApiScope perfFrontendScope { perf::Api::D3D9Frontend }; // [PerfApi] rtx.profile.detailedLogging
     using translator::DrawInputs;
     DrawInputs in;
     fillFrontendIdentity(in, indexContext, vertexContext, drawContext, userPointer);

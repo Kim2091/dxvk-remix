@@ -30,6 +30,10 @@ Entry format:
 
 ## 2026-12-27
 
+### Shorter stalls when many new objects come into view
+World-space capture reads from the game's shaders which way each new mesh's normal map bends. When a move of the camera brought hundreds of new meshes, all of them were read in one frame. A frame now spends about 2 ms on it. The other meshes take the last answer of the same shaders and are read in the following frames. It is preset-independent, because every mesh still gets its own answer.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### Shorter stalls when a game first draws with a new shader
 World-space capture works out how a pixel shader uses its vertex colours at the shader's first draw, on the thread the game waits for. It evaluated the whole shader anew for each of thousands of samples, also for inputs the colour never reads. Those inputs are now ruled out first, and samples share one prepared evaluation. The answers are the same. It is preset-independent, because it is a pure performance fix.
 - Measured on a laptop processor over the 1007 shaders of one D3D9 game, with 4466 equal answers before and after: the longest vertex colour analysis went from 9.7 to 3.0 ms, the longest search for a weighted tint from 13.9 to 7.0 ms, and all of them together from 3.7 to 1.5 s.
