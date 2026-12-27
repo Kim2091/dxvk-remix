@@ -235,6 +235,8 @@ You can choose another value because it looks better. Then every option in metre
 | `rtx.autoExposure.halo.compensationNightEv`, `rtx.autoExposure.halo.compensationDayEv` | Where that starts and ends. We use 10 and 14: rooms and nights get all of it, a sunny day nothing. |
 | `rtx.atmosphere.nightGainStops` | Brightens the moon, the stars and the night sky together. The default 0 is a real night. We use 5. In the menu it is **Night Brightness** (Alt+X → Graphics). |
 
+More options help when the exposure goes wrong in one kind of view: `rtx.autoExposure.halo.holdMaxStops = 2` against a white picture after looking up while a night turned into a day, `rtx.autoExposure.halo.excludeGlowBeforeSky` and `rtx.autoExposure.halo.excludeGlowBeforeSurfaces` for effects that darken the picture around them, and `rtx.autoExposure.halo.excludeHaze` for misty views that come out too dark. `rtx.autoExposure.halo.pixelFloor` can be lowered when dusk and dawn stay too dark.
+
 With the game's own sky we use 8 for `rtx.autoExposure.halo.maxEv` and leave the other options of this table at their defaults.
 
 **Check it:** wait ten seconds in each place, then compare the average brightness of the same part of both pictures. Do it for noon, night, a bright room and a dark room before you change anything again. A value that fits one place only is wrong.

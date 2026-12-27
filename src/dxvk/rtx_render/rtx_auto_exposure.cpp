@@ -66,6 +66,7 @@ namespace dxvk {
         TEXTURE2D(AUTO_EXPOSURE_HALO_LINEAR_VIEW_Z_INPUT)
         TEXTURE2D(AUTO_EXPOSURE_HALO_SHARED_FLAGS_INPUT)
         TEXTURE2D(AUTO_EXPOSURE_HALO_PRIMARY_SURFACE_FLAGS_INPUT)
+        TEXTURE2D(AUTO_EXPOSURE_HALO_FOREGROUND_INPUT)
         RW_TEXTURE2D(AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT)
       END_PARAMETER()
     };
@@ -138,7 +139,14 @@ namespace dxvk {
       RemixGui::DragFloat("Sky Luminance High",   &skyLumHighObject(),   0.001f, 0.0f,  10.0f, "%.4f",    ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Darkest Scene (Mean Floor)", &meanFloorEvObject(), 0.1f, -24.0f, 4.0f, "%.1f EV", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Min Scene Coverage",   &minCoverageObject(),  0.005f, 0.0f,   0.5f, "%.3f",    ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::DragFloat("Hold Range",           &holdMaxStopsObject(), 0.05f,  0.0f,  16.0f, "%.2f stops", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::Checkbox("Exclude Effects in Front of the Sky", &excludeGlowBeforeSkyObject());
+      RemixGui::Checkbox("Exclude Effects in Front of Surfaces", &excludeGlowBeforeSurfacesObject());
+      ImGui::BeginDisabled(!excludeGlowBeforeSurfaces());
+      RemixGui::Checkbox("Exclude Haze in Front of Surfaces", &excludeHazeObject());
       ImGui::EndDisabled();
+      ImGui::EndDisabled();
+      RemixGui::DragFloat("Darkest Pixel",        &pixelFloorObject(),   1e-6f,  1e-8f,  1.0f, "%.7f",    ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
       RemixGui::DragFloat("Night Compensation",   &compensationNightStopsObject(), 0.05f, -8.0f, 8.0f, "%.2f stops", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::SetTooltipToLastRow("Exposure compensation curve: bias at night (scene EV100 at or below Night EV), "
                                     "fading to 0 at Day EV. About -2 to -4 keeps a night darker than mid gray.");
@@ -280,6 +288,7 @@ namespace dxvk {
     args.maxEv = maxEv();
     args.primaryMissLinearViewZ = primaryDirectNrdArgs.missLinearViewZ;
     args.invPreExposure = PreExposure::inverse();
+    args.pixelFloor = std::clamp(pixelFloor(), 1e-8f, 1.0f);
     {
       // Scene EV100 of the metered grey card: its luminance in cd/m^2 from the sky provider's calibration
       // (NUMOS's lux per unit is also its cd/m^2 per radiance unit), 1 without one.
@@ -302,12 +311,23 @@ namespace dxvk {
       args.skyLumHigh = 0.0f;   // high <= low => full weight
       args.meanFloor = 0.0f;
       args.minCoverage = 0.0f;
+      args.holdMaxStops = 0.0f;
+      args.excludeGlowBeforeSky = 0u;
+      args.glowUnitsPerKm = 0.0f;
     } else {
       args.skyWeightMax = std::clamp(skyWeightMax(), 0.0f, 1.0f);
       args.skyLumLow = std::max(skyLumLow(), 0.0f);
       args.skyLumHigh = std::max(skyLumHigh(), 0.0f);
       args.meanFloor = std::exp2(std::clamp(meanFloorEv(), -24.0f, 8.0f));
       args.minCoverage = std::clamp(minCoverage(), 0.0f, 1.0f);
+      args.holdMaxStops = std::clamp(holdMaxStops(), 0.0f, 16.0f);
+      // The geometry resolver writes AtmosphereForeground for the sky provider only.
+      const numos::FrameOutputs* numosOutputs = RtxOptions::skyMode() == SkyMode::Numos ? device()->getCommon()->metaNumos().outputs() : nullptr;
+      args.excludeGlowBeforeSky = excludeGlowBeforeSky() && numosOutputs != nullptr ? 1u : 0u;
+      args.glowUnitsPerKm = excludeGlowBeforeSurfaces() && numosOutputs != nullptr ? numosOutputs->args.worldUnitsPerKm : 0.0f;
+      const RtCamera& camera = rtxCtx->getSceneManager().getCamera();
+      args.viewTangentY = std::tan(0.5f * camera.getFov());
+      args.viewTangentX = args.viewTangentY * camera.getAspectRatio();
     }
     {
       // The addon's stops-per-second speed as a per-frame fraction, 1 - exp(-dt * speed). dt is wall-clock
@@ -341,6 +361,7 @@ namespace dxvk {
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_LINEAR_VIEW_Z_INPUT, rtOutput.m_primaryLinearViewZ.view, nullptr);
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_SHARED_FLAGS_INPUT, rtOutput.m_sharedFlags.view, nullptr);
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_PRIMARY_SURFACE_FLAGS_INPUT, rtOutput.m_primarySurfaceFlags.view, nullptr);
+      ctx->bindResourceView(AUTO_EXPOSURE_HALO_FOREGROUND_INPUT, rtOutput.m_atmosphereForeground.view, nullptr);
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT, m_haloPartials.view, nullptr);
       ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, AutoExposureHaloMeterShader::getShader());
       ctx->dispatch(groups.width, groups.height, 1);

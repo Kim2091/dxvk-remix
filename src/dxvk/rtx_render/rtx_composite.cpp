@@ -31,6 +31,7 @@
 #include "rtx_imgui.h"
 #include "rtx_context.h"
 #include "rtx_options.h"
+#include "rtx_auto_exposure.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_restir_gi_rayquery.h"
 #include "rtx_debug_view.h"
@@ -135,7 +136,7 @@ namespace dxvk {
         TEXTURE2DARRAY(COMPOSITE_BLUE_NOISE_TEXTURE)
         SAMPLER3D(COMPOSITE_VALUE_NOISE_SAMPLER)
         SAMPLER2D(COMPOSITE_SKY_LIGHT_TEXTURE)
-        TEXTURE2D(COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
+        RW_TEXTURE2D(COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
         TEXTURE2D(COMPOSITE_SECONDARY_HIT_DISTANCE_INPUT)
         // Sky provider (NUMOS): cloud composite and aerial perspective.
         CONSTANT_BUFFER(COMPOSITE_SKY_ARGS)
@@ -601,6 +602,7 @@ namespace dxvk {
     ctx->getCommonObjects()->metaNumos().bindCompositeResources(*ctx, compositeArgs.skyProviderActive,
       compositeArgs.skyWorldUnitsPerKm, compositeArgs.skyRadianceScale, compositeArgs.skyHostSkyOverride,
       compositeArgs.skyCloudsValid);
+    compositeArgs.storeHazeForMeter = DxvkAutoExposure::metersWithoutHaze() ? 1u : 0u;
     compositeArgs.skyIsBackdrop = rtOutput.m_raytraceArgs.backdropIntensity > 0.f;
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool skyAuthored = settings.gameSkyRasterized || compositeArgs.skyProviderActive || compositeArgs.skyIsBackdrop || domeLightArgs.active;

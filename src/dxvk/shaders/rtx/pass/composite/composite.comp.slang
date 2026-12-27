@@ -722,6 +722,11 @@ struct HazeCheckInputs
 
 static HazeCheckInputs gHazeCheck = {};
 
+// The primary layer's haze over a surface, for the light meter: what the air added, and the share of the surface's light
+// that came through. Above 1: no haze was laid over a surface.
+static vec3 gMeterHaze = vec3(0.0f);
+static float gMeterThrough = 2.0f;
+
 #if COMPOSITE_SKY_PROVIDER
 // The pixel's air as last evaluated, under rtx.atmosphere.hazeMode legacy. A layer's radiance and its sky layer
 // part lie behind the same air, so the second one takes this instead of walking every lamp near the ray again.
@@ -838,6 +843,11 @@ void applyAerialPerspective(
       gHazeCheck.skyInput = skyInput;
     }
     radianceOutput /= scale;
+    if (gHazePrimaryLayer && !primaryMiss)
+    {
+      gMeterHaze = max(radianceOutput - (skyInput - cloudOverPixel.rgb) / scale * transmittance, vec3(0.0f));
+      gMeterThrough = saturate(calcBt709Luminance(transmittance)) * (1.0f - saturate(cloudOverPixel.a));
+    }
     return;
   }
 #endif
@@ -1530,6 +1540,14 @@ vec4 compositeResult(
       }
     }
   }
+#if COMPOSITE_SKY_PROVIDER
+  // storeHazeForMeter: the light meter wants the light on the land, not the air in front of it. A pixel without an effect in
+  // front (w = 0) has room for that: rgb = what the air added, w = minus the share of the surface's light that came through.
+  if (cb.storeHazeForMeter != 0 && gMeterThrough <= 1.0f && foreground.w == 0.0f && !geometryFlags.performedAnyPSR())
+  {
+    AtmosphereForeground[pixelCoordinate] = vec4(min(gMeterHaze, vec3(65000.0f)), -max(gMeterThrough, 1e-3f));
+  }
+#endif
   // The cloud's opacity over the opaque result. It is 0 at PSR pixels, whose clouds come from path tracing.
   cloudCoverage = cloudOverPixel.a;
 

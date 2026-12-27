@@ -29,11 +29,12 @@ RWTexture1D<float> OutExposure;
 layout(push_constant)
 ConstantBuffer<ToneMappingHaloMeterArgs> cb;
 
-static const float kMeterFloor = 1e-4f;
 // The time constant of the running average of the excluded view model share, in seconds.
 static const float kViewModelShareTimeConstant = 1.0f;
 // The longest a view model spike holds the exposure, in seconds, so a lasting change such as a bigger weapon adapts.
 static const float kViewModelMaxHoldSeconds = 0.5f;
+// The share of the centre-weighted frame a bright sky needs to limit a held exposure.
+static const float kHoldSkyShare = 0.25f;
 static const uint kResolveThreads = 256u;
 
 groupshared float g_meterLogSum[kResolveThreads];
@@ -109,6 +110,14 @@ void main(uint index : SV_GroupIndex)
     (excludedShare > averageShare + cb.viewModelSpikeMargin || excludedShare > cb.viewModelHoldThreshold);
   const bool viewModelHold = viewModelSpike && heldSeconds < kViewModelMaxHoldSeconds;
 
+  const bool hold = coverage < cb.minCoverage;
+  // A bright sky can limit a held exposure (rtx.autoExposure.halo.holdMaxStops). Without that, looking up while a night
+  // turns into a day keeps the night's exposure, and the whole picture is white. A night sky has no weight and limits nothing.
+  const float skyShare = g_meterCentreSum[0] > 0.0f
+    ? (g_meterWeightSum[0] - g_meterSurfaceSum[0]) / g_meterCentreSum[0]
+    : 0.0f;
+  const bool skyLimitsHold = cb.holdMaxStops > 0.0f && skyShare >= kHoldSkyShare;
+
   if (viewModelHold)
   {
     heldSeconds += cb.frameSeconds;
@@ -120,7 +129,7 @@ void main(uint index : SV_GroupIndex)
     averageShare = lerp(averageShare, excludedShare, 1.0f - exp(-cb.frameSeconds / kViewModelShareTimeConstant));
   }
 
-  if (g_meterWeightSum[0] <= 1e-6f || coverage < cb.minCoverage || viewModelHold)
+  if (g_meterWeightSum[0] <= 1e-6f || (hold && !skyLimitsHold) || viewModelHold)
   {
     InOutState[0] = float4(previous, averageShare, heldSeconds);
     if (previous.y > 0.5f)
@@ -145,13 +154,18 @@ void main(uint index : SV_GroupIndex)
     return;
   }
   // The scene's EV100 sets a compensation bias, so night can sit a few stops under mid grey.
-  const float sceneEv = log2(max(mean, kMeterFloor)) + cb.evOffset;
+  const float sceneEv = log2(max(mean, cb.pixelFloor)) + cb.evOffset;
   const float nightWeight = cb.compensationDayEv > cb.compensationNightEv
     ? saturate((cb.compensationDayEv - sceneEv) / (cb.compensationDayEv - cb.compensationNightEv))
     : (sceneEv <= cb.compensationNightEv ? 1.0f : 0.0f);
   const float compensation = exp2(cb.compensationNightStops * nightWeight);
-  const float wanted = clamp(cb.target / max(mean, kMeterFloor) * compensation,
-                             exp2(cb.minEv), exp2(cb.maxEv));
+  float wanted = clamp(cb.target / max(mean, cb.pixelFloor) * compensation,
+                       exp2(cb.minEv), exp2(cb.maxEv));
+  if (hold && previous.y > 0.5f)
+  {
+    const float range = exp2(cb.holdMaxStops);
+    wanted = clamp(previous.x, wanted / range, wanted * range);
+  }
 
   // State .y is 1 once anything has been metered since the last reset. Until then the blend snaps.
   const float blend = previous.y > 0.5f ? saturate(cb.adaptation) : 1.0f;

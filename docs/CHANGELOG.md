@@ -228,6 +228,14 @@ A cut-out surface can pass a share of the light that falls on it to its other si
 - Measured: one thin-walled material cost 1.0 to 1.5 ms per frame before, with the kernels for shadows through glass, and 0.8 to 1.5 ms with the layered ones. After it, five places of one game took 15.22 / 15.25 / 15.63 / 16.05 / 11.40 ms with leaves that let light through (quiet mode).
 - Commits: 1954ee1e7e7, 3ece05e3ce4.
 
+### The light meter: a held exposure, glowing effects, haze and very dark scenes
+Five options for the Halo Meter, all neutral by default. They are for games with a day and a night, and for games whose effects follow the exposure (`rtx.hostCalibration.emissiveBlendMinDisplayLevel`).
+- `rtx.autoExposure.halo.holdMaxStops` (default 0 = no limit): the meter holds the exposure while almost only sky is in view. Waiting from night to noon with the camera up kept the night's exposure, and everything turned white. With this, a bright sky limits how far a held exposure may be off.
+- `rtx.autoExposure.halo.excludeGlowBeforeSky` and `excludeGlowBeforeSurfaces` (default off): the glow of effects in front of the sky or of a surface no longer counts as light. An aurora that fills the view could drive the exposure to its floor, and bright clouds on a mountain made the landscape about a stop darker.
+- `rtx.autoExposure.halo.excludeHaze` (default off, needs `excludeGlowBeforeSurfaces` and the v3 haze): the meter divides each pixel by the albedo of its surface, so haze in front of a dark tree counted as several times the light it is and misty views came out too dark, about half a stop at noon and three stops with the sun at the horizon. The composite pass now stores the haze of each surface pixel for the meter to take off.
+- `rtx.autoExposure.halo.pixelFloor` (default 0.0001, the old fixed value): below it every frame got the same exposure, whatever `meanFloorEv` and `maxEv` said. A real dawn with the sun 6 degrees under the horizon is darker than that.
+- Commits: the commit that adds this entry.
+
 ### Effects that add light look right by day and by night
 An additive effect no longer has to darken what is behind it, and it can keep its brightness on the screen at noon and at midnight as in a game's own picture. Faint effects keep their shading in dark places, and strong signs keep their colour instead of turning white.
 - Options: added `rtx.wboitAdditiveBlending`, `rtx.wboitAdditiveBackgroundLevel` (0), `rtx.hostCalibration.emissiveBlendsKeepShading`, `rtx.hostCalibration.emissiveBlendsFollowExposure` and `rtx.hostCalibration.seenEmissiveDisplayLevel` (0).

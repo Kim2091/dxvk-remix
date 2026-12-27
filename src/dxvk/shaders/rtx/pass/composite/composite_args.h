@@ -157,5 +157,5 @@ struct CompositeArgs {
   uint lensMask;
   uint previousLensMask;
   uint lensFeatureMask;
-  uint lensPad;
+  uint storeHazeForMeter;   // 1 = rtx.autoExposure.halo.excludeHaze needs the haze of each surface
 };
