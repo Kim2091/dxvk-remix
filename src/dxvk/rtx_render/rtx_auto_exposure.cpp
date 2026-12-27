@@ -326,6 +326,17 @@ namespace dxvk {
       const numos::FrameOutputs* numosOutputs = RtxOptions::skyMode() == SkyMode::Numos ? device()->getCommon()->metaNumos().outputs() : nullptr;
       args.excludeGlowBeforeSky = excludeGlowBeforeSky() && numosOutputs != nullptr ? 1u : 0u;
       args.glowUnitsPerKm = excludeGlowBeforeSurfaces() && numosOutputs != nullptr ? numosOutputs->args.worldUnitsPerKm : 0.0f;
+      const RtxNumos::GlowFog& fog = device()->getCommon()->metaNumos().glowFog();
+      const float physical = args.invPreExposure;
+      args.glowFogRadiance = { fog.radiance.x * physical, fog.radiance.y * physical, fog.radiance.z * physical };
+      args.glowFogMax = fog.maxShare;
+      args.glowFogNearRadiance = { fog.nearRadiance.x * physical, fog.nearRadiance.y * physical, fog.nearRadiance.z * physical };
+      args.glowFogStart = fog.start;
+      args.glowFogInverseRange = fog.inverseRange;
+      args.glowFogPower = fog.power;
+      args.glowFogDisplayBlend = fog.displayBlend ? 1u : 0u;
+      args.glowFogCutAtMax = fog.cutAtMax ? 1u : 0u;
+      args.glowFogSurfaceLight = fog.surfaceLight * physical;
       const RtCamera& camera = rtxCtx->getSceneManager().getCamera();
       args.viewTangentY = std::tan(0.5f * camera.getFov());
       args.viewTangentX = args.viewTangentY * camera.getAspectRatio();

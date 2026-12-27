@@ -48,6 +48,12 @@ Many engines lay snow, moss, dust or sand on a mesh in the shader, wherever the 
 - Commits: the commit that adds this entry.
 - Docs: [RemixApi.md](RemixApi.md)
 
+### Fog a game paints itself: a veil over far land and a fog that shines
+The physical haze needs light and leaves mountains a few kilometers away nearly clear, where many games hide them in a painted fog or fill a cave with glowing mist. A game can now lay a veil in the color of the air over far land, blend the haze the way a game blends fog over its finished picture, and set a fog that shines by itself. Auto exposure takes that fog off the surfaces before it measures them. Everything is off by default.
+- Options: `rtx.skyProvider.farVeilMax` (0), `farVeilMeters` (2500), `farVeilNearColor`, `farVeilFarColor` (1, 1, 1), `farVeilAirColor` (black), `hazeDisplayBlend` (0), `glowFogMax` (0), `glowFogColor` (black), `glowFogNearColor` (-1, -1, -1), `glowFogCutAtMax` (off), `glowFogDisplayLevel` (1), `glowFogStartMeters` (0), `glowFogEndMeters` (1000), `glowFogPower` (1), `glowFogDisplayBlend` (off), `glowFogSurfaceLight` (0).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "Fog a game paints itself"
+
 ### A game can set the look of the visible sky
 A real sky at dusk is many times brighter than the land under it, and an exposure for the land shows it white. Long before dawn it is black. A game paints both as it likes. Settings under `rtx.skyProvider` now shape the picture of the sky, its clouds, the haze and their reflections: a brightness limit and a floor, color factors, the game's own colors for the sky and its clouds, and a backdrop of three colors in place of the sky for other worlds. The light on the scene does not change. Everything is off by default.
 - Options: `rtx.skyProvider.displayLimit` (0), `displayLimitContrast` (0.25), `displayLimitThinHaze` (0), `displayGain` (1, 1, 1), `displayFloor` (0, 0, 0), `paletteAmount` (0), `paletteZenith`, `paletteMiddle`, `paletteHorizon`, `paletteClouds`, `paletteHaze`, `paletteCloudLimit` (1), `paletteCloudCover` (0), `backdropZenith`, `backdropMiddle`, `backdropHorizon` (black), `backdropDisplayLevel` (1), `backdropLayerDistanceMeters` (0).

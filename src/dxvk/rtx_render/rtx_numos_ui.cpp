@@ -847,6 +847,60 @@ namespace dxvk {
                                                 "clouds in these shares.");
         ImGui::EndDisabled();
         ImGui::EndDisabled();
+        RemixGui::DragFloat("Veil over Far Land###rtx.skyProvider.farVeilMax",
+                            &RtxNumos::farVeilMaxObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Fades mountains far away into the sky behind them. What is near stays clear. "
+                                                "0 turns it off.");
+        ImGui::BeginDisabled(!(RtxNumos::farVeilMax() > 0.0f));
+        RemixGui::DragFloat("Distance of the Veil###rtx.skyProvider.farVeilMeters",
+                            &RtxNumos::farVeilMetersObject(), 10.0f, 50.0f, 50000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Two thirds of the veil are there at this distance.");
+        RemixGui::DragFloat3("Color of the Game's Air###rtx.skyProvider.farVeilAirColor", &RtxNumos::farVeilAirColorObject(), 0.01f,
+                             0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The color of the air at the horizon in the game itself. The two colors below stand next to it. "
+                                                "0, 0, 0 takes the color of the sky you see. A game plugin sets it.");
+        RemixGui::DragFloat3("Color of the Thin Veil###rtx.skyProvider.farVeilNearColor", &RtxNumos::farVeilNearColorObject(), 0.01f,
+                             0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The red, green and blue of the veil where it starts, next to the color of the air. "
+                                                "Below 1, hills keep their outlines in front of a bright sky. 1 is the color of the air.");
+        RemixGui::DragFloat3("Color of the Thick Veil###rtx.skyProvider.farVeilFarColor", &RtxNumos::farVeilFarColorObject(), 0.01f,
+                             0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The same for the veil on land far away.");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Glowing Fog###rtx.skyProvider.glowFogMax",
+                            &RtxNumos::glowFogMaxObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("A fog that shines by itself and needs no light, for caves with glowing mist. "
+                                                "The most of the picture it covers, far away. 0 turns it off.");
+        ImGui::BeginDisabled(RtxNumos::glowFogMax() <= 0.0f);
+        RemixGui::ColorEdit3("Glowing Fog Color###rtx.skyProvider.glowFogColor", &RtxNumos::glowFogColorObject());
+        RemixGui::DragFloat3("Glowing Fog Color Up Close###rtx.skyProvider.glowFogNearColor",
+                             &RtxNumos::glowFogNearColorObject(), 0.01f, -1.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The color of the thin fog near you: red, green, blue. A number below 0 gives the "
+                                                "fog one color everywhere.");
+        RemixGui::DragFloat("Glowing Fog Brightness###rtx.skyProvider.glowFogDisplayLevel",
+                            &RtxNumos::glowFogDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Glowing Fog Starts At (m)###rtx.skyProvider.glowFogStartMeters",
+                            &RtxNumos::glowFogStartMetersObject(), 1.0f, 0.0f, 100000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Glowing Fog Is Full At (m)###rtx.skyProvider.glowFogEndMeters",
+                            &RtxNumos::glowFogEndMetersObject(), 1.0f, 0.0f, 100000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Glowing Fog Curve###rtx.skyProvider.glowFogPower",
+                            &RtxNumos::glowFogPowerObject(), 0.01f, 0.05f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::Checkbox("Glowing Fog Blends Like The Game's###rtx.skyProvider.glowFogDisplayBlend",
+                           &RtxNumos::glowFogDisplayBlendObject());
+        RemixGui::DragFloat("White Surfaces Without Glowing Fog###rtx.skyProvider.glowFogSurfaceLight",
+                            &RtxNumos::glowFogSurfaceLightObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How bright a white surface is at this hour without the fog, 1 = white. Snow then fades "
+                                                "into the fog as in the game. 0 = not known.");
+        RemixGui::Checkbox("Glowing Fog Stops at Its Maximum###rtx.skyProvider.glowFogCutAtMax",
+                           &RtxNumos::glowFogCutAtMaxObject());
+        RemixGui::SetTooltipToLastWidgetOnHover("On: the fog near you is as thick as without a maximum. Off: the maximum makes "
+                                                "the fog thinner everywhere.");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Haze Blends Like a Game's###rtx.skyProvider.hazeDisplayBlend",
+                            &RtxNumos::hazeDisplayBlendObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Games lay their fog over the finished picture, where a thin fog hardly lifts dark "
+                                                "surfaces. 0 is physically right, 1 is as in such a game.");
+
         g_indirectHazeCombo.getKey(&RtxNumos::indirectHazeObject());
         ImGui::BeginDisabled(RtxNumos::indirectHaze() != IndirectHaze::Automatic);
         RemixGui::DragFloat("Fog Depth for Bounced Sky Light###rtx.skyProvider.indirectHazeMinFogDepth",

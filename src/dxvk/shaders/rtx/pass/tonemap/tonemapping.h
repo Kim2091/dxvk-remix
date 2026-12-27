@@ -107,9 +107,20 @@ struct ToneMappingHaloMeterArgs {
   float pixelFloor;           // The darkest light a pixel, and so the whole frame, counts as (physical units).
   float holdMaxStops;         // How far a held exposure may be from what a bright sky asks for. 0 = no limit.
   uint  excludeGlowBeforeSky; // 1 = AtmosphereForeground's glow is taken off the sky pixels.
-
   float glowUnitsPerKm;       // World units per km of AtmosphereForeground.w. Above 0: effects that glow in front of
                               // a surface are left out of the meter. 0 = they count.
+
+  // rtx.skyProvider.glowFog* (CompositeArgs), in physical units: this fog's brightness follows the exposure, so the meter
+  // takes it off the surfaces again. glowFogMax 0 = there is none.
+  vec3  glowFogRadiance;
+  float glowFogMax;
+  vec3  glowFogNearRadiance;
+  float glowFogStart;
+  float glowFogInverseRange;
+  float glowFogPower;
+  uint  glowFogDisplayBlend;
+  uint  glowFogCutAtMax;
+  float glowFogSurfaceLight;
   float viewTangentX;         // Tangent of half the horizontal and vertical field of view: turn the linear view Z of a
   float viewTangentY;         // pixel into its distance from the camera.
   float pad0;

@@ -44,6 +44,7 @@
 * the view model covers most of the frame.
 */
 #include "rtx/pass/tonemap/tonemapping.h"
+#include "rtx/utility/glow_fog.slangh"
 
 [[vk::binding(AUTO_EXPOSURE_HALO_COLOR_INPUT)]]
 RWTexture2D<float4> InColorBuffer;
@@ -165,33 +166,54 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
       radiance = max(radiance - AtmosphereForeground[gbufferPixel].rgb * cb.invPreExposure, float3(0.0f));
     }
 
+    // What lies in front of a surface comes off in the reverse order of the composite pass, which lays the haze over it, then
+    // the fog that shines by itself, then the effects. The depth of a pixel seen in a mirror or through water is not that of
+    // its fog, and its AtmosphereForeground holds a direction, so such a pixel stays as it is.
+    const bool surfacePixel = !primaryMiss && (uint(SharedFlags[gbufferPixel]) & kGeometryFlagsPsr) == 0;
+    const float2 view = (gbufferUv * 2.0f - 1.0f) * float2(cb.viewTangentX, cb.viewTangentY);
+    const float surfaceDistance = abs(primaryLinearViewZ) * sqrt(1.0f + dot(view, view));
+    const float4 foreground = surfacePixel && cb.glowUnitsPerKm > 0.0f ? AtmosphereForeground[gbufferPixel] : float4(0.0f);
+
     // Effects in front of a surface: a cloud on a mountain, a fire. Their glow follows the exposure as well, so the
     // pixel counts only for what the surface behind adds. AtmosphereForeground.w is the distance of the nearest effect,
     // or of the surface itself where only that one glows; such a surface stays in the meter.
     float surfaceShare = 1.0f;
-    if (!primaryMiss && cb.glowUnitsPerKm > 0.0f && (uint(SharedFlags[gbufferPixel]) & kGeometryFlagsPsr) == 0)
+    if (foreground.w > 0.0f && foreground.w * cb.glowUnitsPerKm < 0.99f * surfaceDistance)
     {
-      const float4 foreground = AtmosphereForeground[gbufferPixel];
-      const float2 view = (gbufferUv * 2.0f - 1.0f) * float2(cb.viewTangentX, cb.viewTangentY);
-      const float surfaceDistance = abs(primaryLinearViewZ) * sqrt(1.0f + dot(view, view));
+      const float glow = (foreground.r + foreground.g + foreground.b) * cb.invPreExposure;
       const float total = radiance.r + radiance.g + radiance.b;
-      if (foreground.w > 0.0f && foreground.w * cb.glowUnitsPerKm < 0.99f * surfaceDistance)
+      surfaceShare = total > 0.0f && isfinite(glow) ? saturate(1.0f - glow / total) : 1.0f;
+      radiance *= surfaceShare;
+    }
+
+    // The fog that shines by itself: only the light of the surface behind it counts. The same as applyGlowFog in the
+    // composite pass.
+    if (surfacePixel && cb.glowFogMax > 0.0f)
+    {
+      const float share = glowFogShare(surfaceDistance, cb.glowFogStart, cb.glowFogInverseRange, cb.glowFogPower, cb.glowFogMax,
+                                       cb.glowFogCutAtMax != 0);
+      float2 weights = glowFogWeights(share, cb.glowFogDisplayBlend != 0);
+      const float3 fogRadiance = glowFogRadianceAt(share, cb.glowFogNearRadiance, cb.glowFogRadiance);
+      if (cb.glowFogDisplayBlend != 0 && cb.glowFogSurfaceLight > 0.0f)
       {
-        const float glow = (foreground.r + foreground.g + foreground.b) * cb.invPreExposure;
-        surfaceShare = total > 0.0f && isfinite(glow) ? saturate(1.0f - glow / total) : 1.0f;
-        radiance *= surfaceShare;
+        const float3 albedo = PrimaryAlbedo[gbufferPixel].rgb;
+        weights.y = glowFogSurfaceKept(share, max(albedo.r, max(albedo.g, albedo.b)) * cb.glowFogSurfaceLight,
+                                       max(fogRadiance.r, max(fogRadiance.g, fogRadiance.b)));
       }
-      // rtx.autoExposure.halo.excludeHaze: the air in front of the surface, as the composite pass stored it. Divided by a
-      // dark surface's albedo below, haze counts as several times the light it is, and every misty view came out too dark.
-      // Only the light of the surface itself counts, as it is without the air. The less of it is left, the less the pixel.
-      else if (foreground.w < 0.0f)
-      {
-        const float through = min(-foreground.w, 1.0f);
-        const float haze = (foreground.r + foreground.g + foreground.b) * cb.invPreExposure;
-        const float share = total > 0.0f && isfinite(haze) ? saturate(1.0f - haze / total) : 0.0f;
-        radiance *= share / max(through, 0.02f);
-        surfaceShare = through * smoothstep(0.0f, 0.1f, share);
-      }
+      radiance = max(radiance - fogRadiance * weights.x, float3(0.0f)) / max(weights.y, 0.05f);
+    }
+
+    // rtx.autoExposure.halo.excludeHaze: the air in front of the surface, as the composite pass stored it. Divided by a
+    // dark surface's albedo below, haze counts as several times the light it is, and every misty view came out too dark.
+    // Only the light of the surface itself counts, as it is without the air. The less of it is left, the less the pixel.
+    if (foreground.w < 0.0f)
+    {
+      const float through = min(-foreground.w, 1.0f);
+      const float haze = (foreground.r + foreground.g + foreground.b) * cb.invPreExposure;
+      const float total = radiance.r + radiance.g + radiance.b;
+      const float share = total > 0.0f && isfinite(haze) ? saturate(1.0f - haze / total) : 0.0f;
+      radiance *= share / max(through, 0.02f);
+      surfaceShare = through * smoothstep(0.0f, 0.1f, share);
     }
 
     float3 lighting = radiance;

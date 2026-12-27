@@ -122,7 +122,7 @@ namespace dxvk {
       "to 16, 1 = as it is.");
     RTX_OPTION("rtx.skyProvider", Vector3, displayFloor, Vector3(0.0f, 0.0f, 0.0f),
       "The least the sky gets in the exposed picture, before tone mapping, as red, green and blue: the sky the camera sees, its "
-      "clouds, and their reflection in water and mirrors. A real sky long before dawn is black "
+      "clouds, the veil over land far away, and their reflection in water and mirrors. A real sky long before dawn is black "
       "beside a land bright enough to play in; many games paint it a dark blue. The sky never gets darker than about 70 % of "
       "this colour, and clouds, stars and glows still stand out. The sun, the moons, the haze over the land and the light on the "
       "scene stay as they are. A game plugin can set it by the hour and the weather. Range 0 to 16, 0 = off.");
@@ -164,6 +164,56 @@ namespace dxvk {
       "than this belong to the backdrop. They show in their display colors at rtx.skyProvider.backdropDisplayLevel, whatever "
       "the exposure, and neither the sun nor the sky lights them. For a game plugin that draws the game's own sky on a "
       "shell around the camera. 0 = off.");
+    RTX_OPTION("rtx.skyProvider", float, farVeilMax, 0.0f,
+      "How much of the land far away a veil in the colour of the air hides at most, 0 to 1. Real air shows mountains a few "
+      "kilometres away nearly unveiled, and rtx.atmosphere.hazeWorldScale cannot veil them: it makes the air thicker, but lower "
+      "by as much, and the summits stand above it. The veil depends on the distance alone. Needs the v3 haze. 0 = off.");
+    RTX_OPTION("rtx.skyProvider", float, farVeilMeters, 2500.0f,
+      "The distance in metres at which rtx.skyProvider.farVeilMax has reached 63 % of its strength. A tenth of that distance is "
+      "nearly free of it (3 %).");
+    RTX_OPTION("rtx.skyProvider", Vector3, farVeilNearColor, Vector3(1.0f, 1.0f, 1.0f),
+      "The colour of the thin part of the veil over far land (rtx.skyProvider.farVeilMax), as red, green and blue next to the air "
+      "at the horizon. Many games start their fog dark and let it grow brighter with the distance: below 1 land a few hundred "
+      "metres away keeps its outlines in front of a bright sky. Range 0 to 4, 1 = the colour of the air.");
+    RTX_OPTION("rtx.skyProvider", Vector3, farVeilFarColor, Vector3(1.0f, 1.0f, 1.0f),
+      "The same for the thick part of the veil, on land kilometres away. Between the two the colour follows the strength of the "
+      "veil. Range 0 to 4, 1 = the colour of the air.");
+    RTX_OPTION("rtx.skyProvider", Vector3, farVeilAirColor, Vector3(0.0f, 0.0f, 0.0f),
+      "The colour of the air at the horizon in the game's own picture, linear, which the two colours of the veil stand next "
+      "to. Our own air has another colour than a game's, usually whiter, and a veil next to it lost the hue the game gives "
+      "its far land: blue mountains came out brown. With this the veil takes only its brightness from our air. Its strongest "
+      "channel says how much: 1 = wholly this colour, 0 = the colour our air has.");
+    RTX_OPTION("rtx.skyProvider", float, glowFogMax, 0.0f,
+      "A fog that shines by itself, over everything but the sky: the largest share of the picture it takes, 0 to 1. For places "
+      "whose air glows in the game with no light to make it do so, such as a cave with glowing mist. The haze's own fog needs "
+      "light. A game plugin sets it. The exposure ignores it. 0 = off.");
+    RTX_OPTION("rtx.skyProvider", Vector3, glowFogColor, Vector3(0.0f, 0.0f, 0.0f),
+      "The display color (0 to 1) of the fog that shines by itself.");
+    RTX_OPTION("rtx.skyProvider", Vector3, glowFogNearColor, Vector3(-1.0f, -1.0f, -1.0f),
+      "The display color (0 to 1) of that fog where it is thin, near the camera. It turns into rtx.skyProvider.glowFogColor as "
+      "the fog gets thicker. A negative value = the same color everywhere.");
+    RTX_OPTION("rtx.skyProvider", bool, glowFogCutAtMax, false,
+      "How rtx.skyProvider.glowFogMax holds the fog back. Off, it makes the fog thinner at every distance. On, the fog grows "
+      "as if there was no maximum and stops growing where it reaches it, as games do that cut their fog off.");
+    RTX_OPTION("rtx.skyProvider", float, glowFogDisplayLevel, 1.0f,
+      "How bright a white fog of rtx.skyProvider.glowFogColor is in the exposed picture, before tone mapping. Range 0 to 16.");
+    RTX_OPTION("rtx.skyProvider", float, glowFogStartMeters, 0.0f,
+      "How far from the camera the fog that shines by itself begins, in meters.");
+    RTX_OPTION("rtx.skyProvider", float, glowFogEndMeters, 1000.0f,
+      "Where the fog that shines by itself reaches rtx.skyProvider.glowFogMax, in meters.");
+    RTX_OPTION("rtx.skyProvider", float, glowFogPower, 1.0f,
+      "How the fog that shines by itself grows between its start and its end: 1 evenly, below 1 sooner. Range 0.05 to 8.");
+    RTX_OPTION("rtx.skyProvider", bool, glowFogDisplayBlend, false,
+      "Blends the fog that shines by itself as a game does that lays its fog over the finished picture: a thin fog lifts dark "
+      "surfaces much less than bright ones. Off, it blends in linear light.");
+    RTX_OPTION("rtx.skyProvider", float, glowFogSurfaceLight, 0.0f,
+      "With rtx.skyProvider.glowFogDisplayBlend: the display value (1 = white) a white surface has in the light of this hour without "
+      "fog. Bright surfaces such as moonlit snow then fade into the fog as fast as in the game. Without it they show through. "
+      "Range 0 to 16, 0 = not known.");
+    RTX_OPTION("rtx.skyProvider", float, hazeDisplayBlend, 0.0f,
+      "How far the haze over surfaces blends as in a game that lays its fog over the finished picture, 0 to 1. A thin haze in "
+      "front of something in the shade then lifts it much less; far away, where the haze covers nearly everything, nothing "
+      "changes. It also dims the glow of lamps in thin haze. For games whose own fog looks like that. 0 = physical.");
     RTX_OPTION("rtx.skyProvider", IndirectHaze, indirectHaze, IndirectHaze::Full,
       "How much of the v3 haze's fog the sky light gathered by indirect rays passes through. 0: Off, the indirect "
       "rays see the sky without fog. 1: Automatic, the fog fades out of the indirect sky light while the fog is thin "
@@ -249,6 +299,20 @@ namespace dxvk {
     float indirectHazeFogDepth() const { return m_indirectHazeFogDepth; }
     numos::Renderer& renderer();
 
+    // rtx.skyProvider.glowFog* for this frame (beginFrame). Without the fog maxShare is 0.
+    struct GlowFog {
+      Vector3 radiance = Vector3(0.0f, 0.0f, 0.0f);      // pre-exposed
+      Vector3 nearRadiance = Vector3(0.0f, 0.0f, 0.0f);  // the same for its thin part
+      float maxShare = 0.0f;
+      float start = 0.0f;         // world units
+      float inverseRange = 0.0f;
+      float power = 1.0f;
+      bool displayBlend = false;
+      bool cutAtMax = false;
+      float surfaceLight = 0.0f;  // of a white surface, pre-exposed, 0 = not known
+    };
+    const GlowFog& glowFog() const { return m_glowFog; }
+
     // rtx.skyProvider.palette* and displayLimitContrast as the shaders take them (RaytraceArgs::skyPalette).
     static SkyPaletteArgs skyPalette();
 
@@ -318,6 +382,7 @@ namespace dxvk {
     numos_features::CompositeHaze m_compositeHaze = {};
     std::optional<GameSky> m_gameSky;
     GameSkyState m_gameSkyState;
+    GlowFog m_glowFog;
     bool m_postDepthDone = false;  // dispatchPostDepth ran since this frame's beginFrame
     bool m_argsCleared = false;    // the args buffer was zeroed once (it is read even while NUMOS is off)
     float m_indirectHazeWeight = 1.0f;

@@ -618,6 +618,28 @@ namespace dxvk {
         ? std::max(backdropLayerDistanceMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale() : 0.0f;
       constants.skyBackdropLayerGain = layers ? std::min(constants.skyBackdropRadiance / emitter, 16777216.0f) : 1.0f;
     }
+    {
+      m_glowFog = GlowFog();
+      const float exposure = PreExposure::trackedExposure();
+      const float unitsPerMeter = RtxOptions::getMeterToWorldUnitScale();
+      const float range = (glowFogEndMeters() - glowFogStartMeters()) * unitsPerMeter;
+      if (glowFogMax() > 0.0f && range > 0.0f && std::isfinite(exposure) && exposure > 0.0f) {
+        // A display colour, so its white sits at a level of the picture, like the backdrop's.
+        const float white = std::clamp(glowFogDisplayLevel(), 0.0f, 16.0f) / exposure * PreExposure::get();
+        const auto channel = [white](float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f) * white; };
+        const auto radiance = [&channel](const Vector3& c) { return Vector3(channel(c.x), channel(c.y), channel(c.z)); };
+        const Vector3 nearColor = glowFogNearColor();
+        m_glowFog.radiance = radiance(glowFogColor());
+        m_glowFog.nearRadiance = std::min({ nearColor.x, nearColor.y, nearColor.z }) >= 0.0f ? radiance(nearColor) : m_glowFog.radiance;
+        m_glowFog.maxShare = std::clamp(glowFogMax(), 0.0f, 1.0f);
+        m_glowFog.start = std::max(glowFogStartMeters(), 0.0f) * unitsPerMeter;
+        m_glowFog.inverseRange = 1.0f / range;
+        m_glowFog.power = std::clamp(glowFogPower(), 0.05f, 8.0f);
+        m_glowFog.displayBlend = glowFogDisplayBlend();
+        m_glowFog.cutAtMax = glowFogCutAtMax();
+        m_glowFog.surfaceLight = glowFogSurfaceLight() > 0.0f ? std::pow(std::min(glowFogSurfaceLight(), 16.0f), 2.2f) * white : 0.0f;
+      }
+    }
     constants.indirectHazeWeight = 1.0f;
     if (!m_argsCleared) {
       ctx.clearBuffer(m_argsBuffer, 0, m_argsBuffer->info().size, 0);

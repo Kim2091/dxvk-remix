@@ -611,6 +611,35 @@ namespace dxvk {
     compositeArgs.skyDisplayGain = rtOutput.m_raytraceArgs.skyDisplayGain;
     compositeArgs.skyDisplayFloor = rtOutput.m_raytraceArgs.skyDisplayFloor;
     compositeArgs.skyPalette = rtOutput.m_raytraceArgs.skyPalette;
+    {
+      const RtxNumos::GlowFog& fog = ctx->getCommonObjects()->metaNumos().glowFog();
+      compositeArgs.glowFogMax = fog.maxShare;
+      compositeArgs.glowFogRadiance = { fog.radiance.x, fog.radiance.y, fog.radiance.z };
+      compositeArgs.glowFogStart = fog.start;
+      compositeArgs.glowFogInverseRange = fog.inverseRange;
+      compositeArgs.glowFogPower = fog.power;
+      compositeArgs.glowFogDisplayBlend = fog.displayBlend ? 1u : 0u;
+      compositeArgs.glowFogCutAtMax = fog.cutAtMax ? 1u : 0u;
+      compositeArgs.glowFogNearRadiance = { fog.nearRadiance.x, fog.nearRadiance.y, fog.nearRadiance.z };
+      compositeArgs.glowFogSurfaceLight = fog.surfaceLight;
+      compositeArgs.hazeDisplayBlend = std::clamp(RtxNumos::hazeDisplayBlend(), 0.0f, 1.0f);
+      const float veilRange = RtxNumos::farVeilMeters() * RtxOptions::getMeterToWorldUnitScale();
+      const bool veil = std::isfinite(veilRange) && veilRange > 0.0f;
+      compositeArgs.farVeilInverseRange = veil ? 1.0f / veilRange : 0.0f;
+      compositeArgs.farVeilMax = veil ? std::clamp(RtxNumos::farVeilMax(), 0.0f, 1.0f) : 0.0f;
+      const auto veilColor = [](const Vector3& color) {
+        const auto part = [](float c) { return std::isfinite(c) ? std::clamp(c, 0.0f, 4.0f) : 1.0f; };
+        return vec3 { part(color.x), part(color.y), part(color.z) };
+      };
+      compositeArgs.farVeilNearColor = veilColor(RtxNumos::farVeilNearColor());
+      compositeArgs.farVeilFarColor = veilColor(RtxNumos::farVeilFarColor());
+      const Vector3 veilAir = RtxNumos::farVeilAirColor();
+      const float veilAirMost = std::max({ veilAir.x, veilAir.y, veilAir.z });
+      const bool veilAirKnown = std::isfinite(veilAir.x + veilAir.y + veilAir.z) && std::min({ veilAir.x, veilAir.y, veilAir.z }) >= 0.0f &&
+                                veilAirMost > 1e-3f;
+      compositeArgs.farVeilAirColor = veilAirKnown ? vec3 { veilAir.x / veilAirMost, veilAir.y / veilAirMost, veilAir.z / veilAirMost } : vec3 { 1.0f, 1.0f, 1.0f };
+      compositeArgs.farVeilAirShare = veilAirKnown ? std::min(veilAirMost, 1.0f) : 0.0f;
+    }
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool skyAuthored = settings.gameSkyRasterized || compositeArgs.skyProviderActive || compositeArgs.skyIsBackdrop || domeLightArgs.active;
     // The water around the camera lies before every sky.

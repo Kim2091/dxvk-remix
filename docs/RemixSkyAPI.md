@@ -254,6 +254,22 @@ by default, and a host sets them by the hour and the weather. They act on the sk
 
 The limit, the floor and the backdrop follow the exposure of the frame before, so they sit at a level of the picture.
 
+## Fog a game paints itself
+
+Physical haze needs light, and it leaves mountains a few kilometers away nearly clear. Games paint both differently. These
+settings lie on top of the haze, are off by default, and change nothing but the picture.
+
+| Setting | What it does |
+| :-- | :-- |
+| `rtx.skyProvider.farVeilMax`, `farVeilMeters` | A veil over land far away in the color of the air there, by the distance alone. At `farVeilMeters` it has 63 % of its strength, at a tenth of that 3 %. It takes the limit and the floor of the visible sky, so far land fades into the sky beside it. Needs the v3 haze. |
+| `rtx.skyProvider.farVeilNearColor`, `farVeilFarColor` | The colors of its thin and its thick part, next to the color of the air. Below 1, land keeps its outline in front of a bright sky. |
+| `rtx.skyProvider.farVeilAirColor` | The color of the air in the game's own picture, which the two colors above then stand next to. Its strongest channel says how much of it the veil takes. |
+| `rtx.skyProvider.hazeDisplayBlend` | How far the haze over surfaces blends as in a game that lays its fog over the finished picture: thin haze lifts what lies in the shade much less. |
+| `rtx.skyProvider.glowFogMax`, `glowFog*` | A fog that shines by itself, for a cave with glowing mist and other places whose air glows without a light. It has a display color for its thin and its thick part, a start, an end and a power, all in the way games describe their fog. |
+
+The fog that shines by itself keeps its brightness in the exposed picture, and auto exposure takes it off the surfaces
+before it measures them. It lights nothing, and a camera under water sees none of it.
+
 ## The game's original sky: `__sky.originalLight`, `__sky.originalFog`, `__sky.originalStops`, `__sky.originalExposureBias`
 
 With `rtx.skyMode` 0 the picture shows the sky, clouds and weather the game draws. That picture lights the scene as a

@@ -91,6 +91,12 @@ vec3 skyPaletteAt(SkyPaletteArgs palette, float height)
   return palette.middle * (1.0f - horizon - zenith) + palette.horizon * horizon + palette.zenith * zenith;
 }
 
+// The palette's colour of the air at the horizon, which rtx.skyProvider.farVeilNearColor and farVeilFarColor stand next to.
+vec3 skyPaletteAir(SkyPaletteArgs palette)
+{
+  return 0.5f * (palette.middle + palette.horizon);
+}
+
 // The limit where the clouds hide this share of the sky.
 float skyPaletteLimit(SkyPaletteArgs palette, float limit, float clouds)
 {
