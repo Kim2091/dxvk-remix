@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### The bridge server checks its launch arguments
+Starting the 64-bit bridge program by hand, without the arguments a game passes, could crash it. It writes a line to its log and closes now, also for an incomplete id.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### A damaged or cut-off mod package is noticed
 Reading a texture from a package ignored how much was read, so a package that was cut off or damaged gave black or wrong textures without a word. Such a texture now fails with a line in the log, and keeps the detail it already has. Two threads that read from the same package at the same time no longer get each other's data.
 - Options: none.
