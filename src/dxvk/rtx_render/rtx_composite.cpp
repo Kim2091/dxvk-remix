@@ -189,6 +189,8 @@ namespace dxvk {
         TEXTURE2D(COMPOSITE_PREVIOUS_SKY_COVER_INPUT)
         RW_TEXTURE2D(COMPOSITE_SKY_COVER_OUTPUT)
         RW_TEXTURE2D(COMPOSITE_PRIMARY_DISOCCLUSION_MASK_OUTPUT)
+        RW_TEXTURE2D(COMPOSITE_FIRST_HIT_DEPTH_INPUT_OUTPUT)
+        RW_TEXTURE2D(COMPOSITE_FIRST_HIT_SCREEN_SPACE_MOTION_VECTOR_INPUT_OUTPUT)
       END_PARAMETER()
     };
 
@@ -518,6 +520,8 @@ namespace dxvk {
       ctx->useRayReconstruction() ? rtOutput.m_primaryDepthDLSSRR.view(Resources::AccessType::ReadWrite) : nullptr, nullptr);
     ctx->bindResourceView(COMPOSITE_PRIMARY_SCREEN_SPACE_MOTION_VECTOR_DLSSRR_INPUT_OUTPUT,
       ctx->useRayReconstruction() ? rtOutput.m_primaryScreenSpaceMotionVectorDLSSRR.view : nullptr, nullptr);
+    ctx->bindResourceView(COMPOSITE_FIRST_HIT_DEPTH_INPUT_OUTPUT, rtOutput.m_firstHitDepth.view, nullptr);
+    ctx->bindResourceView(COMPOSITE_FIRST_HIT_SCREEN_SPACE_MOTION_VECTOR_INPUT_OUTPUT, rtOutput.m_firstHitScreenSpaceMotionVector.view, nullptr);
     const bool clearSkyHistory = m_clearSkyHistory && ctx->useRayReconstruction() && m_skyCover[0].isValid();
     ctx->bindResourceView(COMPOSITE_PREVIOUS_SKY_COVER_INPUT, clearSkyHistory ? m_skyCover[(frameIdx + 1) & 1].view : nullptr, nullptr);
     ctx->bindResourceView(COMPOSITE_SKY_COVER_OUTPUT, clearSkyHistory ? m_skyCover[frameIdx & 1].view : nullptr, nullptr);
@@ -623,6 +627,8 @@ namespace dxvk {
     compositeArgs.lensMask = rtOutput.m_raytraceArgs.lensMask;
     compositeArgs.previousLensMask = rtOutput.m_raytraceArgs.previousLensMask;
     compositeArgs.lensFeatureMask = rtOutput.m_raytraceArgs.lensFeatureMask;
+    compositeArgs.cloudMotionVectorsFirstHit = compositeArgs.cloudMotionVectors != 0 &&
+      rtOutput.m_firstHitDepth.isValid() && rtOutput.m_firstHitScreenSpaceMotionVector.isValid() ? 1u : 0u;
     compositeArgs.enhanceAlbedo = ctx->useRayReconstruction() && rayReconstruction.enableDetailEnhancement();
     compositeArgs.writeRayReconstructionHitDistance = ctx->useRayReconstruction() ? 1u : 0u;
     compositeArgs.enableDlssNrVolumetricControlMask = rtOutput.m_raytraceArgs.enableDlssNrVolumetricControlMask;

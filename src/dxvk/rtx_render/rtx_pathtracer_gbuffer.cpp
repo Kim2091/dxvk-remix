@@ -1336,6 +1336,23 @@ namespace dxvk {
       stamp("GBufferPSRPrepare");
     };
 
+    // Keeps the first hit's depth and motion for frame generation (rtx.dlfg.useFirstHitMotionAndDepth), before the PSR
+    // passes replace them with those of what the glass or mirror shows.
+    auto keepFirstHitForFrameGeneration = [&]() {
+      if (!rtOutput.m_firstHitDepth.isValid() || !rtOutput.m_firstHitScreenSpaceMotionVector.isValid()) {
+        return;
+      }
+
+      ScopedGpuProfileZone(ctx, "First Hit For Frame Generation");
+      const VkImageSubresourceLayers layers = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+      const VkOffset3D origin = { 0, 0, 0 };
+      ctx->copyImage(rtOutput.m_firstHitDepth.image, layers, origin,
+                     rtOutput.m_primaryDepth.image, layers, origin, rtOutput.m_primaryDepth.image->info().extent);
+      ctx->copyImage(rtOutput.m_firstHitScreenSpaceMotionVector.image, layers, origin,
+                     rtOutput.m_primaryScreenSpaceMotionVector.image, layers, origin,
+                     rtOutput.m_primaryScreenSpaceMotionVector.image->info().extent);
+    };
+
     // Without unordered geometry the pass finds no decal or particle and writes nothing. The debug views still need it,
     // because it clears their image.
     const bool hasUnorderedGeometry = !ctx->getSceneManager().getAccelManager().isUnorderedTlasEmpty();
@@ -1395,6 +1412,7 @@ namespace dxvk {
       }
 
       stamp("GBufferPrimaryRays");
+      keepFirstHitForFrameGeneration();
       dispatchDeferredDecals();
       dispatchPSRPrepare();
 
@@ -1444,6 +1462,7 @@ namespace dxvk {
       }
 
       stamp("GBufferPrimaryRays");
+      keepFirstHitForFrameGeneration();
       dispatchDeferredDecals();
       dispatchPSRPrepare();
 
@@ -1475,6 +1494,7 @@ namespace dxvk {
       }
 
       stamp("GBufferPrimaryRays");
+      keepFirstHitForFrameGeneration();
       dispatchDeferredDecals();
       dispatchPSRPrepare();
 

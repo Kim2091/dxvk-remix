@@ -157,5 +157,6 @@ struct CompositeArgs {
   uint lensMask;
   uint previousLensMask;
   uint lensFeatureMask;
-  uint lensPad;
+  // The cloud's depth and motion also go to the first hit images of frame generation (rtx.dlfg.useFirstHitMotionAndDepth).
+  uint cloudMotionVectorsFirstHit;
 };

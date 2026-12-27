@@ -2120,6 +2120,37 @@ void updateNrcOnGBufferHitTrainingAndQueryPaths(
 #endif
 }
 
+// Stores the primary depth and screen-space motion vector of the first hit of a pixel that a PSR pass resolves.
+// The PSR pass replaces them. Until then, and where it finds nothing to resolve, the pixel would hold those of an older frame.
+void geometryResolverOutputPsrFirstHitMotion(
+  uvec2 pixelCoordinate, SurfaceInteraction surfaceInteraction, vec4 accumulatedRotation, float virtualHitDistance)
+{
+  // The same projection as in geometryResolverOutputSurface.
+  const Ray originalCameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate, false);
+  const float depthHitDistance = geometryResolverDepthHitDistance(virtualHitDistance, surfaceInteraction);
+  const vec3 translatedHitPosition = originalCameraRay.direction * depthHitDistance;
+  const float4 projectionSpacePosition = mul(cb.camera.translatedWorldToProjectionJittered, float4(translatedHitPosition, 1.f));
+  const float depth = projectionSpacePosition.z / projectionSpacePosition.w;
+
+  vec3 virtualMotion = quaternionTransformVector(accumulatedRotation, surfaceInteraction.motion, true);
+
+  bool lensHistoryDiscard;
+  const bool isLensPixel = geometryResolverLensReprojectHit(
+    pixelCoordinate, originalCameraRay, depthHitDistance, translatedHitPosition, virtualMotion, lensHistoryDiscard);
+
+  const vec2 prevNDC = cameraTranslatedWorldPosToPrevNDC(cb.camera, translatedHitPosition, virtualMotion);
+  const vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
+  vec2 motionVectorPixel = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);
+
+  if (cb.forceStaticSceneMotionVectors && !isLensPixel)
+  {
+    motionVectorPixel = cameraCalcStaticSceneMotionVectorPixel(cb.camera, ndc, depth);
+  }
+
+  PrimaryDepth[pixelCoordinate] = depth;
+  PrimaryScreenSpaceMotionVector[pixelCoordinate] = motionVectorPixel;
+}
+
 // Stores the camera-to-surface distance of a PSR surface (water, glass, a mirror) for the composite's aerial
 // perspective and the raster particles' depth test (documentation/RasterParticles.md, Glass, mirrors and portals).
 // Once PSR replaces the primary surface, every G-buffer distance describes the replaced path.
@@ -2814,6 +2845,11 @@ void geometryResolverVertex(
 
   if (GBUFFER_FEATURE_INLINE_PSR_SAMPLING && !push.usePSRPrepare && geometryResolverState.performedAnyPSR())
   {
+    // With the PSR prepare pass the first hit is stored above.
+    geometryResolverOutputPsrFirstHitMotion(
+      geometryResolverState.pixelCoordinate, surfaceInteraction,
+      geometryResolverState.accumulatedRotation, geometryResolverState.accumulatedHitDistance);
+
     PrimaryAttenuation[geometryResolverState.pixelCoordinate] = colorToR11G11B10(geometryResolverState.attenuation);
   }
   

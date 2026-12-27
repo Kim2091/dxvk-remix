@@ -133,6 +133,9 @@
 #define COMPOSITE_PREVIOUS_SKY_COVER_INPUT                          64
 #define COMPOSITE_SKY_COVER_OUTPUT                                  65
 #define COMPOSITE_PRIMARY_DISOCCLUSION_MASK_OUTPUT                  66
+// The first hit's depth and motion for frame generation (CompositeArgs::cloudMotionVectorsFirstHit), bound only while they exist.
+#define COMPOSITE_FIRST_HIT_DEPTH_INPUT_OUTPUT                      67
+#define COMPOSITE_FIRST_HIT_SCREEN_SPACE_MOTION_VECTOR_INPUT_OUTPUT 68
 
 // Outputs
 

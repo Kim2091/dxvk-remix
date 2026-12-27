@@ -1097,6 +1097,15 @@ float applyCloudMotionVectors(uint2 pixelCoordinate, float cloudCoverage)
     PrimaryDepth[pixelCoordinate] = cloudDepth;
   }
 
+  if (cb.cloudMotionVectorsFirstHit != 0)
+  {
+    FirstHitScreenSpaceMotionVector[pixelCoordinate] = lerp(FirstHitScreenSpaceMotionVector[pixelCoordinate], cloudMotion, weight);
+    if (cloudDominates)
+    {
+      FirstHitDepth[pixelCoordinate] = cloudDepth;
+    }
+  }
+
   if (cb.useRayReconstruction)
   {
     PrimaryScreenSpaceMotionVectorDLSSRR[pixelCoordinate] =
