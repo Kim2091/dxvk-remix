@@ -569,7 +569,8 @@ namespace dxvk {
     const PixelLayout layout = image != nullptr ? pixelLayout(image->info().format) : PixelLayout::Unsupported;
     if (layout == PixelLayout::Unsupported || image->info().sampleCount != VK_SAMPLE_COUNT_1_BIT ||
         (image->info().usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0) {
-      if (!m_thumbnailWarned) {
+      // Only a game that asks for thumbnails has a use for the warning.
+      if (!m_thumbnailWarned && !thumbnailRequest().empty()) {
         m_thumbnailWarned = true;
         Logger::warn(image == nullptr
           ? std::string("[Screenshot] no thumbnail: there is no render target")
