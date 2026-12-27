@@ -56,8 +56,9 @@ namespace dxvk {
     RTX_OPTION("rtx.hostCalibration", float, emissiveBlendWhiteIntensity, 0.0f,
                "With emissiveBlendsKeepShading: the material emissive intensity at which a blended emitter's white is at "
                "emissiveBlendDisplayLevel. A stronger emitter is brighter by the ratio, up to emissiveBlendStrongDisplayLevel, and "
-               "keeps its colour. Games draw neon signs with such strengths. Without it a sign is only as bright as one of "
-               "strength 1. Set it to rtx.worldSpaceCapture.unlitColorIntensity where that is used. 0 = off.");
+               "keeps its colour. See-through parts gain less, so faint haze stays faint. Games draw neon signs with such "
+               "strengths. Without it a sign is only as bright as one of strength 1. Set it to "
+               "rtx.worldSpaceCapture.unlitColorIntensity where that is used. 0 = off.");
     RTX_OPTION("rtx.hostCalibration", float, emissiveBlendStrongDisplayLevel, 4.0f,
                "With emissiveBlendWhiteIntensity: the exposed level, before tone mapping, that the white of the strongest blended "
                "emitters reaches. Not lower than emissiveBlendDisplayLevel.");

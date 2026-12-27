@@ -50,7 +50,7 @@ Lamps of old games cast no shadows, so many stand inside the model they belong t
 - Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
 
 ### Strong neon signs are as bright as the game shows them
-Games multiply the colour of a neon tube by a strength of 4 to 12. The cap for blended glow divided that strength out again, so such a sign had only about a fifth of its brightness. A blended glow above a set intensity is now brighter by the ratio, up to a level of its own, and keeps its colour. It is preset-independent, because it costs nothing.
+Games multiply the colour of a neon tube by a strength of 4 to 12. The cap for blended glow divided that strength out again, so such a sign had only about a fifth of its brightness. A blended glow above a set intensity is now brighter by the ratio, up to a level of its own, and keeps its colour. It is preset-independent, because it costs nothing. See-through parts gain only their share, so faint haze stays faint.
 - Options: added `rtx.hostCalibration.emissiveBlendWhiteIntensity` (0, off) and `rtx.hostCalibration.emissiveBlendStrongDisplayLevel` (4).
 - Commits: 78de6d6020b, b182faa1e75.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)

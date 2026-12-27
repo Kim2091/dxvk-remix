@@ -1635,7 +1635,9 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
 
       if (cb.emissiveBlendWhiteIntensity > 0.0f && intensity > cb.emissiveBlendWhiteIntensity)
       {
-        const float strength = min(intensity / cb.emissiveBlendWhiteIntensity, cb.emissiveBlendMostStrength);
+        // A see-through part takes its share of the strength only. A faint sheet of haze would else light up the sky.
+        const float strength = mix(1.0f, min(intensity / cb.emissiveBlendWhiteIntensity, cb.emissiveBlendMostStrength),
+                                   saturate(emissiveBlendOverrideInfluence));
         emissiveRadiance *= strength;
         cap *= strength;
       }
