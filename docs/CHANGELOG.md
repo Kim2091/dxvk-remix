@@ -213,6 +213,18 @@ An additive effect no longer has to darken what is behind it, and it can keep it
 - Options: added `rtx.wboitAdditiveBlending`, `rtx.wboitAdditiveBackgroundLevel` (0), `rtx.hostCalibration.emissiveBlendsKeepShading`, `rtx.hostCalibration.emissiveBlendsFollowExposure` and `rtx.hostCalibration.seenEmissiveDisplayLevel` (0).
 - Commits: 1954ee1e7e7.
 
+### Sky and cloud work nobody sees can be left out
+The NUMOS sky spent the same time in a closed room as outdoors, and baked the cloud reflection dome anew on every frame of a slow weather change. Three options leave that work out, all off by default. The first two do not change the picture. With the third, clouds in reflections can trail a slow weather change by up to 2 %.
+- Options: added, all under `rtx.atmosphere.`: `cloudSkipUnseenTiles`, `hazeSkipEmptyInterior`, `cloudSecondaryLutDriftInterleave`, with controls in the NUMOS sky menu.
+- `cloudSkipUnseenTiles`: the on-screen cloud passes leave alone the 16x16 pixel tiles in which only surfaces in front of the clouds show. This frame's depth decides, so clouds are there in the same frame a door opens on the sky. Its pass `cloud_render_tiles` compiles only while the option is on.
+- `hazeSkipEmptyInterior`: in an interior without fog the v3 haze writes its empty volume once and then rests. The sky light cells and what particles read from them keep running.
+- `cloudSecondaryLutDriftInterleave`: the cloud reflection dome keeps its turns (Cloud Reflection Interleave) while sun and weather only drift. A jump, such as a weather command or fast travel, starts it over in that same frame.
+- `rtx.atmosphere.aerialPerspectiveFarLutInterval` above 1 now rebuilds the distant air whole in every frame in which an input moves by more than a visible step, so a sudden change arrives everywhere at once. No change at 1, the default.
+- Not measured yet.
+- Tests: `tests/rtx/unit/test_numos_features.cpp`, and in NUMOS `testCloudScreenTiles`, `testHazeSkipEmptyInterior`, `testBakeTurns` and `testBakeTurnsRenderer`.
+- Commits: the commit that adds this entry.
+- Docs: `docs/cloud-temporal-filter.md` and `docs/aerial-perspective-v2.md` in NUMOS.
+
 ### Smoke, dust and stains take the right light
 Blended particles beyond the range of the volumetric light cache are lit by the sun, a game's own particles can take the sky's light, and a half see-through layer can take the light of the surface behind it. Ray Reconstruction can drop the history of pixels where smoke passed in front of an open sky, which kept smudges there for seconds.
 - Options: added `rtx.particles.skyLitGameParticles`, `rtx.stochasticAlphaBlendBackingDistance` (0) and `rtx.rayreconstruction.clearSkyHistoryBehindParticles`.

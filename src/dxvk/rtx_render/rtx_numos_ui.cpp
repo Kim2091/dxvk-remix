@@ -449,6 +449,7 @@ namespace dxvk {
         choice("cloudQuarterMarchSchedule", "Quarter March Schedule", values, names, 4);
       }
       setting("cloudEmptyPixelSkip", "Skip Empty Pixels");
+      setting("cloudSkipUnseenTiles", "Skip Areas Where No Cloud Can Show");
       setting("cloudMarchRayBudgetMillions", "March Ray Budget (Millions)", 0.05f, 0.0f, 8.0f, "%.2f");
       setting("cloudMarchEarlyExit", "Early Exit in Thick Cloud");
       setting("cloudTemporalStillSamples", "Still History (samples)", 0.5f, 1.0f, 1024.0f);
@@ -459,6 +460,7 @@ namespace dxvk {
         static const char* names[] = { "Every frame", "Half per frame", "Quarter per frame" };
         choice("cloudSecondaryLutInterleaveMode", "Cloud Reflection Interleave", values, names, 3);
       }
+      setting("cloudSecondaryLutDriftInterleave", "Keep the Interleave in Slow Weather Changes");
       {
         static const int values[] = { 0, 2 };
         static const char* names[] = { "Off", "On" };
@@ -701,6 +703,7 @@ namespace dxvk {
         if (ImGui::TreeNode("Interior")) {
           setting("hazeInteriorFogVisibilityMeters", "Interior Fog Visibility", 1.0f, 0.0f, 10000.0f, "%.0f m");
           setting("hazeInteriorAmbient", "Interior Fog Light", 0.01f, 0.0f, 1.0f, "%.2f");
+          setting("hazeSkipEmptyInterior", "Skip Haze Work in Rooms Without Fog");
           ImGui::TreePop();
         }
         RemixGui::Checkbox("Game Fog in Haze###rtx.numos.gameFogInHaze", &RtxNumos::gameFogInHazeObject());
