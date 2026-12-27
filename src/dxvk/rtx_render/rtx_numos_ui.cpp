@@ -775,6 +775,14 @@ namespace dxvk {
                             &RtxNumos::sunReflectionFogPowerObject(), 0.05f, 1.0f, 16.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
         RemixGui::SetTooltipToLastWidgetOnHover("How strongly the fog hides the sun's reflection on glossy surfaces. "
                                                 "1 dims it as much as the rest of the sunlight. Haze v3 only.");
+        RemixGui::DragFloat("Sky Light inside Water###rtx.skyProvider.waterLight",
+                            &RtxNumos::waterLightObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How brightly water shows its own color, for games that give water one. "
+                                                "Lower it when water glows under a cloudy sky.");
+        RemixGui::DragFloat("Shade on Water###rtx.skyProvider.waterShade",
+                            &RtxNumos::waterShadeObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Water under roofs, bridges and trees shows its own color darker. At 0 it shows it "
+                                                "as brightly as in the open.");
 
         g_indirectHazeCombo.getKey(&RtxNumos::indirectHazeObject());
         ImGui::BeginDisabled(RtxNumos::indirectHaze() != IndirectHaze::Automatic);

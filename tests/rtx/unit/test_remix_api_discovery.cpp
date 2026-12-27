@@ -358,8 +358,9 @@ namespace {
           bridgeStructRevisionForVersion(REMIXAPI_FUNCTION_DRAW_INSTANCE, REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_WIND_EXT, k15) == 0,
           "the bridge forwards the instance wind as a flat struct to 1.6 and later callers");
     for (uint32_t function : kFunctions) {
-      check(runtimeStructRevision(function, static_cast<remixapi_StructType>(0x4E56100Cu)) == 0,
-            "0x4E56100C, reserved for the Fallout 4 line's 1.16, is read by no function");
+      check(runtimeStructRevision(function, static_cast<remixapi_StructType>(0x4E56100Cu)) ==
+              (function == REMIXAPI_FUNCTION_CREATE_MATERIAL ? 3u : 0u),
+            "only CreateMaterial reads the translucent animated normals (0x4E56100C), at revision 3");
     }
     // The bounce light factor of lights (1.19).
     check(REMIXAPI_STRUCT_TYPE_LIGHT_INFO_INDIRECT_EXT == 0x4E56100F && isFlatStruct(REMIXAPI_STRUCT_TYPE_LIGHT_INFO_INDIRECT_EXT),

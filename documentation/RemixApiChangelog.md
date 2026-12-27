@@ -119,6 +119,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `remixapi_DestroyConfigLayer` and `remixapi_GetConfigValue`. No interface or header change.
   See `docs/RemixApi.md`, "Updates and config layers through the bridge".
 
+- 2026-12-26: version 1.22.0, the look of water. The flat struct
+  `remixapi_MaterialInfoTranslucentAnimatedNormalEXT`
+  (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT` = 0x4E56100C,
+  the number the Fallout 4 line gave it in 1.16) gives one translucent material its own wave
+  strength, flow and layer scale (revision 1), a colour inside the water, a reflection scale
+  and a shore fade (revision 2) and sparkle (revision 3). `QueryStructSupport` reports
+  revision 3 on `CREATE_MATERIAL`. Through the 32-bit bridge for clients of 1.6 or later. No
+  interface slot. See `docs/RemixApi.md`, "Look of water".
 - 2026-12-26: version 1.22.0, `remixapi_MaterialInfoDielectricSpecularEXT` revision 3:
   `REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA` (2) multiplies the F0 by the
   alpha of the material's normal texture. The layout is unchanged, an older runtime ignores
@@ -227,7 +235,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instance wind (`0x4E56100B`), is the same on both lines. None of the three
   appends a slot: dev goes from 1.13 to 1.17 so that 1.17 and its slot mean
   the same on both lines and one plugin binary runs on both. A 1.14 to 1.16
-  caller gets the 1.9 interface. `0x4E56100C` is reserved. See
+  caller gets the 1.9 interface. `0x4E56100C` was reserved until 1.22. See
   `docs/RemixApi.md`, "Version numbers shared with the Fallout 4 line".
 - 2026-12-19: precipitation game values and weather preset keys, no struct or
   slot changes. `SetGameValue` keys `__precip.scale`, `__precip.wind` (metres

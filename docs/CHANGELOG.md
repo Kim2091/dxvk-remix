@@ -33,6 +33,14 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### Each water body can have its own look (Remix API 1.22)
+All animated water of a scene shared one wave strength, flow and layer scale, and deep water was black: it only absorbed light and scattered none back. A host can now set these per material, and give the water a colour of its own that the sky lights, a stronger or weaker reflection, a soft shore line and sun sparkle on its ripples. The colour gets darker under roofs, bridges and trees. Materials that set none of it keep their hashes and look as before.
+- API: `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` (`0x4E56100C`) revision 3, version 1.22.0, no new interface slot.
+- USD: `inputs:animated_normal_flags` and the values it selects on translucent materials.
+- Options: `rtx.skyProvider.waterLight` (1), `rtx.skyProvider.waterShade` (1); both act only on water with a colour of its own.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
 ### A cover that settles on surfaces from above (Remix API 1.22)
 Many engines lay snow, moss, dust or sand on a mesh in the shader, wherever the surface faces up. Such a cover was lost, or a host had to bake it into every texture. A host can now give an opaque material a cover: a second set of textures, projected in world space, with a noise texture that breaks up its border. It stays in place when the render origin moves, and hides a metal, the detail layers, the emission and a clear coat under it. Materials without a cover keep their hashes and read no new texture.
 - API: `remixapi_MaterialInfoCoverEXT` (`0x4E561010`), version 1.22.0, no new interface slot.

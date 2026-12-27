@@ -38,6 +38,7 @@
 #include "rtx/pass/sparse_rendering/sparse_rendering.slangh"
 #include "rtx/algorithm/sky_provider.slangh"
 #include "rtx/pass/integrate/integrate_indirect_split.h"
+#include "rtx/algorithm/translucent_medium.slangh"
 
 // The [SoftOmm] resolve counter slot of the resolve loop below.
 #undef SOFT_OMM_RESOLVE_PASS_ID
@@ -549,7 +550,28 @@ void integratePathVertex(
 
   if (pathState.mediumMaterialIndex != SURFACE_INDEX_INVALID)
   {
-    accumulateThroughput(pathState, calculateMediumTransmittance(pathState.mediumMaterialIndex, rayInteraction));
+    const MemoryPolymorphicSurfaceMaterial memoryPolymorphicSurfaceMaterial = surfaceMaterials[pathState.mediumMaterialIndex];
+    const TranslucentSurfaceMaterial translucentSurfaceMaterial = translucentSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
+
+    // Calculate the volume transmittance and the medium's in-scatter (translucent_medium.slangh)
+    // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
+    // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
+
+    RNG skyShareRng = createRNG(pathState.pixelCoordinate, cb.frameIdx, kWaterSkyShareRngOffset + uint(pathState.bounceIteration));
+    const float skyShare = translucentMediumSkyShare(translucentSurfaceMaterial, pathState.origin, 1u, skyShareRng);
+
+    bool hasInScatter;
+    vec3 inScatter;
+    const vec3 volumeTransmittance = translucentMediumEvalSegment(
+      translucentSurfaceMaterial, rayInteractionHasHit(rayInteraction), rayInteraction.hitDistance,
+      /*applyShoreFade=*/ false, skyShare, hasInScatter, inScatter);
+
+    if (hasInScatter)
+    {
+      accumulateRadiance(pathState, inScatter);
+    }
+
+    accumulateThroughput(pathState, volumeTransmittance);
   }
 
   // If the camera index changed then this ray passed through a render target. Cast a ray from the new camera.

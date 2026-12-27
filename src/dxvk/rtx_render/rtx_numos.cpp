@@ -564,6 +564,8 @@ namespace dxvk {
     constants.skyRadianceUnscale = 1.0f;
     constants.skyArgsProbe = 0u;
     constants.sunReflectionFogPower = std::clamp(sunReflectionFogPower(), 1.0f, 16.0f);
+    constants.waterSkyLight = std::isfinite(waterLight()) ? std::clamp(waterLight(), 0.0f, 16.0f) : 1.0f;
+    constants.waterSkyShade = std::isfinite(waterShade()) ? std::clamp(waterShade(), 0.0f, 1.0f) : 1.0f;
 
     constants.indirectHazeWeight = 1.0f;
     if (!m_argsCleared) {

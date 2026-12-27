@@ -97,6 +97,38 @@ namespace dxvk {
     // Returns the cover chained from pNext, or null.
     const remixapi_MaterialInfoCoverEXT* findCover(const void* pNext);
 
+    // Returns the chain's remixapi_MaterialInfoTranslucentAnimatedNormalEXT.
+    // Returns nullptr when there is none or its body is too small for revision 1. The struct may be a revision 1 body
+    // only (40 bytes): read its later fields only when translucentAnimatedNormalHasRevision2 or 3 says so.
+    const remixapi_MaterialInfoTranslucentAnimatedNormalEXT* findTranslucentAnimatedNormal(const void* pNext);
+
+    // The body sizes of remixapi_MaterialInfoTranslucentAnimatedNormalEXT per revision.
+    inline constexpr uint32_t kTranslucentAnimatedNormalBodyRevision1 = 40;
+    inline constexpr uint32_t kTranslucentAnimatedNormalBodyRevision2 = 64;
+    inline constexpr uint32_t kTranslucentAnimatedNormalBodyRevision3 = 72;
+
+    // True when the body holds at least the revision 1 fields (40 bytes).
+    inline bool translucentAnimatedNormalBodyAccepted(const remixapi_MaterialInfoTranslucentAnimatedNormalEXT& ext) {
+      return ext.bodySize >= kTranslucentAnimatedNormalBodyRevision1 && ext.revision >= 1;
+    }
+
+    // True when the struct carries the revision 2 fields (in-scatter, reflection scale, shore fade).
+    inline bool translucentAnimatedNormalHasRevision2(const remixapi_MaterialInfoTranslucentAnimatedNormalEXT& ext) {
+      return ext.revision >= 2 && ext.bodySize >= kTranslucentAnimatedNormalBodyRevision2;
+    }
+
+    // True when the struct carries the revision 3 fields (sparkle).
+    inline bool translucentAnimatedNormalHasRevision3(const remixapi_MaterialInfoTranslucentAnimatedNormalEXT& ext) {
+      return ext.revision >= 3 && ext.bodySize >= kTranslucentAnimatedNormalBodyRevision3;
+    }
+
+    // The part of the body the runtime knows: 40 bytes for a revision 1 body, 64 for a revision 2 one, 72 for revision 3.
+    inline uint32_t translucentAnimatedNormalKnownBodySize(const remixapi_MaterialInfoTranslucentAnimatedNormalEXT& ext) {
+      return translucentAnimatedNormalHasRevision3(ext) ? kTranslucentAnimatedNormalBodyRevision3
+           : translucentAnimatedNormalHasRevision2(ext) ? kTranslucentAnimatedNormalBodyRevision2
+                                                        : kTranslucentAnimatedNormalBodyRevision1;
+    }
+
     // Returns the made albedo's description chained from pNext, or null.
     const remixapi_MaterialInfoMappingAlbedoEXT* findMappingAlbedo(const void* pNext);
     // Returns the chain's remixapi_MaterialInfoDielectricSpecularEXT.

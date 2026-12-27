@@ -44,8 +44,10 @@ namespace dxvk {
   // 1064: the OpenPBR thin-film IOR ThinFilmIor, the same. 1104: SpecularOcclusionTexture, the same (an empty texture
   // adds nothing to the hash). 1120: the terrain layers in the API-only layers, hashed only when set.
   // 1136: the cover layer in the API-only layers, the same.
+  // Translucent 304: the AnimatedNormal*, InScatterColor, ReflectionScale, ShoreFadeDepth and Sparkle* values of
+  // remixapi_MaterialInfoTranslucentAnimatedNormalEXT, the same.
   [[maybe_unused]] CheckMaterialKeyFields<sizeof(OpaqueMaterialData), 1136> kOpaqueKeyFields;
-  [[maybe_unused]] CheckMaterialKeyFields<sizeof(TranslucentMaterialData), 248> kTranslucentKeyFields;
+  [[maybe_unused]] CheckMaterialKeyFields<sizeof(TranslucentMaterialData), 304> kTranslucentKeyFields;
   [[maybe_unused]] CheckMaterialKeyFields<sizeof(RayPortalMaterialData), 152> kPortalKeyFields;
 
 } // namespace dxvk

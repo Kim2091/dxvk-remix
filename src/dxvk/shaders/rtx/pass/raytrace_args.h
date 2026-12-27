@@ -767,6 +767,11 @@ struct RaytraceArgs {
   // (opaqueSurfaceMaterialInteractionCreate). 0 = off.
   float viewerLight;
 
+  // rtx.skyProvider.waterLight: scales the sky light a translucent medium's in-scatter colour gets (translucent_medium.slangh).
+  float waterSkyLight;
+  // rtx.skyProvider.waterShade: how much of the shade over a point of the medium's surface its in-scatter sees. 0 = none.
+  float waterSkyShade;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };

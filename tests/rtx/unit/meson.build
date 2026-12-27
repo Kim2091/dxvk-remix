@@ -498,6 +498,11 @@ exe = executable('test_specular_occlusion', files('test_specular_occlusion.cpp')
 test('test_specular_occlusion', exe, env: test_env)
 tests += exe
 
+exe = executable('test_translucent_animated_normal', files('test_translucent_animated_normal.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_translucent_animated_normal', exe, env: test_env)
+tests += exe
+
 exe = executable('test_wind_deform', files('test_wind_deform.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_wind_deform', exe, env: test_env)

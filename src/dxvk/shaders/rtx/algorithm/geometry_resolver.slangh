@@ -31,6 +31,7 @@
 #include "rtx/utility/debug_view_helpers.slangh"
 #include "rtx/utility/render_origin.slangh"
 #include "rtx/algorithm/sky_provider.slangh"
+#include "rtx/algorithm/translucent_medium.slangh"
 #include "rtx/concept/camera/camera.slangh"
 #include "rtx/concept/ray/ray.slangh"
 #include "rtx/concept/lens/lens.slangh"
@@ -2329,21 +2330,19 @@ void geometryResolverVertex(
     const MemoryPolymorphicSurfaceMaterial memoryPolymorphicSurfaceMaterial = surfaceMaterials[cb.startInMediumMaterialIndex];
     const TranslucentSurfaceMaterial translucentSurfaceMaterial = translucentSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
 
-    // Calculate the volume transmittance
+    // Calculate the volume transmittance and the medium's in-scatter (translucent_medium.slangh)
+    // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
+    // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
 
-    vec3 volumeTransmittance;
+    bool hasInScatter;
+    vec3 inScatter;
+    const vec3 volumeTransmittance = translucentMediumEvalSegment(
+      translucentSurfaceMaterial, rayInteractionHasHit(rayInteraction), rayInteraction.hitDistance,
+      /*applyShoreFade=*/ false, /*skyShare=*/ 1.0f, hasInScatter, inScatter);
 
-    if (rayInteractionHasHit(rayInteraction))
+    if (hasInScatter)
     {
-      volumeTransmittance = translucentSurfaceMaterialEvalVolumeTransmittance(
-        translucentSurfaceMaterial, rayInteraction.hitDistance);
-    }
-    else
-    {
-      // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
-      // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
-      volumeTransmittance = translucentSurfaceMaterialEvalInfiniteVolumeTransmittance(
-        translucentSurfaceMaterial);
+      geometryResolverState.radiance += inScatter * geometryResolverState.attenuation;
     }
 
     geometryResolverState.attenuation *= volumeTransmittance;
@@ -2523,6 +2522,31 @@ void geometryResolverVertex(
     }
 
     return;
+  }
+
+  // Shore fade of a camera-visible translucent surface seen from outside its medium (translucent_medium.slangh).
+  // Near the bed its normal map and reflection fade out. Only materials with a shore fade trace the probe ray.
+  // Then the sparkle of its ripples, light of its own like an emission. It stays out of the radiance cache below.
+  if (polymorphicSurfaceMaterialInteractionGetTypeHelper(polymorphicSurfaceMaterialInteraction) == surfaceMaterialTypeTranslucent &&
+      !geometryResolverState.insideMedium)
+  {
+    // The translucent encoding (polymorphicSurfaceMaterialInteractionCreateInternal) keeps the source material index in
+    // idata0, the normal detail in fdata4 and the reflection scale in fdata5.
+    const TranslucentSurfaceMaterial shoreMaterial =
+      translucentSurfaceMaterialCreate(surfaceMaterials[polymorphicSurfaceMaterialInteraction.idata0]);
+    const vec3 geometryNormal = vec3(surfaceInteraction.geometryNormal);
+    const vec3 rippledNormal = vec3(polymorphicSurfaceMaterialInteraction.shadingNormal);
+    float shoreWeight = 1.0f;
+    if (translucentMediumShoreFadeDepth(shoreMaterial) > 0.0f)
+    {
+      shoreWeight = translucentMediumSurfaceShoreWeight(shoreMaterial, surfaceInteraction.position, -geometryNormal);
+      const vec3 shoreNormal = normalize(lerp(geometryNormal, rippledNormal, shoreWeight));
+      polymorphicSurfaceMaterialInteraction.shadingNormal = shoreNormal;
+      polymorphicSurfaceMaterialInteraction.fdata4 = 1.0f - dot(shoreNormal, geometryNormal);
+      polymorphicSurfaceMaterialInteraction.fdata5 *= shoreWeight;
+    }
+    geometryResolverState.radiance += geometryResolverState.attenuation *
+      translucentMediumSurfaceSparkle(shoreMaterial, surfaceInteraction.position, geometryNormal, rippledNormal, shoreWeight);
   }
 
   // Construct RNG
@@ -3088,21 +3112,23 @@ void geometryPSRResolverVertex(
     const MemoryPolymorphicSurfaceMaterial memoryPolymorphicSurfaceMaterial = surfaceMaterials[geometryPSRResolverState.mediumMaterialIndex];
     const TranslucentSurfaceMaterial translucentSurfaceMaterial = translucentSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
 
-    // Calculate the volume transmittance
+    // Calculate the volume transmittance and the medium's in-scatter (translucent_medium.slangh)
+    // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
+    // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
+    // Note: The shore fade applies here, as this segment starts at the camera-visible surface the medium was entered by.
 
-    vec3 volumeTransmittance;
+    RNG skyShareRng = createRNG(geometryPSRResolverState.pixelCoordinate, cb.frameIdx, kWaterSkyShareRngOffset);
+    const float skyShare = translucentMediumSkyShare(translucentSurfaceMaterial, ray.origin, 2u, skyShareRng);
 
-    if (rayInteractionHasHit(rayInteraction))
+    bool hasInScatter;
+    vec3 inScatter;
+    const vec3 volumeTransmittance = translucentMediumEvalSegment(
+      translucentSurfaceMaterial, rayInteractionHasHit(rayInteraction), rayInteraction.hitDistance,
+      /*applyShoreFade=*/ true, skyShare, hasInScatter, inScatter);
+
+    if (hasInScatter)
     {
-      volumeTransmittance = translucentSurfaceMaterialEvalVolumeTransmittance(
-        translucentSurfaceMaterial, rayInteraction.hitDistance);
-    }
-    else
-    {
-      // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
-      // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
-      volumeTransmittance = translucentSurfaceMaterialEvalInfiniteVolumeTransmittance(
-        translucentSurfaceMaterial);
+      geometryPSRResolverState.radiance += inScatter * geometryPSRResolverState.attenuation;
     }
 
     geometryPSRResolverState.attenuation *= volumeTransmittance;
@@ -4577,7 +4603,11 @@ uint geometryPSRPreparePass(ivec2 pixelCoordinate) {
         SharedSubsurfaceData[pixelCoordinate],
         SharedSubsurfaceDiffusionProfileData[pixelCoordinate]);
 
-    polymorphicSurfaceMaterialInteraction.fdata5 = subsurfaceMaterialInteraction.measurementDistance;
+    // A translucent surface's fdata5 is its reflection scale, from the G-buffer: without it water mirrors nothing.
+    if (polymorphicSurfaceMaterialInteraction.type != surfaceMaterialTypeTranslucent)
+    {
+      polymorphicSurfaceMaterialInteraction.fdata5 = subsurfaceMaterialInteraction.measurementDistance;
+    }
     polymorphicSurfaceMaterialInteraction.i32data0 = subsurfaceMaterialInteraction.packedTransmittanceColor;
     polymorphicSurfaceMaterialInteraction.i32data1 = subsurfaceMaterialInteraction.packedSingleScatteringAlbedo;
     polymorphicSurfaceMaterialInteraction.bdata1 = subsurfaceMaterialInteraction.volumetricAnisotropy;
@@ -4585,7 +4615,11 @@ uint geometryPSRPreparePass(ivec2 pixelCoordinate) {
   }
   else
   {
-    polymorphicSurfaceMaterialInteraction.fdata5 = 0.0f;
+    // A translucent surface's fdata5 is its reflection scale, from the G-buffer: without it water mirrors nothing.
+    if (polymorphicSurfaceMaterialInteraction.type != surfaceMaterialTypeTranslucent)
+    {
+      polymorphicSurfaceMaterialInteraction.fdata5 = 0.0f;
+    }
     // A translucent surface's idata0 is its source material index and a portal's is its portal index, both from the G-buffer.
     if (polymorphicSurfaceMaterialInteraction.type == surfaceMaterialTypeOpaque)
     {

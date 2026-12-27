@@ -78,6 +78,14 @@ namespace dxvk {
       "leaves wet or polished surfaces sparkling white. Higher values fade the reflection sooner. The diffuse light, "
       "the clouds' shadow and surfaces outside the fog do not change.",
       args.minValue = 1.0f, args.maxValue = 16.0f);
+    RTX_OPTION("rtx.skyProvider", float, waterLight, 1.0f,
+      "How much sky light the colour inside water gets (the in-scatter colour of a translucent material). That colour is an "
+      "artist's choice for one weather; under closed clouds nearly all light comes from the sky, and the same water glows. A game "
+      "plugin can lower it then without sending the water again. Works with every sky, also a dome light. Range 0 to 16, 1 = as it is.");
+    RTX_OPTION("rtx.skyProvider", float, waterShade, 1.0f,
+      "How much the shade of a roof, a bridge or trees dims the colour inside water. The colour is lit by the sky, and without this "
+      "water under a dock glows as if it lay in the open. Costs one or two rays for each pixel of water that has such a colour. "
+      "Range 0 to 1, 0 = the open sky everywhere, no rays.");
 
     RTX_OPTION("rtx.skyProvider", IndirectHaze, indirectHaze, IndirectHaze::Full,
       "How much of the v3 haze's fog the sky light gathered by indirect rays passes through. 0: Off, the indirect "

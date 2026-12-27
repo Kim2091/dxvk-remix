@@ -185,6 +185,10 @@ constexpr uint32_t runtimeStructRevision(uint32_t function, remixapi_StructType 
     // Revision 2 takes REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY, revision 3 LEVEL_IN_NORMAL_ALPHA.
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT:
       return 3;
+    // Revision 2 reads the medium's look (in-scatter, reflection scale, shore fade) from a 64-byte body, and still
+    // takes the 40-byte revision 1 body. Revision 3 reads the sparkle from a 72-byte body.
+    case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT:
+      return 3;
     // Revision 2 takes REMIXAPI_ALPHA_SOURCE_ALBEDO_MAX_RGB.
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_EXT:
     // Revision 2 takes the palette bands.
