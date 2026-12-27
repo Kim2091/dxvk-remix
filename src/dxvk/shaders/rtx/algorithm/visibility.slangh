@@ -375,7 +375,9 @@ VisibilityResult traceVisibilityRay<let VisibilityMode : uint>(
   // ViewModel instances are not to occlude anything but rays originating from a ViewModel surface
   bool hasRayOriginatedFromViewModel = false,
   bool usePreviousTLAS = false,
-  bool clearOpaqueHitAttenuation = true)
+  bool clearOpaqueHitAttenuation = true,
+  // Whether the light is on the side of the surface that the camera sees. Read only with visibilityModeFromCameraSurface.
+  bool isLitFromCameraSide = false)
 {
   // Exclude the portals from the ray mask because we have special handling for them.
   rayMask &= ~OBJECT_MASK_PORTAL;
@@ -536,7 +538,7 @@ VisibilityResult traceVisibilityRay<let VisibilityMode : uint>(
 
     if (rayQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
     {
-      if ((VisibilityMode & visibilityModeFromCameraSurface) && skippedDistance == 0.0f && portalIntersectionT == 0.0f &&
+      if ((VisibilityMode & visibilityModeFromCameraSurface) && isLitFromCameraSide && skippedDistance == 0.0f && portalIntersectionT == 0.0f &&
           rayQuery.CommittedRayT() < cb.culledSheetShadowDistance && !hasRayOriginatedFromViewModel &&
           visibilityCameraLooksThroughSheet(visibilityRay.origin, cb.culledSheetShadowDistance, rayMask, usePreviousTLAS))
       {
@@ -709,7 +711,14 @@ VisibilityResult traceVisibilityRay<let VisibilityMode : uint>(
   }
 #endif
 
-  VisibilityResult result = traceVisibilityRay<VisibilityMode>(visibilityRay, rayMask, expectedRayPortalIndex, rayOriginPortalSpace, hasRayOriginatedFromViewModel, usePreviousTLAS, clearOpaqueHitAttenuation);
+  // The ray through a thin surface lit from behind starts behind it, where the surface itself would look like a sheet in front.
+  const vec3 toCamera = cameraGetWorldPosition(cb.camera) - minimalSurfaceInteraction.position;
+  const bool isLitFromCameraSide =
+    dot(minimalSurfaceInteraction.geometryNormal, visibilityRay.direction) * dot(minimalSurfaceInteraction.geometryNormal, toCamera) > 0.0f;
+
+  VisibilityResult result = traceVisibilityRay<VisibilityMode>(
+    visibilityRay, rayMask, expectedRayPortalIndex, rayOriginPortalSpace, hasRayOriginatedFromViewModel, usePreviousTLAS,
+    clearOpaqueHitAttenuation, isLitFromCameraSide);
 
   // We want to calculate the attenuation from the light to the surface - which is why we use targetPosition (light) and neg-direction (light to surface)
   result.attenuation *= calcVolumetricAttenuation(cb.volumeArgs, none, false, result.hitDistance, targetPosition, -visibilityRay.direction);
