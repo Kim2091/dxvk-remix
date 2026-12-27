@@ -3908,6 +3908,35 @@ namespace dxvk {
     return slot;
   }
 
+  namespace {
+    // Returns true when the texture has an alpha channel fine enough to hold gloss.
+    // It is asked when the material is built for the GPU, because a texture that loads later has no view before.
+    // BC1 has 1-bit alpha at most, and a swizzle that fills or copies alpha holds no gloss.
+    bool textureHasGlossAlpha(const TextureRef& texture) {
+      const DxvkImageView* view = texture.getImageView();
+      if (view == nullptr) {
+        return false;
+      }
+      const VkComponentSwizzle alpha = view->info().swizzle.a;
+      if (alpha != VK_COMPONENT_SWIZZLE_IDENTITY && alpha != VK_COMPONENT_SWIZZLE_A) {
+        return false;
+      }
+      switch (view->info().format) {
+      case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
+      case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
+      case VK_FORMAT_A8B8G8R8_UNORM_PACK32: case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+      case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R32G32B32A32_SFLOAT:
+      case VK_FORMAT_B4G4R4A4_UNORM_PACK16: case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
+      case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC2_SRGB_BLOCK:
+      case VK_FORMAT_BC3_UNORM_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK:
+      case VK_FORMAT_BC7_UNORM_BLOCK: case VK_FORMAT_BC7_SRGB_BLOCK:
+        return true;
+      default:
+        return false;
+      }
+    }
+  }
+
   std::shared_ptr<const RtTerrainLayersEntries> SceneManager::buildTerrainLayersEntries(const TerrainLayersMaterialData& terrain,
                                                                                        bool hasTexcoords, bool displaced,
                                                                                        uint16_t& samplerFeedbackStamp,
@@ -3939,7 +3968,8 @@ namespace dxvk {
       words[Entries::kAlbedoTextureIndices + i] = uint16_t(track(terrain.albedoTextures[i]));
       const uint32_t normalTextureIndex = track(terrain.normalTextures[i]);
       words[Entries::kNormalTextureIndices + i] = uint16_t(normalTextureIndex);
-      if (normalAlphaIsGloss && normalTextureIndex != kSurfaceMaterialInvalidTextureIndex && (terrain.normalHasAlphaMask & (1u << i))) {
+      if (normalAlphaIsGloss && normalTextureIndex != kSurfaceMaterialInvalidTextureIndex &&
+          textureHasGlossAlpha(terrain.normalTextures[i])) {
         flags |= uint16_t(1u << (TERRAIN_LAYERS_MATERIAL_FLAG_LAYER_GLOSS_SHIFT + i));
       }
       // The layer heights are only read by a displaced material, so an undisplaced one does not load them.

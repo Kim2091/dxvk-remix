@@ -859,32 +859,6 @@ namespace {
       return source;
     }
 
-    // Returns true when the texture has an alpha channel fine enough to hold gloss.
-    // BC1 has 1-bit alpha at most, and a swizzle that fills or copies alpha holds no gloss.
-    bool textureHasGlossAlpha(const TextureRef& texture) {
-      const DxvkImageView* view = texture.getImageView();
-      if (view == nullptr) {
-        return false;
-      }
-      const VkComponentSwizzle alpha = view->info().swizzle.a;
-      if (alpha != VK_COMPONENT_SWIZZLE_IDENTITY && alpha != VK_COMPONENT_SWIZZLE_A) {
-        return false;
-      }
-      switch (view->info().format) {
-      case VK_FORMAT_R8G8B8A8_UNORM: case VK_FORMAT_R8G8B8A8_SRGB:
-      case VK_FORMAT_B8G8R8A8_UNORM: case VK_FORMAT_B8G8R8A8_SRGB:
-      case VK_FORMAT_A8B8G8R8_UNORM_PACK32: case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
-      case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R32G32B32A32_SFLOAT:
-      case VK_FORMAT_B4G4R4A4_UNORM_PACK16: case VK_FORMAT_R4G4B4A4_UNORM_PACK16:
-      case VK_FORMAT_BC2_UNORM_BLOCK: case VK_FORMAT_BC2_SRGB_BLOCK:
-      case VK_FORMAT_BC3_UNORM_BLOCK: case VK_FORMAT_BC3_SRGB_BLOCK:
-      case VK_FORMAT_BC7_UNORM_BLOCK: case VK_FORMAT_BC7_SRGB_BLOCK:
-        return true;
-      default:
-        return false;
-      }
-    }
-
     // The "0x<hex>" pseudo-path of an API texture (remixapi_CreateTexture), which the preload resolves by image hash.
     std::filesystem::path textureHashPath(uint64_t hash) {
       char text[32];
@@ -1099,9 +1073,6 @@ namespace {
               terrain->albedoTextures[i] = preloadTexture(source.albedoTextures[i]);
               terrain->normalTextures[i] = preloadTexture(source.normalTextures[i]);
               terrain->heightTextures[i] = preloadTexture(source.heightTextures[i]);
-              if (textureHasGlossAlpha(terrain->normalTextures[i])) {
-                terrain->normalHasAlphaMask |= 1u << i;
-              }
             }
             terrain->weightTextures[0] = preloadTexture(source.weightTextures[0]);
             terrain->weightTextures[1] = preloadTexture(source.weightTextures[1]);

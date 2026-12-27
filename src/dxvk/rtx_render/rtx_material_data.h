@@ -525,8 +525,6 @@ namespace dxvk {
     Vector2 weightUvScale = Vector2(1.f);
     Vector2 weightUvOffset = Vector2(0.f);
     bool normalsRgbTangentSpace = false;
-    // Bit i means normalTextures[i] has an alpha channel that can hold gloss (rtx.fnvProtocol.normalAlphaMode).
-    uint32_t normalHasAlphaMask = 0;
 
     // Calls fn(TextureRef&) for every texture slot, also for empty ones.
     template<typename Fn> void forEachTexture(const Fn& fn) {
@@ -556,8 +554,8 @@ namespace dxvk {
       addTexture(tintTexture);
       const float uv[4] = { weightUvScale.x, weightUvScale.y, weightUvOffset.x, weightUvOffset.y };
       h = XXH64(uv, sizeof(uv), h);
-      const uint32_t flags[2] = { normalsRgbTangentSpace ? 1u : 0u, normalHasAlphaMask };
-      return XXH64(flags, sizeof(flags), h);
+      const uint32_t flags = normalsRgbTangentSpace ? 1u : 0u;
+      return XXH64(&flags, sizeof(flags), h);
     }
 
     // Returns one bit per texture that is loaded, in the order of getHash, so a material is rebuilt once a texture resolves.

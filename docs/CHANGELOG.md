@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-26
 
+### Terrain layers read gloss from normal maps that load late
+Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Replacement switches work on objects that are already in the scene
 Turning enhanced assets, meshes, materials or lights off or on (`rtx.enableReplacementAssets`, `rtx.enableReplacementMeshes`, `rtx.enableReplacementMaterials`, `rtx.enableReplacementLights`) did nothing to the objects the scene keeps between frames, such as most of what a Remix API host draws. They went on showing what they were built with. A change of one of these switches now builds them again.
 
