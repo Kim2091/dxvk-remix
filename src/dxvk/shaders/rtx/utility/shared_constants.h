@@ -245,6 +245,32 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 // Written only while rtx.opaqueMaterial.energyConservingBsdf.mode lets that BSDF shade the material.
 #define SURFACE_MATERIAL_BSDF_ENTRY_FLAG_OPEN_PBR (1 << 12)
 #define SURFACE_MATERIAL_BSDF_ENTRY_OPEN_PBR_WORD 31
+// The material has a cover (remixapi_MaterialInfoCoverEXT), whose entry ("entry C") follows the BSDF entry and the terrain
+// layers entries, if any. The entry fills the 64 bytes. Its 16-bit words:
+// - word 0: SURFACE_MATERIAL_COVER_FLAG_* bits; words 1 to 4: the albedo, normal, detail normal and noise texture indices.
+// - word 5: the sampler index; words 6 to 8: the tint (f16 RGB, gamma); word 9: the perceptual roughness (f16).
+// - words 10 to 14: the threshold, the noise amount, the edge, the texture scale and the detail scale (f16 each).
+// - words 15 to 17: the direction it settled from (f16 XYZ, unit length); word 18: how much facing the vertex alpha adds
+//   per unit above 0.5 (f16); word 19: 0.
+// - words 20 to 31: axisU and axisV (f32 XYZ each).
+#define SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COVER (1 << 14)
+#define SURFACE_MATERIAL_COVER_FLAGS_WORD 0
+#define SURFACE_MATERIAL_COVER_TEXTURES_WORD 1
+#define SURFACE_MATERIAL_COVER_TEXTURE_COUNT 4
+#define SURFACE_MATERIAL_COVER_SAMPLER_WORD 5
+#define SURFACE_MATERIAL_COVER_TINT_WORD 6
+#define SURFACE_MATERIAL_COVER_ROUGHNESS_WORD 9
+#define SURFACE_MATERIAL_COVER_VALUES_WORD 10
+#define SURFACE_MATERIAL_COVER_UP_WORD 15
+#define SURFACE_MATERIAL_COVER_ALPHA_SHIFT_WORD 18
+#define SURFACE_MATERIAL_COVER_AXES_WORD 20
+// The albedo texture's view is sRGB, so its reads are linear already.
+#define SURFACE_MATERIAL_COVER_FLAG_ALBEDO_SRGB (1 << 0)
+// The normal and the detail normal texture hold tangent-space X and Y (OPAQUE_SURFACE_MATERIAL_FLAG_NORMAL_TANGENT_XY).
+#define SURFACE_MATERIAL_COVER_FLAG_NORMAL_TANGENT_XY (1 << 1)
+#define SURFACE_MATERIAL_COVER_FLAG_DETAIL_TANGENT_XY (1 << 2)
+// The alpha of the vertex color scales how far the surface faces up.
+#define SURFACE_MATERIAL_COVER_FLAG_VERTEX_ALPHA (1 << 3)
 
 // Note: Bits for flags field in TranslucentSurfaceMaterial and TranslucentSurfaceMaterialInteraction
 // If set, then the texture bound to transmittanceOrDiffuseTextureIndex is an albedo map for the diffuse layer

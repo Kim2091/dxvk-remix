@@ -603,6 +603,31 @@ BC7; for BC1 with alpha, BC2, BC4, BC5 SNORM and BC6H, set `remixapi_TextureInfo
 `VkFormat` value and ask `QueryFormatSupport(REMIXAPI_FORMAT_USE_TEXTURE, vkFormat, &supported)` first. Mips follow
 one another, each mip's rows of 4 x 4 blocks packed.
 
+### Snow, moss and dust (1.22)
+
+If your engine projects snow or moss on surfaces that face up, chain `remixapi_MaterialInfoCoverEXT` instead of baking it
+or drawing a second mesh. Check `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL,
+REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT, &revision)` first.
+[RemixApi.md](../docs/RemixApi.md#cover-layer-122) has the full rule.
+
+```c
+// Snow on slopes of up to 60 degrees in a z-up world, one tile of noise per 200 units.
+remixapi_MaterialInfoCoverEXT snow = { 0 };
+snow.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT;
+snow.bodySize = sizeof(snow) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize);
+snow.revision = 1;
+snow.albedo.texture = snowHash;
+snow.noise.texture = noiseHash;
+snow.roughness = 0.8f;
+snow.threshold = 0.5f;       // cos(60 degrees)
+snow.noiseAmount = 0.3f;
+snow.edge = 0.2f;
+snow.axisU[0] = 1.f / 200.f;
+snow.axisV[1] = 1.f / 200.f;
+opaque.pNext = &snow;        // after remixapi_MaterialInfoOpaqueEXT
+check(g_remix.CreateMaterial(&material, &handle), "CreateMaterial");
+```
+
 ### Skinned meshes
 
 Give each surface of a skinned mesh its blend data in `remixapi_MeshInfoSkinning`: `bonesPerVertex` weights and as

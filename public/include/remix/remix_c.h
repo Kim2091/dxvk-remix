@@ -66,7 +66,7 @@
 // The runtime writes only the part of remixapi_Interface that the caller's
 // version knows. See docs/RemixApi-Migration.md, "Version and compatibility".
 #define REMIXAPI_VERSION_MAJOR 1
-#define REMIXAPI_VERSION_MINOR 21
+#define REMIXAPI_VERSION_MINOR 22
 #define REMIXAPI_VERSION_PATCH 0
 
 // The oldest version of the Remix Plus 1.x line. A caller that passes it loads on every 1.x runtime
@@ -208,6 +208,8 @@ extern "C" {
     // Added in 1.21. Neither is a flat struct.
     REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT                 = 0x4E560107,
     REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT     = 0x4E560106,
+    // Added in 1.22. A flat struct.
+    REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT              = 0x4E561010,
     // NOTE: if adding a new struct, register it in 'rtx_remix_specialization.inl'
     //       and only extend this enum by appending, never adjust the order of these 
     //       as that will break backwards compatibility.
@@ -2883,6 +2885,58 @@ extern "C" {
     uint32_t            paletteBands;  // revision 2: 0 or 1 = one row, at most REMIXAPI_MAX_PALETTE_BANDS
     float               paletteRowEnd; // revision 2: the row of the last band's far edge, 0 to 1
   } remixapi_MaterialInfoMappingAlbedoEXT;
+
+  // remixapi_MaterialInfoCoverEXT::flags. Other bits are reserved and must be 0.
+  // The alpha of the vertex color scales how far the surface counts as facing the cover, so a mesh can keep the cover
+  // off some of its parts. A mesh without vertex colors has an alpha of 1.
+  #define REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA 0x1u
+
+  // Chain on remixapi_MaterialInfo, together with remixapi_MaterialInfoOpaqueEXT: a cover that settled on the surface
+  // from above, as snow, moss, dust or sand do. It lies where the surface faces up, broken up by a noise texture, and
+  // its textures are laid on in world space from above, so its pattern runs on from one mesh to the next and stays in
+  // place when the render origin moves. See docs/RemixApi.md, "Cover layer".
+  //   facing   = dot(shading normal, up) * (vertex alpha with REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA, otherwise 1)
+  //              + vertexAlphaShift * (vertex alpha - 0.5)
+  //   uv       = (dot(position, axisU), dot(position, axisV)), with the absolute world position
+  //   weight   = facing - threshold - noiseAmount * noise(uv)
+  //   coverage = smoothstep(clamp(weight / edge + 0.5, 0, 1)); an edge of 0 covers fully where weight is above 0
+  // The shading normal is the material's, with its normal map and its terrain layers. The cover then replaces the albedo,
+  // the normal and the roughness by its own where the coverage is 1, and lies as a dielectric over a metal, the detail
+  // layers, the emission, and a clear coat that the energy-conserving BSDF shades. The vertex color still multiplies the
+  // covered albedo when the material's does. The opacity, the height, the subsurface inputs, a fuzz and a clear coat of the
+  // legacy BSDF stay the material's own.
+  // The slots read their textures as the slots of the same names in remixapi_MaterialInfoMappingEXT do, noise as a scalar
+  // slot. albedo is read at uv * textureScale and multiplied by tint; without a texture the cover has the color tint.
+  // normal is read at uv * textureScale and detailNormal at uv * detailScale, and both are combined; without both the
+  // surface keeps its own normal under the cover. Their X and Y run along axisU and axisV. Without noise its value is 0.
+  // Wrap modes of the material do not apply: the cover's textures repeat.
+  // The textures must exist before the material.
+  // Returns REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS for a cover it cannot read, or without remixapi_MaterialInfoOpaqueEXT.
+  // Read by a runtime whose QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...) reports revision 1 or later;
+  // others draw the material without its cover. A flat struct (docs/api-vnext-design.md, section 3.5).
+  // Added in 1.22. Through the bridge for callers of 1.6 or later.
+  typedef struct remixapi_MaterialInfoCoverEXT {
+    remixapi_StructType  sType;         // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT
+    void*                pNext;
+    uint32_t             bodySize;      // 216 for revision 1
+    uint32_t             revision;      // 1
+    uint32_t             flags;         // REMIXAPI_MATERIAL_COVER_FLAG_*
+    float                roughness;     // the cover's perceptual roughness, 0 to 1
+    remixapi_TextureSlot albedo;
+    remixapi_TextureSlot normal;
+    remixapi_TextureSlot detailNormal;
+    remixapi_TextureSlot noise;
+    float                tint[3];       // gamma space, multiplies the albedo; all zero means (1, 1, 1)
+    float                threshold;     // the facing from which the cover lies, e.g. the cosine of the steepest slope
+    float                up[3];         // the world direction the cover settled from; all zero means the scene's up
+    float                noiseAmount;   // how much facing the noise takes away
+    float                axisU[3];      // world direction of u, times the noise tiles per world unit
+    float                edge;          // the range of weight over which the cover fades in, 0 or more
+    float                axisV[3];      // world direction of v, times the noise tiles per world unit
+    float                textureScale;  // tiles of the albedo and the normal per noise tile; 0 means 1
+    float                detailScale;   // tiles of the detail normal per noise tile; 0 means 1
+    float                vertexAlphaShift; // how much more (above 0.5) or less facing the vertex alpha adds; 0 means none
+  } remixapi_MaterialInfoCoverEXT;
 
   // A screen distortion volume: a sphere that bends the view of what is behind it, as a game's refraction or
   // heat-haze shells do. The runtime hands the volumes to RemixFX effects (docs/RemixFx.md, "Distortion volumes");

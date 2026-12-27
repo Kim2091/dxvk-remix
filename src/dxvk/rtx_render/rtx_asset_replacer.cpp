@@ -389,6 +389,15 @@ uint32_t AssetReplacer::applyTextureRefreshes() {
           layers.terrainLayers = std::move(terrain);
         }
       }
+      // And so is the cover.
+      if (layers.cover != nullptr) {
+        auto cover = std::make_shared<MaterialCoverData>(*layers.cover);
+        const uint32_t before = refreshed;
+        cover->forEachTexture(refresh);
+        if (refreshed != before) {
+          layers.cover = std::move(cover);
+        }
+      }
     }
   }
   m_pendingTextureRefreshes.clear();

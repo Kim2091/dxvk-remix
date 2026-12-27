@@ -716,6 +716,8 @@ private:
   std::shared_ptr<const RtTerrainLayersEntries> buildTerrainLayersEntries(const TerrainLayersMaterialData& terrain, bool hasTexcoords,
                                                                           bool displaced, uint16_t& samplerFeedbackStamp,
                                                                           uint32_t& heightTextureIndex);
+  // Returns the extension entry of a material's cover, with its textures and its sampler tracked.
+  std::shared_ptr<const RtCoverEntry> buildCoverEntry(const MaterialCoverData& cover);
   void noteLiveMaterialSlot(uint64_t handle, uint32_t slot, XXH64_hash_t materialHash, const SurfaceMaterialBuild& build,
                             const RtSurfaceMaterial& material);
   // Writes the surface materials of a live material in place, and returns false when one has to be rebuilt instead.

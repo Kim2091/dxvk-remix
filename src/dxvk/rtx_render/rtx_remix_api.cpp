@@ -834,6 +834,13 @@ namespace {
         bool normalsRgbTangentSpace = false;
       };
       std::shared_ptr<const TerrainLayers> terrainLayers;
+
+      // remixapi_MaterialInfoCoverEXT, with its textures still unresolved.
+      struct Cover {
+        std::filesystem::path textures[MaterialCoverData::kTextureCount];
+        MaterialCoverData::Values values;
+      };
+      std::shared_ptr<const Cover> cover;
     };
 
     // Copies remixapi_MaterialInfoTerrainLayersEXT out of an opaque material's chain.
@@ -936,20 +943,28 @@ namespace {
     // The textures of a material description (remixapi_MaterialInfoMappingEXT) replace the material's own fields.
     // The material names them by hash, as it names any API texture.
     void applyMapping(PreloadSource& preload, const remix_material::Plan& plan) {
-      const auto hashPath = [](uint64_t hash) {
-        char text[32];
-        std::snprintf(text, sizeof(text), "0x%016llx", static_cast<unsigned long long>(hash));
-        return std::filesystem::path(text);
-      };
       std::filesystem::path* const fields[remix_material::kOutputCount] = {
         &preload.albedoTexture, &preload.normalTexture, &preload.roughnessTexture, &preload.metallicTexture,
         &preload.emissiveTexture, &preload.heightTexture,
       };
       for (uint32_t output = 0; output < remix_material::kOutputCount; ++output) {
         if (plan.textures[output] != 0) {
-          *fields[output] = hashPath(plan.textures[output]);
+          *fields[output] = textureHashPath(plan.textures[output]);
         }
       }
+    }
+
+    // Gives the material its cover (remixapi_MaterialInfoCoverEXT), with the textures that the plan chose for it.
+    void applyCover(PreloadSource& preload, const remix_material::Plan& plan, const MaterialCoverData::Values& values) {
+      auto cover = std::make_shared<PreloadSource::Cover>();
+      for (uint32_t i = 0; i < MaterialCoverData::kTextureCount; ++i) {
+        const uint64_t hash = plan.textures[remix_material::kCoverOutputs + i];
+        if (hash != 0) {
+          cover->textures[i] = textureHashPath(hash);
+        }
+      }
+      cover->values = values;
+      preload.cover = std::move(cover);
     }
 
     MaterialData toRtMaterialFinalized(dxvk::DxvkContext& ctx, const MaterialData& materialWithoutPreload, const PreloadSource& preload) {
@@ -1061,7 +1076,7 @@ namespace {
           src.getFuzzRoughness(),
           src.getThinFilmIor()
         };
-        if (src.getLayers().isSet() || preload.terrainLayers != nullptr) {
+        if (src.getLayers().isSet() || preload.terrainLayers != nullptr || preload.cover != nullptr) {
           OpaqueMaterialLayers layers = src.getLayers();
           layers.detailNormalTexture = preloadTexture(preload.detailNormalTexture);
           layers.layerMaskTexture = preloadTexture(preload.layerMaskTexture);
@@ -1081,6 +1096,14 @@ namespace {
             terrain->weightUvOffset = source.weightUvOffset;
             terrain->normalsRgbTangentSpace = source.normalsRgbTangentSpace;
             layers.terrainLayers = std::move(terrain);
+          }
+          if (preload.cover != nullptr) {
+            auto cover = std::make_shared<MaterialCoverData>();
+            for (uint32_t i = 0; i < MaterialCoverData::kTextureCount; ++i) {
+              cover->textures[i] = preloadTexture(preload.cover->textures[i]);
+            }
+            cover->values = preload.cover->values;
+            layers.cover = std::move(cover);
           }
           opaque.setLayers(layers);
         }
@@ -2220,6 +2243,11 @@ namespace {
       bytes(&openPbr->bodySize, sizeof(*openPbr) - offsetof(remixapi_MaterialInfoOpenPbrEXT, bodySize));
     }
 
+    if (const remixapi_MaterialInfoCoverEXT* cover = dxvk::remix_material::findCover(info.pNext)) {
+      pod(cover->sType);
+      bytes(&cover->bodySize, sizeof(*cover) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize));
+    }
+
     if (const remixapi_AssetKeyEXT* assetKey = findAssetKey(info.pNext)) {
       pod(assetKey->sType);
       pod(assetKey->key);
@@ -2270,6 +2298,22 @@ namespace {
                            "The recording replays those materials with their own fields.");
       }
     }
+    const remixapi_MaterialInfoCoverEXT* cover = dxvk::remix_material::findCover(info->pNext);
+    dxvk::MaterialCoverData::Values coverValues;
+    if (cover != nullptr) {
+      if (pnext::find<remixapi_MaterialInfoOpaqueEXT>(info) == nullptr) {
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      }
+      const remixapi_ErrorCode status = dxvk::remix_material::addCover(*cover, info->hash, plan, coverValues);
+      if (status != REMIXAPI_ERROR_CODE_SUCCESS) {
+        return status;
+      }
+      static std::atomic<bool> s_coverWarned { false };
+      if (dxvk::ApiRecorder::shouldRecord() && !s_coverWarned.exchange(true)) {
+        dxvk::Logger::warn("[ApiRecord] Material covers (remixapi_MaterialInfoCoverEXT) are not recorded. "
+                           "The recording replays those materials without their cover.");
+      }
+    }
 
     const uint64_t digest = materialDigest(*info);
 
@@ -2295,6 +2339,9 @@ namespace {
     auto preload = convert::makePreloadSource(*info);
     if (mapping != nullptr) {
       convert::applyMapping(preload, plan);
+    }
+    if (cover != nullptr) {
+      convert::applyCover(preload, plan, coverValues);
     }
     // The mapping's textures are made before the material that names them, and a material made again drops the ones
     // it made before.

@@ -587,6 +587,64 @@ namespace dxvk {
     }
   };
 
+  // A cover that settled on a material from above (remixapi_MaterialInfoCoverEXT), with the struct's defaults filled in.
+  // Immutable once built, so copies of a material share it. See documentation/SurfaceMaterialExtension.md, "Entry C".
+  struct MaterialCoverData {
+    enum Texture : uint32_t {
+      kAlbedo,
+      kNormal,
+      kDetailNormal,
+      kNoise,
+      kTextureCount
+    };
+
+    struct Values {
+      Vector3 tint = Vector3(1.f);
+      float roughness = 1.f;
+      float threshold = 0.f;
+      float noiseAmount = 0.f;
+      float edge = 0.f;
+      float textureScale = 1.f;
+      float detailScale = 1.f;
+      float vertexAlphaShift = 0.f;
+      // A unit vector, or zero for the scene's up.
+      Vector3 up = Vector3(0.f);
+      Vector3 axisU = Vector3(0.f);
+      Vector3 axisV = Vector3(0.f);
+      // Not a bool, so the struct has no padding and can be hashed as it is.
+      uint32_t vertexAlpha = 0;
+    };
+    static_assert(sizeof(Values) == 20 * sizeof(float));
+
+    TextureRef textures[kTextureCount];
+    Values values;
+
+    // Calls fn(TextureRef&) for every texture slot, also for empty ones.
+    template<typename Fn> void forEachTexture(const Fn& fn) {
+      for (TextureRef& texture : textures) {
+        fn(texture);
+      }
+    }
+
+    XXH64_hash_t getHash() const {
+      XXH64_hash_t h = XXH64(&values, sizeof(values), 0);
+      for (const TextureRef& texture : textures) {
+        const XXH64_hash_t textureHash = texture.getImageHash();
+        h = XXH64(&textureHash, sizeof(textureHash), h);
+      }
+      return h;
+    }
+
+    // Returns one bit per texture that is loaded, so a material is rebuilt once a texture resolves.
+    uint32_t presenceMask() const {
+      uint32_t mask = 0;
+      for (uint32_t i = 0; i < kTextureCount; ++i) {
+        mask |= textures[i].isImageEmpty() ? 0u : (1u << i);
+      }
+      return mask;
+    }
+  };
+
   // The opaque material's layers: the detail normal and the masked layer read with the second texture coordinate set
   // (remixapi_MaterialInfoOpaqueDetailLayersEXT, documentation/SecondaryTexcoordLayers.md), and the clear coat and the
   // pearlescent tint (remixapi_MaterialInfoOpaqueClearCoatEXT, documentation/ClearCoatMaterial.md). All of them can also
@@ -681,6 +739,8 @@ namespace dxvk {
 
     // The terrain layers (remixapi_MaterialInfoTerrainLayersEXT), or null.
     std::shared_ptr<const TerrainLayersMaterialData> terrainLayers;
+    // The cover (remixapi_MaterialInfoCoverEXT), or null.
+    std::shared_ptr<const MaterialCoverData> cover;
 
     bool hasDetailNormal() const {
       return detailNormalStrength > 0.f;
@@ -707,7 +767,8 @@ namespace dxvk {
     }
 
     bool isSet() const {
-      return hasDetailNormal() || hasMaskedLayer() || hasClearCoat() || hasPearlescent() || terrainLayers != nullptr;
+      return hasDetailNormal() || hasMaskedLayer() || hasClearCoat() || hasPearlescent() || terrainLayers != nullptr ||
+             cover != nullptr;
     }
 
     // Clamps the values to the ranges the GPU encoding holds.
@@ -778,6 +839,10 @@ namespace dxvk {
       if (terrainLayers != nullptr) {
         const XXH64_hash_t terrainHash = terrainLayers->getHash();
         h = XXH64(&terrainHash, sizeof(terrainHash), h);
+      }
+      if (cover != nullptr) {
+        const XXH64_hash_t coverHash = cover->getHash();
+        h = XXH64(&coverHash, sizeof(coverHash), h);
       }
       return h;
     }

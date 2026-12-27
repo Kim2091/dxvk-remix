@@ -33,6 +33,13 @@ Entry format:
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
+### A cover that settles on surfaces from above (Remix API 1.22)
+Many engines lay snow, moss, dust or sand on a mesh in the shader, wherever the surface faces up. Such a cover was lost, or a host had to bake it into every texture. A host can now give an opaque material a cover: a second set of textures, projected in world space, with a noise texture that breaks up its border. It stays in place when the render origin moves, and hides a metal, the detail layers, the emission and a clear coat under it. Materials without a cover keep their hashes and read no new texture.
+- API: `remixapi_MaterialInfoCoverEXT` (`0x4E561010`), version 1.22.0, no new interface slot.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
 ### Terrain layers read gloss from normal maps that load late
 Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
 - Options: none.

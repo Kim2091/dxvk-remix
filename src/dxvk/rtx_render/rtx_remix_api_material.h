@@ -22,6 +22,7 @@
 #pragma once
 
 #include <remix/remix_c.h>
+#include "rtx_material_data.h"
 
 #include <cstdint>
 #include <vector>
@@ -46,6 +47,10 @@ namespace dxvk {
       kHeight,
       kOutputCount
     };
+
+    // The textures of a cover (remixapi_MaterialInfoCoverEXT) are textures[kCoverOutputs + MaterialCoverData::Texture].
+    constexpr uint32_t kCoverOutputs = kOutputCount;
+    constexpr uint32_t kPlanTextureCount = kCoverOutputs + MaterialCoverData::kTextureCount;
 
     // A texture made for one input, or with alias set, a second name for sources[0] under its own encoding.
     struct Prep {
@@ -78,8 +83,8 @@ namespace dxvk {
     constexpr uint8_t kSourceEncoding = 0xFF;
 
     struct Plan {
-      // The hash of the texture each input reads, 0 for the material's own field.
-      uint64_t textures[kOutputCount] = {};
+      // The hash of the texture each input reads, 0 for the material's own field (or none for the cover).
+      uint64_t textures[kPlanTextureCount] = {};
       std::vector<Prep> preps;
       // Multiplies the material's albedo tint (remixapi_MaterialInfoOpaqueAlbedoTintEXT).
       float albedoTint[3] = { 1.f, 1.f, 1.f };
@@ -88,6 +93,9 @@ namespace dxvk {
 
     // Returns the mapping chained from pNext, or null.
     const remixapi_MaterialInfoMappingEXT* findMapping(const void* pNext);
+
+    // Returns the cover chained from pNext, or null.
+    const remixapi_MaterialInfoCoverEXT* findCover(const void* pNext);
 
     // Returns the made albedo's description chained from pNext, or null.
     const remixapi_MaterialInfoMappingAlbedoEXT* findMappingAlbedo(const void* pNext);
@@ -109,6 +117,11 @@ namespace dxvk {
     // Returns REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS for a mapping that cannot be read.
     remixapi_ErrorCode makePlan(const remixapi_MaterialInfoMappingEXT& mapping, const remixapi_MaterialInfoMappingAlbedoEXT* albedo,
                                 uint64_t material, Plan& out);
+
+    // Checks a cover, adds its textures to the plan and gives its values, after makePlan when the material has a mapping.
+    // Returns REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS for a cover that cannot be read.
+    remixapi_ErrorCode addCover(const remixapi_MaterialInfoCoverEXT& cover, uint64_t material, Plan& out,
+                                MaterialCoverData::Values& values);
 
     // Command stream: drops the textures that the material made before, then makes and registers the plan's textures.
     void runPlan(DxvkContext& ctx, uint64_t material, const Plan& plan);

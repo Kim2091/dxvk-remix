@@ -119,6 +119,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `remixapi_DestroyConfigLayer` and `remixapi_GetConfigValue`. No interface or header change.
   See `docs/RemixApi.md`, "Updates and config layers through the bridge".
 
+- 2026-12-26: version 1.22.0, cover layers. The flat struct `remixapi_MaterialInfoCoverEXT`
+  (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT` = 0x4E561010), chained on an opaque
+  material: snow, moss, dust or sand that lies where the surface faces up, with textures
+  projected in world space. `QueryStructSupport` reports revision 1 on `CREATE_MATERIAL`.
+  Through the 32-bit bridge for clients of 1.6 or later. No interface slot. See
+  `docs/RemixApi.md`, "Cover layer".
 - 2026-12-24: version 1.21.0, terrain layers. `remixapi_MaterialInfoTerrainLayersEXT`
   (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT` = 0x4E560106) and
   `REMIXAPI_TERRAIN_MAX_LAYERS` (8), chained on an opaque material: up to 8

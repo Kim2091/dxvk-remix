@@ -73,6 +73,8 @@ namespace dxvk {
     static_assert(sizeof(remixapi_TextureSlot) == 32, "A slot keeps the 8-byte alignment of the slots after it");
     static_assert(sizeof(remixapi_MaterialInfoMappingEXT) - offsetof(remixapi_MaterialInfoMappingEXT, bodySize) == 272,
                   "The body of a flat struct is the same on x86 and x64");
+    static_assert(sizeof(remixapi_MaterialInfoCoverEXT) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize) == 216,
+                  "The body of a flat struct is the same on x86 and x64");
     static_assert(sizeof(remixapi_MaterialInfoMappingAlbedoEXT) - offsetof(remixapi_MaterialInfoMappingAlbedoEXT, bodySize) == 40,
                   "The body of a flat struct is the same on x86 and x64");
     static_assert(sizeof(MaterialTexturePrepArgs) == 112, "The push constants hold scalars only");
@@ -207,6 +209,66 @@ namespace dxvk {
         return true;
       }
       addPrep(material, scalarPrep(output, slot), out);
+      return true;
+    }
+
+    // A normal slot: X from R or A, Y from G. Its texture as it is when it reads R without INVERT in the texture's own
+    // encoding, a second name for it under the slot's encoding when only that differs, a made texture otherwise.
+    bool planNormal(uint64_t material, uint32_t output, const remixapi_TextureSlot& normal, Plan& out) {
+      if ((normal.channel != REMIXAPI_TEXTURE_CHANNEL_R && normal.channel != REMIXAPI_TEXTURE_CHANNEL_A) ||
+          (normal.flags & REMIXAPI_TEXTURE_SLOT_FLAG_SRGB) != 0 ||
+          (normal.encoding != REMIXAPI_TEXTURE_ENCODING_NONE && normal.encoding != REMIXAPI_TEXTURE_ENCODING_NORMAL_TANGENT_XY)) {
+        return false;
+      }
+      const bool normalAsItIs = normal.channel == REMIXAPI_TEXTURE_CHANNEL_R && normal.flags == 0;
+      if (normal.texture == 0) {
+        return normalAsItIs && normal.encoding == REMIXAPI_TEXTURE_ENCODING_NONE;
+      }
+      if (normalAsItIs && normal.encoding == REMIXAPI_TEXTURE_ENCODING_NONE) {
+        out.textures[output] = normal.texture;
+        return true;
+      }
+      Prep prep;
+      prep.output = output;
+      prep.sources[0] = normal.texture;
+      prep.encoding = normal.encoding == REMIXAPI_TEXTURE_ENCODING_NORMAL_TANGENT_XY
+                    ? uint8_t(HostTextureEncoding::NormalTangentXY) : remix_material::kSourceEncoding;
+      if (normalAsItIs) {
+        // Only the encoding differs: a second name for the texture, nothing made.
+        prep.alias = true;
+      } else {
+        remixapi_TextureSlot x = normal;
+        x.flags = 0;
+        remixapi_TextureSlot y = normal;
+        y.channel = REMIXAPI_TEXTURE_CHANNEL_G;
+        prep.channels[0] = scalarChannel(x, MATERIAL_TEXTURE_PREP_FROM_SOURCE0);
+        prep.channels[1] = scalarChannel(y, MATERIAL_TEXTURE_PREP_FROM_SOURCE0);
+        prep.channels[2] = MATERIAL_TEXTURE_PREP_FROM_ONE;
+        prep.channels[3] = MATERIAL_TEXTURE_PREP_FROM_ONE;
+      }
+      addPrep(material, std::move(prep), out);
+      return true;
+    }
+
+    // A color input without an alpha of its own: the cover's albedo.
+    bool planColor(uint64_t material, uint32_t output, const remixapi_TextureSlot& slot, Plan& out) {
+      if ((slot.flags & REMIXAPI_TEXTURE_SLOT_FLAG_SRGB) != 0 || slot.encoding != REMIXAPI_TEXTURE_ENCODING_NONE) {
+        return false;
+      }
+      if (slot.texture == 0) {
+        return unchanged(slot);
+      }
+      if (unchanged(slot)) {
+        out.textures[output] = slot.texture;
+        return true;
+      }
+      Prep prep;
+      prep.output = output;
+      prep.sources[0] = slot.texture;
+      prep.encoding = uint8_t(HostTextureEncoding::None);
+      colorChannels(slot, prep);
+      prep.channels[3] = MATERIAL_TEXTURE_PREP_FROM_ONE;
+      addPrep(material, std::move(prep), out);
       return true;
     }
 
@@ -348,6 +410,21 @@ namespace dxvk {
            h = static_cast<const Header*>(h->pNext), ++walked) {
         if (h->sType == REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_EXT) {
           return reinterpret_cast<const remixapi_MaterialInfoMappingEXT*>(h);
+        }
+        if (h->sType == REMIXAPI_STRUCT_TYPE_NONE) {
+          break;
+        }
+      }
+      return nullptr;
+    }
+
+    const remixapi_MaterialInfoCoverEXT* findCover(const void* pNext) {
+      struct Header { remixapi_StructType sType; void* pNext; };
+      uint32_t walked = 0;
+      for (const Header* h = static_cast<const Header*>(pNext); h != nullptr && walked < remixapi_discovery::kMaxChainLength;
+           h = static_cast<const Header*>(h->pNext), ++walked) {
+        if (h->sType == REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT) {
+          return reinterpret_cast<const remixapi_MaterialInfoCoverEXT*>(h);
         }
         if (h->sType == REMIXAPI_STRUCT_TYPE_NONE) {
           break;
@@ -573,40 +650,8 @@ namespace dxvk {
         addPrep(material, std::move(prep), out);
       }
 
-      // Normal: X from R or A, Y from G.
-      const remixapi_TextureSlot& normal = mapping.normal;
-      if ((normal.channel != REMIXAPI_TEXTURE_CHANNEL_R && normal.channel != REMIXAPI_TEXTURE_CHANNEL_A) ||
-          (normal.flags & REMIXAPI_TEXTURE_SLOT_FLAG_SRGB) != 0 ||
-          (normal.encoding != REMIXAPI_TEXTURE_ENCODING_NONE && normal.encoding != REMIXAPI_TEXTURE_ENCODING_NORMAL_TANGENT_XY)) {
+      if (!planNormal(material, kNormal, mapping.normal, out)) {
         return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-      }
-      const bool normalAsItIs = normal.channel == REMIXAPI_TEXTURE_CHANNEL_R && normal.flags == 0;
-      if (normal.texture == 0) {
-        if (!normalAsItIs || normal.encoding != REMIXAPI_TEXTURE_ENCODING_NONE) {
-          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
-        }
-      } else if (normalAsItIs && normal.encoding == REMIXAPI_TEXTURE_ENCODING_NONE) {
-        out.textures[kNormal] = normal.texture;
-      } else {
-        Prep prep;
-        prep.output = kNormal;
-        prep.sources[0] = normal.texture;
-        prep.encoding = normal.encoding == REMIXAPI_TEXTURE_ENCODING_NORMAL_TANGENT_XY
-                      ? uint8_t(HostTextureEncoding::NormalTangentXY) : kSourceEncoding;
-        if (normalAsItIs) {
-          // Only the encoding differs: a second name for the texture, nothing made.
-          prep.alias = true;
-        } else {
-          remixapi_TextureSlot x = normal;
-          x.flags = 0;
-          remixapi_TextureSlot y = normal;
-          y.channel = REMIXAPI_TEXTURE_CHANNEL_G;
-          prep.channels[0] = scalarChannel(x, MATERIAL_TEXTURE_PREP_FROM_SOURCE0);
-          prep.channels[1] = scalarChannel(y, MATERIAL_TEXTURE_PREP_FROM_SOURCE0);
-          prep.channels[2] = MATERIAL_TEXTURE_PREP_FROM_ONE;
-          prep.channels[3] = MATERIAL_TEXTURE_PREP_FROM_ONE;
-        }
-        addPrep(material, std::move(prep), out);
       }
 
       if (!planScalar(material, kRoughness, mapping.roughness, out) ||
@@ -634,6 +679,39 @@ namespace dxvk {
         prep.channels[3] = MATERIAL_TEXTURE_PREP_FROM_ONE;
         addPrep(material, std::move(prep), out);
       }
+      return REMIXAPI_ERROR_CODE_SUCCESS;
+    }
+
+    remixapi_ErrorCode addCover(const remixapi_MaterialInfoCoverEXT& info, uint64_t material, Plan& out,
+                                MaterialCoverData::Values& values) {
+      if (!remixapi_discovery::materialCoverReadable(info) || !slotReadable(info.albedo) || !slotReadable(info.normal) ||
+          !slotReadable(info.detailNormal) || !slotReadable(info.noise) ||
+          !planColor(material, kCoverOutputs + MaterialCoverData::kAlbedo, info.albedo, out) ||
+          !planNormal(material, kCoverOutputs + MaterialCoverData::kNormal, info.normal, out) ||
+          !planNormal(material, kCoverOutputs + MaterialCoverData::kDetailNormal, info.detailNormal, out) ||
+          !planScalar(material, kCoverOutputs + MaterialCoverData::kNoise, info.noise, out)) {
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      }
+      const auto toVector = [](const float (&v)[3]) {
+        return Vector3(v[0], v[1], v[2]);
+      };
+      values = {};
+      // All zero means no tint.
+      if (info.tint[0] != 0.f || info.tint[1] != 0.f || info.tint[2] != 0.f) {
+        values.tint = toVector(info.tint);
+      }
+      values.roughness = info.roughness;
+      values.threshold = info.threshold;
+      values.noiseAmount = info.noise.texture != 0 ? info.noiseAmount : 0.f;
+      values.edge = info.edge;
+      values.textureScale = info.textureScale == 0.f ? 1.f : info.textureScale;
+      values.detailScale = info.detailScale == 0.f ? 1.f : info.detailScale;
+      values.vertexAlphaShift = info.vertexAlphaShift;
+      const float upLength = length(toVector(info.up));
+      values.up = upLength > 0.f ? toVector(info.up) / upLength : Vector3(0.f);
+      values.axisU = toVector(info.axisU);
+      values.axisV = toVector(info.axisV);
+      values.vertexAlpha = (info.flags & REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA) != 0 ? 1u : 0u;
       return REMIXAPI_ERROR_CODE_SUCCESS;
     }
 

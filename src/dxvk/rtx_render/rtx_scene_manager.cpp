@@ -3610,6 +3610,11 @@ namespace dxvk {
         const int32_t normalAlphaMode = LegacyMaterialProtocolOptions::normalAlphaMode();
         preCreationHash = XXH64(&normalAlphaMode, sizeof(normalAlphaMode), preCreationHash);
       }
+      // And the cover's textures.
+      if (opaqueMaterialData.getLayers().cover != nullptr) {
+        const uint32_t coverPresence = opaqueMaterialData.getLayers().cover->presenceMask();
+        preCreationHash = XXH64(&coverPresence, sizeof(coverPresence), preCreationHash);
+      }
       // And the emissive scale (rtx.emissiveIntensity x rtx.hostCalibration.*), so calibrating is live.
       const float emissiveScale = RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale();
       preCreationHash = XXH64(&emissiveScale, sizeof(emissiveScale), preCreationHash);
@@ -3927,7 +3932,7 @@ namespace dxvk {
       patch->pending.emplace(extension);
       return patch->slot;
     }
-    // An entry keeps its BSDF entry, its terrain layers entries and its layer entries right after it.
+    // An entry keeps its BSDF entry, its terrain layers entries, its layer entries and its cover entry right after it.
     const RtSubsurfaceMaterial& entry = extension.getSubsurfaceMaterial();
     std::vector<RtSurfaceMaterial> successors;
     for (const RtSubsurfaceMaterial& successorEntry : entry.successorEntries()) {
@@ -4041,6 +4046,56 @@ namespace dxvk {
     words[Entries::kFlags] = flags;
     words[Entries::kLayerCount] = uint16_t(layerCount);
     return entries;
+  }
+
+  std::shared_ptr<const RtCoverEntry> SceneManager::buildCoverEntry(const MaterialCoverData& cover) {
+    auto entry = std::make_shared<RtCoverEntry>();
+    uint16_t* words = entry->words.data();
+    const MaterialCoverData::Values& values = cover.values;
+    uint32_t flags = 0;
+    if (values.vertexAlpha != 0) {
+      flags |= SURFACE_MATERIAL_COVER_FLAG_VERTEX_ALPHA;
+    }
+
+    // The textures are laid on in world space, so the mesh needs no texture coordinates, and the sampler feedback of the
+    // mesh's own does not say which mips they need: they are loaded in full.
+    static_assert(MaterialCoverData::kTextureCount == SURFACE_MATERIAL_COVER_TEXTURE_COUNT);
+    for (uint32_t i = 0; i < MaterialCoverData::kTextureCount; ++i) {
+      uint32_t textureIndex = kSurfaceMaterialInvalidTextureIndex;
+      trackTexture(cover.textures[i], textureIndex, true, false);
+      words[SURFACE_MATERIAL_COVER_TEXTURES_WORD + i] = uint16_t(textureIndex);
+    }
+    if (RtxOptions::linearizeSrgbTextures() && TextureUtils::isSRGB(cover.textures[MaterialCoverData::kAlbedo].getFormat())) {
+      flags |= SURFACE_MATERIAL_COVER_FLAG_ALBEDO_SRGB;
+    }
+    if (cover.textures[MaterialCoverData::kNormal].getHostEncoding() == HostTextureEncoding::NormalTangentXY) {
+      flags |= SURFACE_MATERIAL_COVER_FLAG_NORMAL_TANGENT_XY;
+    }
+    if (cover.textures[MaterialCoverData::kDetailNormal].getHostEncoding() == HostTextureEncoding::NormalTangentXY) {
+      flags |= SURFACE_MATERIAL_COVER_FLAG_DETAIL_TANGENT_XY;
+    }
+    words[SURFACE_MATERIAL_COVER_FLAGS_WORD] = uint16_t(flags);
+    // The cover's textures repeat, whatever the material's wrap modes are.
+    words[SURFACE_MATERIAL_COVER_SAMPLER_WORD] = uint16_t(trackSampler(patchSampler(
+      VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, {})));
+
+    const Vector3 up = lengthSqr(values.up) > 0.f ? values.up : getSceneUp();
+    for (uint32_t c = 0; c < 3; ++c) {
+      words[SURFACE_MATERIAL_COVER_TINT_WORD + c] = glm::packHalf1x16(values.tint[c]);
+      words[SURFACE_MATERIAL_COVER_UP_WORD + c] = glm::packHalf1x16(up[c]);
+    }
+    words[SURFACE_MATERIAL_COVER_ROUGHNESS_WORD] = glm::packHalf1x16(values.roughness);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 0] = glm::packHalf1x16(values.threshold);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 1] = glm::packHalf1x16(values.noiseAmount);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 2] = glm::packHalf1x16(values.edge);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 3] = glm::packHalf1x16(values.textureScale);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 4] = glm::packHalf1x16(values.detailScale);
+    words[SURFACE_MATERIAL_COVER_ALPHA_SHIFT_WORD] = glm::packHalf1x16(values.vertexAlphaShift);
+    static_assert(2 * SURFACE_MATERIAL_COVER_AXES_WORD + sizeof(values.axisU) + sizeof(values.axisV) == sizeof(entry->words),
+                  "The axes fill the rest of the entry");
+    std::memcpy(&words[SURFACE_MATERIAL_COVER_AXES_WORD], &values.axisU, sizeof(values.axisU));
+    std::memcpy(&words[SURFACE_MATERIAL_COVER_AXES_WORD + sizeof(values.axisU) / 2], &values.axisV, sizeof(values.axisV));
+    return entry;
   }
 
   RtSurfaceMaterial SceneManager::buildSurfaceMaterial(const MaterialData& renderMaterialData, const SurfaceMaterialBuild& build,
@@ -4303,6 +4358,12 @@ namespace dxvk {
                                                    samplerFeedbackStamp, heightTextureIndex);
       }
 
+      // The cover (remixapi_MaterialInfoCoverEXT), carried by entry C after all others. White mode drops it as well.
+      std::shared_ptr<const RtCoverEntry> coverEntry;
+      if (layers.cover != nullptr && !RtxOptions::useWhiteMaterialMode()) {
+        coverEntry = buildCoverEntry(*layers.cover);
+      }
+
       // The OpenPBR coat inputs (clear_coat_color, clear_coat_ior, clear_coat_darkening) of a coated material, carried by
       // the BSDF entry only where the energy-conserving BSDF shades it (the same modes as the OpenPBR inputs above) and
       // only when one differs from its default: a coat without them gets the defaults in the shader (white, IOR 1.5, no
@@ -4332,6 +4393,17 @@ namespace dxvk {
         }
         material.setCoatWeightSources(coatWeightTextureIndex, coatWeightTextureChannel, coatRoughnessRampMin, coatRoughnessRampMax);
         if (material.hasPerPixelCoatWeight()) {
+          m_layerImageMaterialCreated.store(true, std::memory_order_relaxed); // See hasCreatedLayerImageMaterial().
+        }
+      };
+      // The cover hides a coat that the energy-conserving BSDF shades, whose weight is then per pixel.
+      const auto setCover = [&](RtSubsurfaceMaterial& material) {
+        if (coverEntry == nullptr) {
+          return;
+        }
+        material.setCover(coverEntry);
+        if (openPbrShadesCoat) {
+          material.setCoatWeightPerPixel();
           m_layerImageMaterialCreated.store(true, std::memory_order_relaxed); // See hasCreatedLayerImageMaterial().
         }
       };
@@ -4451,16 +4523,18 @@ namespace dxvk {
           subsurfaceMaterial.setCoat(layers.clearCoatWeight, layers.clearCoatRoughness, coatColor, coatIor, coatDarkening);
         }
         setCoatWeightSources(subsurfaceMaterial);
+        setCover(subsurfaceMaterial);
         setMetalTintAndThinFilmIor(subsurfaceMaterial);
         if (terrainEntries != nullptr) {
           subsurfaceMaterial.setTerrainLayers(terrainEntries);
-        } else if (build.shaderLayers != nullptr) {
+        } else if (build.shaderLayers != nullptr && coverEntry == nullptr) {
           subsurfaceMaterial.setShaderLayers(build.shaderLayers);
         }
         subsurfaceMaterialIndex = trackSurfaceExtension(subsurfaceMaterial, build.liveKey, extensionPatch);
       } else if (hasAlbedoTint || materialLayers.isSet() || hasDielectricSpecular || hasSpecularOcclusion || hasOpenPbr ||
-                 build.shaderLayers != nullptr || terrainEntries != nullptr) {
-        // An extension entry that carries only the albedo tint, the layers, the BSDF entry's inputs or the terrain layers.
+                 build.shaderLayers != nullptr || terrainEntries != nullptr || coverEntry != nullptr) {
+        // An extension entry that carries only the albedo tint, the layers, the BSDF entry's inputs, the terrain layers or
+        // the cover.
         auto tintOnlyMaterial = RtSubsurfaceMaterial{
           kSurfaceMaterialInvalidTextureIndex,
           kSurfaceMaterialInvalidTextureIndex,
@@ -4490,10 +4564,11 @@ namespace dxvk {
           tintOnlyMaterial.setCoat(layers.clearCoatWeight, layers.clearCoatRoughness, coatColor, coatIor, coatDarkening);
         }
         setCoatWeightSources(tintOnlyMaterial);
+        setCover(tintOnlyMaterial);
         setMetalTintAndThinFilmIor(tintOnlyMaterial);
         if (terrainEntries != nullptr) {
           tintOnlyMaterial.setTerrainLayers(terrainEntries);
-        } else if (build.shaderLayers != nullptr) {
+        } else if (build.shaderLayers != nullptr && coverEntry == nullptr) {
           tintOnlyMaterial.setShaderLayers(build.shaderLayers);
         }
         subsurfaceMaterialIndex = trackSurfaceExtension(tintOnlyMaterial, build.liveKey, extensionPatch);
@@ -4733,18 +4808,19 @@ namespace dxvk {
       // Two slots of one material can end up equal after an option changed, and only one slot can hold that content.
       // A slot without users gives way. Its old content stays correct for the inputs it was built from, and the
       // per-frame lookup, which may still name it, is cleared.
-      // A BSDF entry can only be written in place where the slot already has one after it. Terrain layers entries
-      // are never written in place, since the run after the slot may be shorter.
+      // A BSDF entry can only be written in place where the slot already has one after it. Terrain layers entries and a
+      // cover entry are never written in place, since the run after the slot may be shorter.
       uint32_t other = 0;
       const bool needsSuccessor = extension.pending.has_value() && extension.pending->getSubsurfaceMaterial().hasBsdfEntry();
-      const bool needsTerrainLayers = extension.pending.has_value() && extension.pending->getSubsurfaceMaterial().hasTerrainLayers();
+      const bool needsFurtherEntries = extension.pending.has_value() &&
+        (extension.pending->getSubsurfaceMaterial().hasTerrainLayers() || extension.pending->getSubsurfaceMaterial().hasCover());
       const auto& extensions = m_surfaceMaterialExtensionCache.getObjectTable();
       const bool hasSuccessor = extension.slot + 1 < extensions.size() &&
         extensions[extension.slot + 1].getType() == RtSurfaceMaterialType::Subsurface &&
         extensions[extension.slot + 1].getSubsurfaceMaterial().isBsdfEntry();
       const bool conflict = (m_surfaceMaterialCache.find(next, other) && other != live.slot) ||
         (extension.pending.has_value() && m_surfaceMaterialExtensionCache.find(*extension.pending, other) && other != extension.slot) ||
-        (needsSuccessor && !hasSuccessor) || needsTerrainLayers;
+        (needsSuccessor && !hasSuccessor) || needsFurtherEntries;
       if (conflict) {
         if (users != 0) {
           return false;

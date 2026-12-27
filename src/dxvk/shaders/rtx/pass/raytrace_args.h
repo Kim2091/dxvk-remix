@@ -758,6 +758,11 @@ struct RaytraceArgs {
   // traceVisibilityRay (visibility.slangh). 0 = at the surface.
   float shadowRayStartFootprints;
 
+  // Render position + this = absolute world position, for patterns that are laid on in world space (a material's cover).
+  // Too coarse for positions themselves: far from the world's centre a float keeps a pattern's phase, not a position. Zero
+  // without a render origin.
+  vec3 renderOrigin;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };

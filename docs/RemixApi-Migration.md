@@ -43,7 +43,7 @@ made) with the version the runtime was built with:
 
 The 32-bit bridge client applies the same rule to the version a 32-bit game passes to it.
 
-Remix Plus reports API version **1.21.0**. `rebased-9-19` and the first Remix Plus release candidate report
+Remix Plus reports API version **1.22.0**. `rebased-9-19` and the first Remix Plus release candidate report
 `0.1000.1`. Major 1 marks the Remix Plus line as distinct from NVIDIA dxvk-remix (0.x) and from other forks
 (for example 0.1003.x), whose tables have other layouts.
 
@@ -87,6 +87,7 @@ What each minor added (details in [RemixApi.md](RemixApi.md) and `documentation/
 | 1.19 | none | `remixapi_LightInfoIndirectEXT` (a light's bounce light factor) |
 | 1.20 | none | none; the named export `remixapi_GetMemoryReport` with `remixapi_MemoryReport` |
 | 1.21 | none | `remixapi_MaterialInfoTerrainLayersEXT`, `remixapi_CameraInfoLensEXT`, `REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK` |
+| 1.22 | none | `remixapi_MaterialInfoCoverEXT` |
 
 **Reserved sType `0x4E561005`.** Layered materials (`remixapi_MaterialInfoLayersEXT`, a per-hit blend of up to four
 albedo, normal and roughness layers) were planned for 1.7 and are deferred to a later API version. The value is

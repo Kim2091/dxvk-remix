@@ -1900,6 +1900,22 @@ struct RtTerrainLayersEntries {
   }
 };
 
+// The entry of a material's cover (remixapi_MaterialInfoCoverEXT): the words of SURFACE_MATERIAL_COVER_* in
+// shared_constants.h. See documentation/SurfaceMaterialExtension.md, "Entry C".
+struct RtCoverEntry {
+  std::array<uint16_t, kSurfaceMaterialGPUSize / 2> words {};
+
+  template<typename Fn>
+  void forEachTextureIndex(Fn&& fn) const {
+    for (uint32_t i = 0; i < SURFACE_MATERIAL_COVER_TEXTURE_COUNT; ++i) {
+      const uint16_t index = words[SURFACE_MATERIAL_COVER_TEXTURES_WORD + i];
+      if (index != uint16_t(kSurfaceMaterialInvalidTextureIndex)) {
+        fn(uint32_t(index));
+      }
+    }
+  }
+};
+
 // Subsurface Material
 struct RtSubsurfaceMaterial {
   RtSubsurfaceMaterial(
@@ -2185,6 +2201,16 @@ struct RtSubsurfaceMaterial {
     updateCachedHash();
   }
 
+  // Makes the coat weight vary per pixel without a source of its own: the shader reads no texture for an invalid index and
+  // leaves the weight as it is. For a coat under a cover, whose weight falls with the coverage.
+  void setCoatWeightPerPixel() {
+    if (!hasPerPixelCoatWeight()) {
+      m_bsdfWords[SURFACE_MATERIAL_BSDF_ENTRY_WEIGHT_TEXTURE_WORD] = uint16_t(kSurfaceMaterialInvalidTextureIndex);
+      m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT_WEIGHT_TEXTURE;
+      updateCachedHash();
+    }
+  }
+
   // The coat weight varies per pixel (SURFACE_MATERIAL_BSDF_ENTRY_FLAGS_COAT_PER_PIXEL): the G-buffer keeps it in the
   // layer images.
   bool hasPerPixelCoatWeight() const {
@@ -2225,11 +2251,24 @@ struct RtSubsurfaceMaterial {
     return m_terrainLayers;
   }
 
+  // Sets the cover's entry (entry C, SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COVER), the last of the entries that follow this one.
+  void setCover(std::shared_ptr<const RtCoverEntry> cover) {
+    assert(cover != nullptr);
+    m_cover = std::move(cover);
+    m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COVER;
+    updateCachedHash();
+  }
+
+  bool hasCover() const {
+    return !m_isRawEntry && m_cover != nullptr;
+  }
+
   // The entries stored right after this one, in order: the BSDF entry, entry T and its height entry, the layer entries of
-  // a layered albedo, each when present. An entry has terrain layers or a layered albedo, not both: the shader looks for
-  // either right after the BSDF entry.
+  // a layered albedo, entry C, each when present. An entry has terrain layers or a layered albedo, not both: the shader
+  // looks for either right after the BSDF entry. An entry with a cover has no layered albedo either, since the shader looks
+  // for entry C after the terrain layers.
   std::vector<RtSubsurfaceMaterial> successorEntries() const {
-    assert(!(hasTerrainLayers() && m_shaderLayers != nullptr));
+    assert(!((hasTerrainLayers() || hasCover()) && m_shaderLayers != nullptr));
     std::vector<RtSubsurfaceMaterial> entries;
     if (hasBsdfEntry()) {
       entries.push_back(bsdfEntry());
@@ -2244,6 +2283,9 @@ struct RtSubsurfaceMaterial {
       for (const ShaderLayersEntry& words : m_shaderLayers->entries) {
         entries.push_back(rawEntry(words, 6u));
       }
+    }
+    if (hasCover()) {
+      entries.push_back(rawEntry(m_cover->words, 7u));
     }
     return entries;
   }
@@ -2338,6 +2380,10 @@ struct RtSubsurfaceMaterial {
     if (hasTerrainLayers()) {
       m_terrainLayers->forEachTextureIndex(fn);
     }
+    // And those of entry C.
+    if (hasCover()) {
+      m_cover->forEachTextureIndex(fn);
+    }
   }
 
 private:
@@ -2355,7 +2401,7 @@ private:
 
   void updateCachedHash() {
     static_assert(
-      sizeof(*this) == 232, // 232: the BSDF entry's words, the raw entry kind, the layer entries and the terrain layers, hashed below only when set
+      sizeof(*this) == 248, // 248: the BSDF entry's words, the raw entry kind, the layer entries, the terrain layers and the cover, hashed below only when set
       "add new member for hashing if needed: add a MEMBER into the struct + add a VALUE into the list-init"
     );
     struct HashStruct {
@@ -2413,6 +2459,10 @@ private:
       m_cachedHash = XXH64(m_terrainLayers->words.data(), sizeof(m_terrainLayers->words), m_cachedHash);
       m_cachedHash = XXH64(m_terrainLayers->heightWords.data(), sizeof(m_terrainLayers->heightWords), m_cachedHash);
     }
+    // And for the cover, whose flag in B is hashed above.
+    if (hasCover()) {
+      m_cachedHash = XXH64(m_cover->words.data(), sizeof(m_cover->words), m_cachedHash);
+    }
   }
 
   // Thin Opaque Textures Index (Shared with SSS)
@@ -2448,6 +2498,9 @@ private:
   uint32_t m_rawKind = 0;
   // Entry T and its height entry, or null.
   std::shared_ptr<const RtTerrainLayersEntries> m_terrainLayers;
+
+  // The cover's entry, or null. Folded into the hash when set.
+  std::shared_ptr<const RtCoverEntry> m_cover;
   // The layered albedo whose entries follow this one (SURFACE_MATERIAL_EXTENSION_FLAG_SHADER_LAYERS).
   std::shared_ptr<const ShaderLayersRun> m_shaderLayers;
 

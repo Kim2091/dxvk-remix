@@ -833,6 +833,87 @@ texture layers per ray hit, as a terrain shader blends them. The header comment 
 returns 1. The 32-bit bridge forwards every field for clients of 1.5 or later, and `rtx.apiRecord` records it. The
 GPU layout is in [SurfaceMaterialExtension.md](../documentation/SurfaceMaterialExtension.md), "Entry T".
 
+### Cover layer (1.22)
+
+```c
+#define REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA 0x1u  // the vertex alpha scales how far the surface faces up
+
+typedef struct remixapi_MaterialInfoCoverEXT {  // flat, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT (0x4E561010)
+  remixapi_StructType  sType;
+  void*                pNext;
+  uint32_t             bodySize;      // 216
+  uint32_t             revision;      // 1
+  uint32_t             flags;         // REMIXAPI_MATERIAL_COVER_FLAG_*
+  float                roughness;     // the cover's, 0 to 1
+  remixapi_TextureSlot albedo, normal, detailNormal, noise;
+  float                tint[3];       // gamma; all zero means (1, 1, 1)
+  float                threshold;     // the facing from which the cover lies
+  float                up[3];         // all zero means the scene's up
+  float                noiseAmount;   // how much facing the noise takes away
+  float                axisU[3];      // world direction of u, times the noise tiles per world unit
+  float                edge;          // the range over which the cover fades in, 0 or more
+  float                axisV[3];      // the same for v
+  float                textureScale;  // tiles of albedo and normal per noise tile; 0 means 1
+  float                detailScale;   // tiles of the detail normal per noise tile; 0 means 1
+  float                vertexAlphaShift;  // how much more (above 0.5) or less facing the vertex alpha adds; 0 = none
+} remixapi_MaterialInfoCoverEXT;
+```
+
+Snow, moss, dust, ash or sand that settled on a surface from above. Many engines lay it on in the shader instead of
+in the mesh or its textures: wherever the surface faces up, a second set of textures is projected down on it in
+world space. Chain the struct on a `remixapi_MaterialInfo` that carries `remixapi_MaterialInfoOpaqueEXT`, and the
+runtime does the same per hit, with no second mesh and no baked texture. Check
+`QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT)` first; a
+runtime without the struct draws the material without its cover.
+
+**The rule.** At every hit:
+
+```
+facing   = dot(shading normal, up) * (vertex alpha with VERTEX_ALPHA, otherwise 1)
+         + vertexAlphaShift * (vertex alpha - 0.5)
+uv       = (dot(position, axisU), dot(position, axisV))
+weight   = facing - threshold - noiseAmount * noise(uv)
+coverage = smoothstep(clamp(weight / edge + 0.5, 0, 1))
+```
+
+The shading normal is the material's own, with its normal map and its terrain layers, so a cover also settles on the ledges
+that only the normal map has. `threshold` is a cosine: 0.5 lets the cover lie on slopes of up to 60 degrees.
+`noiseAmount` breaks up its border. An `edge` of 0 gives a hard border.
+The vertex alpha can keep the cover off painted parts of a mesh in two ways: the flag `VERTEX_ALPHA` multiplies the
+facing by it, `vertexAlphaShift` moves the facing up or down with it. A mesh without vertex colors has an alpha of 1.
+
+**What it covers.** Where the coverage is 1 the cover's albedo, normal and roughness replace the material's, and in
+between they blend. The albedo is `albedo(uv * textureScale) * tint`, or `tint` alone without a texture. The normal
+is `normal(uv * textureScale)` combined with `detailNormal(uv * detailScale)`, laid around the mesh's normal, not
+around the normal map's, since a cover fills the small relief under it. Without both normal textures the surface
+keeps its own shading normal. The cover is a dielectric (F0 0.04) that hides a metal, the detail and masked layers, and the
+emission under it, and a clear coat while the energy-conserving BSDF shades the material. A material that multiplies its albedo by the vertex color does so with the cover on it. The
+opacity, the height, the subsurface inputs, a fuzz and a clear coat of the legacy BSDF stay the material's own.
+
+**World space.** `position` is the absolute world position in the host's units, so the pattern runs on from one mesh
+to the next, is the same for an instanced object and one drawn alone, and slides over an object that moves. With a
+[render origin](RemixApi-Performance.md) (`__mcrtx.world_origin.*` or `DrawRetainedInstances`) the runtime adds the
+origin back, so the pattern stays where it is when the origin moves, and keeps its precision far from the world's
+center. For a projection from straight above in a z-up world with `n` noise tiles per unit, `axisU` is `(n, 0, 0)`
+and `axisV` is `(0, n, 0)`. The X and Y of the normal textures run along `axisU` and `axisV`. The mip levels come from
+the ray's footprint on the surface. The textures always repeat.
+
+**Cost.** A material without a cover reads nothing new. A hit the cover does not reach reads the cover's 64 bytes and
+no texture, one that the noise keeps free reads the noise, and a covered one up to four textures. Bounces read no
+normal textures while the simple shading of secondary hits is on.
+
+**Rules.**
+
+- The cover lies over the terrain layers of `remixapi_MaterialInfoTerrainLayersEXT`. A material that a shader material
+  mod draws with its own layers gets no cover.
+- The textures must exist before `CreateMaterial`, and a material made again replaces its cover. The slots read their
+  textures as those of `remixapi_MaterialInfoMappingEXT` do (`noise` as a scalar slot).
+- A cover that cannot be read returns `INVALID_ARGUMENTS`: a reserved flag, a roughness outside 0 to 1, a negative
+  tint, edge or scale, a value that is not finite, a texture without both axes, a slot that a material
+  description would reject, a body shorter than revision 1, or no `remixapi_MaterialInfoOpaqueEXT` in the chain.
+- Through the bridge for callers of 1.6 or later.
+- `rtx.apiRecord` does not record the cover. The runtime logs a warning once.
+
 ## Meshes
 
 ### `CreateMesh` / `CreateMeshBatched` / `DestroyMesh`
@@ -2732,7 +2813,7 @@ The runtime exports `REMIXAPI_VERSION_MAJOR`, `REMIXAPI_VERSION_MINOR`,
 `remixapi_InitializeLibrary` and check the return for
 `REMIXAPI_ERROR_CODE_INCOMPATIBLE_VERSION`.
 
-The API version is 1.21.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.21 append no slot to `remixapi_Interface`; 1.9
+The API version is 1.22.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.22 append no slot to `remixapi_Interface`; 1.9
 appends `SetDistortionVolumes` and 1.17 appends `DrawParticleBatch`. The sType `0x4E561005` is
 reserved for layered materials, which are deferred to a later version; `QueryStructSupport`
 reports revision 0 for it. See "Version numbers shared with the Fallout 4 line" below for 1.14 to 1.16
@@ -2781,6 +2862,7 @@ layouts, revisions and slots mean the same thing on both lines:
 - 1.21 is terrain layers (`remixapi_MaterialInfoTerrainLayersEXT`), lenses
   (`remixapi_CameraInfoLensEXT` and two category bits) and the fallback camera
   (`REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`).
+- 1.22 is the cover layer (`remixapi_MaterialInfoCoverEXT`, `0x4E561010`). It appends no interface slot.
 - The hex tiling bit and the D3D9 texture import flags that dev added as 1.13
   are flags, not slots; the Fallout 4 line's 1.13 was OpenPBR revision 4.
   Hosts detect each feature with `QueryStructSupport`, not by the version
