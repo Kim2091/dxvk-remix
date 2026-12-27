@@ -1138,6 +1138,9 @@ extern "C" {
     REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE               = 1 << 29,
     // Hides the visible repetition of the instance's textures (rtx.hexTiling). Ignored before version 1.13.
     REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING                = 1 << 30,
+    // Lit a little from the viewer's side, as many games light their people (rtx.hostCalibration.viewerLight). Ignored
+    // before version 1.22.
+    REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT                = 1u << 31,
   } remixapi_InstanceCategoryBit;
 
   typedef uint32_t remixapi_InstanceCategoryFlags;

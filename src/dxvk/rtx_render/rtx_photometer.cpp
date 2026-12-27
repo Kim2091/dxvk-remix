@@ -174,6 +174,9 @@ namespace dxvk {
     RemixGui::Checkbox("Effects are as bright by day", &HostCalibration::emissiveBlendsFollowExposureObject());
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendsFollowExposure: in daylight such effects are brightened "
                                   "to the level above, so a fire looks the same by day as at night. Needs the option above.");
+    RemixGui::DragFloat("Light on people from the viewer's side", &HostCalibration::viewerLightObject(), 0.01f, 0.0f, 8.0f, "%.2f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.viewerLight: people get a faint light from where you look, as in many "
+                                  "games, so that faces are not too dark. A multiple of the picture's average light. 0 = off.");
     RemixGui::DragFloat("Seen glow display level", &HostCalibration::seenEmissiveDisplayLevelObject(), 0.001f, 0.0f, 16.0f, "%.4f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.seenEmissiveDisplayLevel: how bright solid glowing surfaces (lit "
                                   "signs, lamps, screens) look to the camera at most, at emissive intensity 1. The light "

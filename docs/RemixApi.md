@@ -2896,7 +2896,8 @@ layouts, revisions and slots mean the same thing on both lines:
   (`remixapi_CameraInfoLensEXT` and two category bits) and the fallback camera
   (`REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`).
 - 1.22 is the cover layer (`remixapi_MaterialInfoCoverEXT`, `0x4E561010`) and the falloff of a light
-  (`remixapi_LightInfoFalloffEXT`, `0x4E561011`). It appends no interface slot.
+  (`remixapi_LightInfoFalloffEXT`, `0x4E561011`), and the category bit `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`
+  (`1u << 31`), which uses up the category bits. It appends no interface slot.
 - The hex tiling bit and the D3D9 texture import flags that dev added as 1.13
   are flags, not slots; the Fallout 4 line's 1.13 was OpenPBR revision 4.
   Hosts detect each feature with `QueryStructSupport`, not by the version

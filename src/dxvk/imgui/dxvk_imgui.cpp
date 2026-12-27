@@ -291,6 +291,7 @@ namespace dxvk {
     {"hextilingtextures", "Hide Texture Repetition (optional)", &RtxOptions::hexTilingTexturesObject()},
     {"highlighthostiletextures", "Lens Highlight Texture (optional)", &RtxOptions::highlightHostileTexturesObject()},
     {"heatsourcetextures", "Heat Source Texture (optional)", &RtxOptions::heatSourceTexturesObject()},
+    {"viewerlittextures", "Lit From the Viewer's Side (optional)", &RtxOptions::viewerLitTexturesObject()},
     {"beamtextures", "Beam Texture (optional)", &RtxOptions::beamTexturesObject()},
     {"lightconvertertextures", "Add Light to Textures (optional)", &RtxOptions::lightConverterObject()},
     {"decaltextures", "Decal Texture (optional)", &RtxOptions::decalTexturesObject()},

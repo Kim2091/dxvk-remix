@@ -384,6 +384,7 @@ InstanceCategories order.
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE` | `1 << 28` | Remix Plus categories are taken from the top of the field down, so upstream additions from the bottom never collide with them. A runtime that predates them ignores them. Directly visible surfaces of the instance are outlined in lenses that highlight (documentation/Lens.md). |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE` | `1 << 29` | The instance is hot in thermal lens images. |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING` | `1 << 30` | Hides the visible repetition of the instance's textures (rtx.hexTiling). Ignored before version 1.13. |
+| `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT` | `1u << 31` | Lit a little from the viewer's side, as many games light their people (rtx.hostCalibration.viewerLight). Ignored before version 1.22. |
 
 ### `remixapi_dxvk_CopyRenderingOutputType`
 

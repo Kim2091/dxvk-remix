@@ -260,6 +260,8 @@ namespace dxvk {
     RTX_OPTION("rtx", fast_unordered_set, heatSourceTextures, {},
                   "Textures on draw calls that are hot in thermal lens images.\n"
                   "Other surfaces are warm when emissive and otherwise at ambient temperature with a small sun term.");
+    RTX_OPTION("rtx", fast_unordered_set, viewerLitTextures, {},
+                  "Textures on draw calls that get rtx.hostCalibration.viewerLight, usually people: skin, hair and clothes.");
     RTX_OPTION("rtx", float, hairCardMipBias, -32.0f,
                "The mip level bias applied to textures on materials tagged as hair cards. Large negative values preserve thin strand detail at a distance.");
     RTX_OPTION("rtx", float, hairCardRoughnessScale, 1.0f,

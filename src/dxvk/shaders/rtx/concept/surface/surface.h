@@ -338,6 +338,12 @@ struct Surface
     get { return packedFlagGet(data2.z, SURFACE_HEAT_SOURCE_FLAG << 24); }
   }
 
+  // The surface gets rtx.hostCalibration.viewerLight (InstanceCategories::ViewerLit). Never set on a surface with a cutout.
+  property bool isViewerLit
+  {
+    get { return (uint(data0b.z) & (SURFACE_CUTOUT_FLAG | SURFACE_VIEWER_LIT_FLAG)) == SURFACE_VIEWER_LIT_FLAG; }
+  }
+
   // The instance is drawn with the view model camera. It is set whether or not view model copies are traced.
   property bool isFirstPerson
   {

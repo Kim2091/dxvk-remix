@@ -289,6 +289,13 @@ RTXDI ranks its light candidates without a shadow test, so a sun that is blocked
 - Measured: a lamp-lit room at the Medium preset, option off, on, and the light BVH: mean brightness 24.5, 27.4, 27.9; change from frame to frame (p99) 1.7, 1.0, 1.0.
 - Commits: 1954ee1e7e7.
 
+### A light from the viewer's side on people (Remix API 1.22)
+Many games light their characters a little from the camera so that faces stay readable. Path traced without it, people are darker than the room around them. Instances marked `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`, or drawn with a texture of `rtx.viewerLitTextures`, can now get such a light. It follows the average light that the auto exposure's meter reads, only the camera sees it, and it casts no shadows and lights nothing else. Surfaces with a [texture cutout](../documentation/OpacityCutout.md) do not get it.
+- API: `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT` (`1u << 31`). USD category `remix_category:viewer_lit`.
+- Options: added `rtx.hostCalibration.viewerLight` (default 0 = off), in the photometer's section of the developer menu, and `rtx.viewerLitTextures`.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi-Plugin-Guide.md](../documentation/RemixApi-Plugin-Guide.md), "Instances and categories"
+
 ### Lamps with a reach (Remix API 1.22)
 The lamps of many games end at a radius. A traced light falls off with the distance and never ends, so a hall full of lamps adds up to far more light than the game shows. A host can now give a sphere light the distance at which its light is gone. The light fades out softly towards it, and a light out of reach takes no samples from others. The same struct raises the limit of `rtx.hostCalibration.nearLightLimit` for one light, so a large fire may shine brighter on its surroundings than a candle.
 - API: `remixapi_LightInfoFalloffEXT` (`0x4E561011`), no new interface slot. A light without the struct is unchanged.

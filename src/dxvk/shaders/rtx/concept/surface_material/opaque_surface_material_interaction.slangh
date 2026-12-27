@@ -3613,6 +3613,17 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     );
   }
 
+#ifdef RAY_TRACING_PRIMARY_RAY
+  // rtx.hostCalibration.viewerLight: a light from the viewer's side on people. Only what the camera sees gets it, so it
+  // is no light source for anything else.
+  if (cb.viewerLight > 0.0f && surface.isViewerLit)
+  {
+    const float facing = saturate(dot(opaqueSurfaceMaterialInteraction.shadingNormal, minimalRayInteraction.viewDirection));
+    opaqueSurfaceMaterialInteraction.emissiveRadiance +=
+      opaqueSurfaceMaterialInteraction.albedo * (cb.viewerLight * cb.preExposure * facing);
+  }
+#endif
+
   return opaqueSurfaceMaterialInteraction;
 }
 

@@ -195,13 +195,12 @@ namespace dxvk {
     m_exposure.image = device()->createImage(desc, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXRenderTarget, "autoexposure");
     m_exposure.view = device()->createImageView(m_exposure.image, viewInfo);
     ctx->changeImageLayout(m_exposure.image, VK_IMAGE_LAYOUT_GENERAL);
-    desc.stages &= ~VK_PIPELINE_STAGE_TRANSFER_BIT;
-    desc.access &= ~VK_ACCESS_TRANSFER_READ_BIT;
 
     // Meter state: (adapted exposure, has-metered flag). The per-tile partials are sized lazily.
     // The state also holds the running average of the excluded view model share and the current spike's held time.
+    // The second texel holds the adapted average light, which PreExposure reads back like the exposure.
+    desc.extent = VkExtent3D { 2, 1, 1 };
     viewInfo.format = desc.format = VK_FORMAT_R32G32B32A32_SFLOAT;
-    viewInfo.usage = desc.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     m_haloState.image = device()->createImage(desc, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXRenderTarget, "autoexposure halo meter state");
     m_haloState.view = device()->createImageView(m_haloState.image, viewInfo);
     ctx->changeImageLayout(m_haloState.image, VK_IMAGE_LAYOUT_GENERAL);
@@ -414,7 +413,7 @@ namespace dxvk {
 
     if (enabled()) {
       dispatchHaloMeter(ctx, rtOutput, frameTimeMilliseconds);
-      PreExposure::queueExposureReadback(ctx.ptr(), m_exposure);
+      PreExposure::queueExposureReadback(ctx.ptr(), m_exposure, m_haloState);
     }
     // The final output still holds the pre-tonemap image here.
     Photometer::queueReadback(ctx.ptr(), rtOutput);

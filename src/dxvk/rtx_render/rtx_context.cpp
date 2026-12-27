@@ -2294,6 +2294,8 @@ namespace dxvk {
       }
     }
 
+    constants.viewerLight = HostCalibration::viewerLightRadiance(PreExposure::averageLight());
+
     constants.skyMode = static_cast<uint32_t>(RtxOptions::skyMode());
     // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE.
     constants.particleSkyAmbientScale = RtxParticleSystemManager::skyAmbientScale();

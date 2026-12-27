@@ -1663,8 +1663,9 @@ namespace {
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE)         { result.set(InstanceCategories::HighlightHostile); }
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE)               { result.set(InstanceCategories::HeatSource); }
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING)                { result.set(InstanceCategories::HexTiling); }
+      if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT)                { result.set(InstanceCategories::ViewerLit); }
       
-      static_assert((int)InstanceCategories::Count == 28, "Instance categories changed, please update Remix SDK");
+      static_assert((int)InstanceCategories::Count == 29, "Instance categories changed, please update Remix SDK");
       return result;
     }
 

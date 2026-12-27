@@ -763,6 +763,10 @@ struct RaytraceArgs {
   // without a render origin.
   vec3 renderOrigin;
 
+  // rtx.hostCalibration.viewerLight: the radiance of a white surface that faces the camera, without the pre-exposure
+  // (opaqueSurfaceMaterialInteractionCreate). 0 = off.
+  float viewerLight;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };

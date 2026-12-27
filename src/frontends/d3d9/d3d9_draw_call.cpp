@@ -160,6 +160,7 @@ namespace dxvk {
     setIf(InstanceCategories::HexTiling, lookupHash(RtxOptions::hexTilingTextures(), textureHash));
     setIf(InstanceCategories::HighlightHostile, lookupHash(RtxOptions::highlightHostileTextures(), textureHash));
     setIf(InstanceCategories::HeatSource, lookupHash(RtxOptions::heatSourceTextures(), textureHash));
+    setIf(InstanceCategories::ViewerLit, lookupHash(RtxOptions::viewerLitTextures(), textureHash));
     return result;
   }
 

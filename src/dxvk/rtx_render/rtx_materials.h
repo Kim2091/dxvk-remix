@@ -248,6 +248,8 @@ struct RtSurface {
       flags0 |= cutoutNegate ? uint16_t(SURFACE_CUTOUT_NEGATE_FLAG) : uint16_t(0);
       flags0 |= uint16_t((uint32_t(cutoutTermsDwordOffset) & 0xFu) << SURFACE_CUTOUT_TERMS_OFFSET_SHIFT);
       flags0 |= cutoutOpaque ? uint16_t(SURFACE_CUTOUT_OPAQUE_FLAG) : uint16_t(0);
+    } else {
+      flags0 |= isViewerLit ? uint16_t(SURFACE_VIEWER_LIT_FLAG) : uint16_t(0);
     }
     flags0 |= isViewModel ? uint16_t(SURFACE_VIEW_MODEL_FLAG) : uint16_t(0);
 
@@ -527,6 +529,8 @@ struct RtSurface {
   // The lens highlight and thermal categories (InstanceCategories::HighlightHostile and HeatSource).
   bool isHighlightHostile = false;
   bool isHeatSource = false;
+  // Gets rtx.hostCalibration.viewerLight (InstanceCategories::ViewerLit). Not written for a surface with a cutout.
+  bool isViewerLit = false;
   // The instance is drawn with the view model camera: the player's own weapon, hands and sight body.
   bool isFirstPerson = false;
   bool skipSurfaceInteractionSpritesheetAdjustment = false;

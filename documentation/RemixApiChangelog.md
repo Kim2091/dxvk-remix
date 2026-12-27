@@ -119,6 +119,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `remixapi_DestroyConfigLayer` and `remixapi_GetConfigValue`. No interface or header change.
   See `docs/RemixApi.md`, "Updates and config layers through the bridge".
 
+- 2026-12-26: version 1.22.0, `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT` (`1u << 31`): the
+  instance gets the light of `rtx.hostCalibration.viewerLight`, which is off by default. It is
+  the last free category bit. An older runtime ignores it. The 32-bit bridge forwards the
+  category flags as they are.
 - 2026-12-26: version 1.22.0, the falloff of a light. The flat struct
   `remixapi_LightInfoFalloffEXT` (`REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT` = 0x4E561011),
   chained on a sphere light: a `reach` at which its light ends, and a `nearLightLimit` of its

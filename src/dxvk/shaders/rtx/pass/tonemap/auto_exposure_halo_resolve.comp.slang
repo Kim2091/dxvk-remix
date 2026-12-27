@@ -20,6 +20,7 @@ RWTexture2D<float4> InPartials;
 
 // x = adapted exposure, y = 1 once anything has been metered since the last reset, z = the running average of the
 // excluded view model share, w = the seconds the current view model spike has held the exposure.
+// Texel 1: x = the average light, adapted like the exposure and read back by PreExposure. 0 = nothing metered yet.
 layout(rgba32f, binding = AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT)
 RWTexture1D<float4> InOutState;
 
@@ -171,6 +172,9 @@ void main(uint index : SV_GroupIndex)
   const float blend = previous.y > 0.5f ? saturate(cb.adaptation) : 1.0f;
   const float exposure = lerp(previous.x, wanted, blend);
 
+  const float previousLight = InOutState[1].x;
+  const bool lightValid = previous.y > 0.5f && isfinite(previousLight) && previousLight > 0.0f;
+  InOutState[1] = float4(lightValid ? lerp(previousLight, mean, blend) : mean, 0.0f, 0.0f, 0.0f);
   InOutState[0] = float4(exposure, 1.0f, averageShare, heldSeconds);
   OutExposure[0] = exposure;
 }

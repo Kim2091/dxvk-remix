@@ -83,6 +83,14 @@ namespace dxvk {
                "of 64, 1/64 shows white at about display white. Blended effects follow emissiveBlendDisplayLevel, and view "
                "models follow viewModelEmissiveReferenceExposure where those are on. Range 0 to 16. 0 = off.");
 
+    RTX_OPTION("rtx.hostCalibration", float, viewerLight, 0.0f,
+               "A faint light from the viewer's side on people (instances with REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT, or "
+               "rtx.viewerLitTextures). Many games light their characters like this so that faces stay readable, and without it "
+               "they look too dark beside the room around them. The value is its strength as a multiple of the average light in "
+               "the picture, as the auto exposure measures it, so it fades in dark places. It is only seen by the camera: it "
+               "casts no shadows and lights nothing else. About 1 to 2 comes close to such games. Range 0 to 8; 0 = off. Needs "
+               "rtx.preExposure.enable and the auto exposure.");
+
     RTX_OPTION("rtx", bool, emissiveFollowsAlphaBlend, false,
                "A surface with standard (or reverse) alpha blending emits in proportion to its opacity, as the game's "
                "blend (source x alpha) shows it. Off, its emission ignores the opacity, so a glowing particle card glows "
@@ -101,6 +109,16 @@ namespace dxvk {
       // Half floats carry it to the shaders.
       return std::min(std::sqrt(intensity / limit), 65000.0f);
     }
+
+    // rtx.hostCalibration.viewerLight as radiance on a white surface that faces the camera, without the pre-exposure.
+    static float viewerLightRadiance(const float averageLight) {
+      const float strength = viewerLight();
+      if (!std::isfinite(strength) || !std::isfinite(averageLight) || !(averageLight > 0.0f)) {
+        return 0.0f;
+      }
+      return std::clamp(strength, 0.0f, 8.0f) * averageLight;
+    }
+
     static float emissiveScale() { return std::exp2(lightsEv() + emissiveOffsetEv()); }
   };
 
