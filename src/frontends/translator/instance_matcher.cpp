@@ -113,11 +113,22 @@ namespace dxvk {
         const auto rank = [&](uint32_t slot) {
           return (sameAxes(known[slot], query) ? 2 : 0) + (sameMaterialAs(slot) ? 1 : 0);
         };
-        for (uint32_t slot = 0; slot < count; ++slot) {
-          if (claimable(slot) && stoodAt(known[slot], position, query, frame) && (chosen == ~0u || rank(slot) > rank(chosen))) {
-            chosen = slot;
+        constexpr int kBestRank = 3;
+        int bestRank = -1;
+        const auto searchPlace = [&](uint32_t first, uint32_t last) {
+          for (uint32_t slot = first; slot < last && bestRank < kBestRank; ++slot) {
+            if (claimable(slot) && stoodAt(known[slot], position, query, frame) && rank(slot) > bestRank) {
+              bestRank = rank(slot);
+              chosen = slot;
+            }
           }
-        }
+        };
+        // Games draw the copies of a mesh in nearly the same order in each frame, so the slot is mostly near the occurrence index.
+        const uint32_t first = std::min(index > kWindow ? index - kWindow : 0u, count);
+        const uint32_t last = std::min(count, index + kWindow + 1);
+        searchPlace(first, last);
+        searchPlace(0, first);
+        searchPlace(last, count);
         if (chosen != ~0u) {
           query.tier = Query::Tier::Place;
         } else {
@@ -303,13 +314,13 @@ namespace dxvk {
     }
 
     bool InstanceMatcher::stoodAt(const PositionSlot& slot, const Vector3& position, const Query& query, uint32_t frame) {
-      if (!slot.valid || frame - slot.lastFrame > query.restFrames || otherCopy(slot, query, frame)) {
+      if (!slot.valid || frame - slot.lastFrame > query.restFrames) {
         return false;
       }
       // A place worked out from the game's camera matrices is off by a few float steps of the larger of its distances from
       // the origin and from the camera. The reach grows with the distance from the camera.
       const float rounding = 2e-5f * length(position) + 1e-3f * query.reach;
-      return lengthSqr(slot.position - position) <= rounding * rounding;
+      return lengthSqr(slot.position - position) <= rounding * rounding && !otherCopy(slot, query, frame);
     }
 
     bool InstanceMatcher::standsUnderOtherKey(XXH64_hash_t groupKey, const Vector3& position, const Query& query, uint32_t frame) const {

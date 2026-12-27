@@ -518,9 +518,12 @@ namespace dxvk {
           return std::memcmp(&a, &b, sizeof(Matrix4)) == 0;
         }
 
-        // Whether an object with these bounds is at the same place under both matrices, but for rounding.
+        // Whether an object with these bounds is at the same place under both matrices. Rounding only counts as standing still
+        // while still objects are kept, since an object that moves very slowly looks the same.
         bool samePlace(const Matrix4& last, const Matrix4& now, const AxisAlignedBoundingBox& bounds) {
-          return sameMatrix(last, now) || (bounds.isValid() && translator::standsStill(last, now, bounds.minPos, bounds.maxPos));
+          return sameMatrix(last, now) ||
+            (RtxOptions::AntiCulling::Object::framesToKeepStillObjects() > 0 && bounds.isValid() &&
+             translator::standsStill(last, now, bounds.minPos, bounds.maxPos));
         }
 
         // The vertex layout of a geometry, which stays the same while its vertex data changes.
