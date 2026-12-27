@@ -41,6 +41,7 @@ Keys an integration typically pushes:
 | `rtx.atmosphere.useCameraWorldOverride`, `cameraWorldOverride` | the real camera world position, for engines whose view matrix carries no translation |
 | `rtx.skyProvider.worldChangeCount` | `NoSave`. Bump it (any new value) when the world under the camera may be a different one: a save loaded, an interior or another worldspace entered. The automatic ground level then discards what it measured and re-measures. A teleport that moves the camera beyond `rtx.atmosphere.cloudAnchorCutKm` is detected without it; a plain camera cut is not treated as a world change. |
 | `rtx.atmosphere.moon<N>.*` (N = 0..3) | game moons: `enabled`, `elevation`, `rotation`, `angularDiameter` (degrees; the old `angularRadius` key is migrated), `phase`, `color`, ... |
+| `rtx.numos.gameMoonMaps` | `NoSave`. A folder with the surfaces of the game's own moons: `moon0.bin` for `rtx.atmosphere.moon0`, up to `moon3.bin`, in the format of `numos/nightsky/moon.bin`. A moon with a map shows its pattern and colour on its disc; its light keeps `moon<N>.color`. Moons without a map, and all moons while the option is empty (default), look like Earth's Moon. The maps are read again when the folder changes |
 
 While a weather preset shows, the keys it lists override the user's values (section 2), so a pushed key that
 a preset also sets is hidden while that preset shows.

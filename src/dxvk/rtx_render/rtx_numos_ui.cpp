@@ -621,6 +621,21 @@ namespace dxvk {
         ImGui::TreePop();
       }
 
+      if (ImGui::TreeNode("Thin broken clouds")) {
+        setting("cloudAltocumulusEnable", "Enable Thin Broken Clouds");
+        ImGui::BeginDisabled(!boolValue("cloudAltocumulusEnable"));
+        setting("cloudAltocumulusBaseHeightMeters", "Thin Cloud Altitude", 50.0f, 0.0f, 20000.0f, "%.0f m");
+        setting("cloudAltocumulusCoverageMean", "Thin Cloud Coverage", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("cloudAltocumulusOpticalDepth", "Thin Cloud Thickness", 0.01f, 0.0f, 5.0f, "%.2f");
+        setting("cloudAltocumulusCellSizeMeters", "Size Of One Cloudlet", 10.0f, 20.0f, 5000.0f, "%.0f m");
+        setting("cloudAltocumulusRippleAmount", "Ripples", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("cloudAltocumulusRippleDirection", "Ripple Direction", 1.0f, 0.0f, 360.0f, "%.0f deg");
+        setting("cloudAltocumulusWindScale", "Thin Cloud Wind Scale", 0.05f, 0.0f, 10.0f, "%.2f");
+        setting("cloudAltocumulusNoiseSeed", "Thin Cloud Noise Seed", 1.0f, 0.0f, 100000.0f, "%.0f");
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+      }
+
       if (ImGui::TreeNode("Cirrus")) {
         setting("cloudCirrusEnable", "Enable Cirrus");
         ImGui::BeginDisabled(!boolValue("cloudCirrusEnable"));
@@ -1556,6 +1571,12 @@ namespace dxvk {
           { "cloudLayer2CoverageMean", "Coverage", RowKind::Number, 0.005f, 0.0f, 1.0f, "%.2f", 0, 0 },
           { "cloudLayer2TypeMean", "Cloud type", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
           { "cloudLayer2Albedo", "Albedo", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
+        } },
+        { "Thin broken clouds", {
+          { "cloudAltocumulusEnable", "Enabled", RowKind::Switch, 0, 0, 0, nullptr, 0, 0 },
+          { "cloudAltocumulusCoverageMean", "Coverage", RowKind::Number, 0.005f, 0.0f, 1.0f, "%.2f", 0, 0 },
+          { "cloudAltocumulusOpticalDepth", "Thickness", RowKind::Number, 0.01f, 0.0f, 3.0f, "%.2f", 0, 0 },
+          { "cloudAltocumulusBaseHeightMeters", "Height", RowKind::Number, 50.0f, 2000.0f, 9000.0f, "%.0f m", 0, 0, true },
         } },
         { "Cirrus", {
           { "cloudCirrusEnable", "Enabled", RowKind::Switch, 0, 0, 0, nullptr, 0, 0 },

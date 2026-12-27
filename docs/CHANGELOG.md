@@ -104,6 +104,23 @@ Many games mix a particle's color with the finished picture on its gamma scale, 
 - Commits: the commit that adds this entry.
 - Docs: [RasterParticles.md](../documentation/RasterParticles.md)
 
+### Thin broken clouds in the NUMOS sky
+A second kind of high cloud beside the cirrus streaks: altocumulus, patches of small soft cloudlets with clear sky between them, at 5 to 6 km. They follow the wind and the weather presets, cast a faint shadow and show in reflections. In the Sky menu under the clouds, "Thin broken clouds", and in the weather preset editor.
+- Options: added `rtx.atmosphere.cloudAltocumulusEnable` (default off), `cloudAltocumulusBaseHeightMeters` (5500), `cloudAltocumulusCoverageMean` (0.5), `cloudAltocumulusOpticalDepth` (0.5), `cloudAltocumulusCellSizeMeters` (400), `cloudAltocumulusRippleAmount` (0.3), `cloudAltocumulusRippleDirection` (60), `cloudAltocumulusWindScale` (1.5) and `cloudAltocumulusNoiseSeed` (1).
+- Off, no pass runs for them, no memory is held and the picture is the same. The speed with them on is not measured yet.
+- Commits: the commit that adds this entry.
+
+### A game's own moon surfaces
+A game with its own moons can show them with their own pattern and colour, a red moon for example, instead of the face of Earth's Moon. Their light keeps `rtx.atmosphere.moon<N>.color`.
+- Options: added `rtx.numos.gameMoonMaps` (default empty = Earth's Moon, as before), a folder with `moon0.bin` to `moon3.bin` in the format of `numos/nightsky/moon.bin`. A game integration sets it; it is never saved.
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), RtxOptions.md, NUMOS `docs/night-sky.md`.
+
+### Height fog settles within seconds after an arrival on a mountain
+The height fog stands on a ground level that is measured around the camera and moves slowly. After a load or a teleport onto a mountain top it stood on the summit, and came down so slowly that all land below lay in one thick grey sheet for up to half an hour. A level more than 40 metres from the measured ground now closes the rest of the gap by a fifth a second.
+- Behavior change: only while the level in force is more than 40 metres from the measured ground.
+- Commits: the commit that adds this entry.
+
 ### Terrain layers read gloss from normal maps that load late
 Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
 - Options: none.

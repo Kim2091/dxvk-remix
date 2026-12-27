@@ -244,6 +244,11 @@ namespace dxvk {
       "pixel by its share of sky, clouds and air. 2: Open sky, only sky with no surface within 3 pixels, and fully. "
       "NVIDIA's guide asks for a mask of only 0 and 1 on few spots. With 1, leaves around every gap to the sky "
       "can turn into flat grey squares, and in dense fog every surface loses part of its history.");
+    RTX_OPTION_FLAG("rtx.numos", std::string, gameMoonMaps, std::string(""), RtxOptionFlags::NoSave,
+      "A folder with the surfaces of a game's own moons: moon0.bin for rtx.atmosphere.moon0, up to moon3.bin, in the "
+      "format of numos/nightsky/moon.bin. A moon with a map shows its pattern and colour on its disc; its light keeps "
+      "rtx.atmosphere.moon<N>.color. Moons without one look like Earth's Moon. A game integration sets it; the maps "
+      "are read again when the folder changes.");
     RTX_OPTION("rtx.numos", bool, gameFogInHaze, false,
       "V3 haze: adds the game's own fog (the fixed-function fog it draws) to the haze. The haze's fog becomes the "
       "denser of the configured fog and the game's, and takes the game's fog colour as the game's fog gets the "
@@ -372,6 +377,7 @@ namespace dxvk {
     Rc<DxvkBuffer> m_argsBuffer;
     bool m_rendering = false;
     bool m_nightSkyLoaded = false;
+    std::string m_gameMoonMapsLoaded;  // the rtx.numos.gameMoonMaps folder the night sky was loaded with
     float m_missLinearViewZ = 0.0f;
     uint32_t m_frameIndex = 0;
     uint32_t m_lastCameraCutFrame = 0;

@@ -395,10 +395,12 @@ namespace dxvk {
   }
 
   void RtxNumos::loadNightSky() {
-    if (m_nightSkyLoaded) {
+    const std::string moonMaps = gameMoonMaps();
+    if (m_nightSkyLoaded && moonMaps == m_gameMoonMapsLoaded) {
       return;
     }
     m_nightSkyLoaded = true;
+    m_gameMoonMapsLoaded = moonMaps;
     const std::string dir = env::getDllDirectory() + "/numos/nightsky/";
     const std::vector<uint8_t> stars = readFile(dir + "stars.bin");
     const std::vector<uint8_t> milkyWay = readFile(dir + "milkyway.bin");
@@ -414,6 +416,19 @@ namespace dxvk {
     assets.milkyWay = milkyWay.data();         assets.milkyWaySize = milkyWay.size();
     assets.starlightLow = starlightLow.data(); assets.starlightLowSize = starlightLow.size();
     assets.moon = moon.data();                 assets.moonSize = moon.size();
+    std::vector<uint8_t> gameMoons[numos::kMaxMoons];
+    if (!moonMaps.empty()) {
+      for (uint32_t i = 0; i < numos::kMaxMoons; ++i) {
+        gameMoons[i] = readFile(moonMaps + "/moon" + std::to_string(i) + ".bin");
+        if (!gameMoons[i].empty()) {
+          assets.gameMoons[i] = gameMoons[i].data();
+          assets.gameMoonSizes[i] = gameMoons[i].size();
+          assets.gameMoonOwnColor[i] = true;
+        }
+      }
+      Logger::info(str::format("[NUMOS] Moon surfaces from ", moonMaps, ": ", gameMoons[0].size(), ", ", gameMoons[1].size(), ", ",
+                               gameMoons[2].size(), ", ", gameMoons[3].size(), " bytes"));
+    }
     m_impl->renderer.setNightSkyAssets(assets);
   }
 
