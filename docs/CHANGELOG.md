@@ -29,6 +29,15 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Motion vectors stay exact far from the world's zero point
+Motion vectors, depth and the denoiser's camera matrices were computed from absolute world positions in 32-bit floats. Far from the world's zero point those get coarse, and the picture shimmered or smeared on things close to the camera, although nothing moved. Everything is relative to the camera now: the motion of surfaces, of what is seen in mirrors, glass and lenses, and of clouds, the depth of the G-buffer, the reprojection of ReSTIR GI, the matrices for NRD and for DLSS frame generation. It works with and without a moving render origin, which cancels out. `rtx.forceStaticSceneMotionVectors` has a corrected description.
+- Options: none added. `rtx.forceStaticSceneMotionVectors` has a new help text.
+- From upstream 4046a839b60, 78c26b74505, 113461bae0d, ab919f7e5c2 and 5d6e1408687. Lenses, clouds, depth and ReSTIR GI are our own part.
+- Docs: [LargeWorldPrecision.md](LargeWorldPrecision.md), [Lens.md](../documentation/Lens.md)
+- Commits: the commit that adds this entry.
+
 ## 2026-12-26
 
 ### Terrain layers read gloss from normal maps that load late

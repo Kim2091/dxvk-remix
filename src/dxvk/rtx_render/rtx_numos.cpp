@@ -115,7 +115,8 @@ namespace dxvk {
 
     constexpr float kMinDistantHalfAngle = 0.0005f;
 
-    static_assert(sizeof(Camera) == sizeof(numos::Camera), "Remix's Camera and NUMOS's copy of it differ");
+    // NUMOS has a copy of Remix's Camera up to its flags, and does not read what comes after them.
+    static_assert(offsetof(Camera, previousCameraPositionDelta) == sizeof(numos::Camera), "Remix's Camera and NUMOS's copy of it differ");
     static_assert(sizeof(numos::Camera::viewToWorld) == 16 * sizeof(float), "NUMOS mat4 is not 16 floats");
 
     std::vector<uint8_t> readFile(const std::string& path) {
@@ -685,7 +686,7 @@ namespace dxvk {
       shaderCamera.projectionToPrevProjectionJittered = prevViewToProjectionJittered * prevWorldToView
         * camera.getViewToWorld(/*freecam=*/true) * camera.getProjectionToViewJittered();
     }
-    std::memcpy(&in.camera, &shaderCamera, sizeof(Camera));
+    std::memcpy(&in.camera, &shaderCamera, sizeof(numos::Camera));
     std::memcpy(in.viewToWorld, &in.camera.viewToWorld, sizeof(in.viewToWorld));
     std::memcpy(in.projectionToView, &in.camera.projectionToView, sizeof(in.projectionToView));
     in.cameraPosition = toNumos(camera.getPosition(/*freecam=*/true));

@@ -44,8 +44,9 @@ struct LensReprojection
 {
   // The previous eye-side direction from the previous camera.
   vec3 previousEyeDirection;
-  // The previous virtual position: along the previous eye-side direction, at the previous virtual distance.
-  vec3 previousVirtualPosition;
+  // The previous virtual position relative to the previous camera position: along the previous eye-side direction, at
+  // the previous virtual distance.
+  vec3 previousVirtualOffset;
   // False when the lens has no history or the previous camera ray missed the previous eyepiece.
   bool historyValid;
 };
@@ -326,27 +327,37 @@ LensReprojection lensReprojectDirection(uint slot, vec3 objectiveDirection)
   valid = lensIsInsideEyepiece(previousLens, previousCameraPosition, previousEyeDirection, planeDistance) && valid;
 
   reprojection.previousEyeDirection = previousEyeDirection;
-  reprojection.previousVirtualPosition = previousCameraPosition + previousEyeDirection * max(planeDistance, 0.0f);
+  reprojection.previousVirtualOffset = previousEyeDirection * max(planeDistance, 0.0f);
   reprojection.historyValid = valid;
 
   return reprojection;
 }
 
-// Reprojects a world position seen through the current lens in the given slot into the previous frame.
-// The position must already include the surface's own motion into the previous frame.
-LensReprojection lensReprojectPosition(uint slot, vec3 previousWorldPosition)
+// Reprojects a position seen through the current lens in the given slot into the previous frame.
+// The position is relative to the current objective, and the motion is the surface's own into the previous frame.
+// Both stay relative so the camera-sized world coordinates cancel before rounding (see cameraSumCancellingTerms).
+LensReprojection lensReprojectPosition(uint slot, vec3 objectiveOffset, vec3 motion)
 {
   const LensArgs previousLens = cb.lenses[kMaxLenses + slot];
-  const vec3 objectiveToPosition = previousWorldPosition - previousLens.objectiveCenter;
+  const vec3 objectiveToPosition =
+    cameraSumCancellingTerms(objectiveOffset, motion, cb.lenses[slot].objectiveCenter - previousLens.objectiveCenter);
   const float objectiveDistance = length(objectiveToPosition);
   const vec3 objectiveDirection = objectiveDistance > 0.0f ? objectiveToPosition / objectiveDistance : previousLens.axis;
 
   LensReprojection reprojection = lensReprojectDirection(slot, objectiveDirection);
 
   // The previous virtual distance is the eye-to-eyepiece distance plus the objective-to-position distance.
-  reprojection.previousVirtualPosition += reprojection.previousEyeDirection * objectiveDistance;
+  reprojection.previousVirtualOffset += reprojection.previousEyeDirection * objectiveDistance;
 
   return reprojection;
+}
+
+// Returns the virtual motion of a pixel seen through a lens: its previous virtual position minus its current one, which
+// is given relative to the current camera position.
+vec3 lensVirtualMotion(LensReprojection reprojection, vec3 translatedPosition)
+{
+  return cameraSumCancellingTerms(
+    reprojection.previousVirtualOffset, cb.camera.previousCameraPositionDelta, -translatedPosition);
 }
 
 // Returns true when the previous camera ray in the given direction passed through any of the previous frame's lenses.

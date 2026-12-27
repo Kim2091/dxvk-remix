@@ -351,6 +351,13 @@ namespace dxvk
 
     Vector3 getPreviousPosition(bool freecam = true) const;
 
+    // The previous frame's primary ray origin minus this frame's, each the fp32 position its frame was rendered from.
+    // A shift of the render origin moves both positions, so it is no part of the delta.
+    Vector3d getPreviousPositionDelta(bool freecam = true) const;
+    // View space to the previous frame's view space, displaced by the ray origins rather than the unrounded positions,
+    // so that it agrees with the motion vectors.
+    Matrix4d getViewToPreviousView(bool freecam = true) const;
+
     // The camera in cache space, for history that keeps its own record of the camera. A shift of the render origin is
     // no camera move there. The same as the plain getters for a host whose origin never moved.
     Vector3 getCachePosition(bool freecam = true) const;

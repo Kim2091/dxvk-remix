@@ -1066,27 +1066,29 @@ float applyCloudMotionVectors(uint2 pixelCoordinate, float cloudCoverage)
   // projection for depth and the unjittered previous projection for motion.
   const float distanceWorld = numosKmToWorld(depthKm.y, skyArgs);
   const vec3 direction = cameraPixelCoordinateToDirection(cb.camera, pixelCoordinate, false).worldDirection;
-  vec3 cloudPosition = cameraGetWorldPosition(cb.camera) + direction * distanceWorld;
-  vec3 previousCloudPosition = cloudPosition;
+  // Relative to the camera (translated world space).
+  vec3 cloudPosition = direction * distanceWorld;
+  vec3 cloudVirtualMotion = vec3(0.0f);
 
   // A lens pixel's depth is taken at the virtual distance, and its previous position is the previous virtual position.
   const uint lensSlot = lensSlotAtPixel(ivec2(pixelCoordinate), false);
   if (lensSlot != kLensSlotInvalid)
   {
     const LensPrimaryRay lensRay = lensCreatePrimaryRayForSlot(lensSlot, cameraGetWorldPosition(cb.camera), direction);
-    const LensReprojection reprojection = lensReprojectPosition(lensSlot, lensRay.origin + lensRay.direction * distanceWorld);
-    cloudPosition = cameraGetWorldPosition(cb.camera) + direction * (lensRay.eyeDistance + distanceWorld);
-    previousCloudPosition = reprojection.previousVirtualPosition;
+    const LensReprojection reprojection = lensReprojectPosition(lensSlot, lensRay.direction * distanceWorld, vec3(0.0f));
+    cloudPosition = direction * (lensRay.eyeDistance + distanceWorld);
+    cloudVirtualMotion = lensVirtualMotion(reprojection, cloudPosition);
   }
 
-  const vec4 clip = mul(cb.camera.worldToProjectionJittered, vec4(cloudPosition, 1.0f));
+  const vec4 clip = mul(cb.camera.translatedWorldToProjectionJittered, vec4(cloudPosition, 1.0f));
   float cloudDepth = clip.z / clip.w;
   // A cloud past the far plane takes the depth of the sky behind it. A miss depth below 0.5 is a reversed depth range.
   const float missDepth = cb.cloudMotionVectorMissDepth;
   cloudDepth = missDepth >= 0.5f ? min(cloudDepth, missDepth) : max(cloudDepth, missDepth);
 
   const vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
-  const vec2 cloudMotion = cameraCalcMotionVectorPixel(cb.camera, ndc, cameraWorldPosToPrevNDC(cb.camera, previousCloudPosition));
+  const vec2 cloudMotion = cameraCalcMotionVectorPixel(
+    cb.camera, ndc, cameraTranslatedWorldPosToPrevNDC(cb.camera, cloudPosition, cloudVirtualMotion));
 
   const bool cloudDominates = weight >= 0.5f;
   PrimaryScreenSpaceMotionVector[pixelCoordinate] = lerp(PrimaryScreenSpaceMotionVector[pixelCoordinate], cloudMotion, weight);

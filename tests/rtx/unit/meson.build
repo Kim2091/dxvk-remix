@@ -758,4 +758,8 @@ exe = executable('test_render_origin', files('test_render_origin.cpp', '../../..
 test('test_render_origin', exe, env: test_env)
 tests += exe
 
+exe = executable('test_camera_reprojection', files('test_camera_reprojection.cpp'), dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_camera_reprojection', exe, env: test_env)
+tests += exe
+
 alias_target('unit_tests', tests)
