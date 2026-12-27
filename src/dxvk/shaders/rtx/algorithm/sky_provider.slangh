@@ -101,3 +101,12 @@ float skyProviderWorldToKm(float distanceWorld)
 {
   return numosWorldToKm(distanceWorld, skyArgs);
 }
+
+// Returns the extinction of the haze's fog at the camera per world unit, at least that of very clear air. For the distance
+// that stands for all see-through layers of a pixel (layer_distance.h).
+float skyProviderFogPerUnit()
+{
+  static const float kClearestAirPerKm = 1.0f / 30.0f;
+  const float perKm = cb.skyMode == 1 ? hazeFogExtinctionAt(skyArgs.apCameraAltitudeKm, skyArgs) : 0.0f;
+  return numosWorldToAirKm(max(perKm, kClearestAirPerKm), skyArgs);
+}

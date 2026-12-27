@@ -229,6 +229,11 @@ A game can draw one mesh in several colours that differ only in the vertices. On
 - Docs: [MeshReplacementTints.md](../documentation/MeshReplacementTints.md)
 - Tests: `test_vertex_color_tint.cpp`, `test_foliage_tint.cpp`.
 
+### See-through layers in fog take the air of the right distance
+The air in front of the see-through layers of a pixel (smoke, mist, beams, glass) went by the nearest of them. A thin veil of mist at the camera gave clouds on a mountain kilometers behind it the air of a few meters: they shone white through thick fog, with the outline of the mist cut into them. The distance now goes by what each layer shows and by the density of the fog. A single layer keeps its own distance. It holds with the NUMOS sky (`rtx.skyMode = 1`), and pixels with mirrored or refracted surfaces are as before.
+- Tests: `test_layer_distance`.
+- Commits: the commit that adds this entry.
+
 ### Light through leaves
 A cut-out surface can pass a share of the light that falls on it to its other side, in the colour of the leaf including its vertex colours. Leaves no longer select the slow kernels for layered materials or for shadows through glass.
 - Options: added `rtx.cutoutTransmission` (0).

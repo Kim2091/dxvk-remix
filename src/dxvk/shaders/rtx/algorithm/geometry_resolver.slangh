@@ -2115,6 +2115,12 @@ void updateNrcOnGBufferHitTrainingAndQueryPaths(
 #endif
 }
 
+// How much of what is behind it a see-through layer hides, for the distance of the layers (layer_distance.h).
+float layerOpacity(vec3 attenuation)
+{
+  return saturate(1.0f - max(attenuation.r, max(attenuation.g, attenuation.b)));
+}
+
 // Stores the camera-to-surface distance of a PSR surface (water, glass, a mirror) for the composite's aerial
 // perspective and the raster particles' depth test (documentation/RasterParticles.md, Glass, mirrors and portals).
 // Once PSR replaces the primary surface, every G-buffer distance describes the replaced path.
@@ -2203,7 +2209,8 @@ void geometryResolverVertex(
   uint4 decalMemory = 0;
   vec3 decalEmissiveRadiance = vec3(0.0f);
   int surfaceIndex = -1;
-  float nearestContributorDistance = floatMax;
+  const float fogPerUnit = skyProviderFogPerUnit();
+  LayerDistance layerDistance = layerDistanceNone();
   // When deferred, the walk runs once per pixel in the deferred decal kernel,
   // and this vertex starts from no attenuation and no emission.
   if (!gbufferDeferUnorderedParticles())
@@ -2215,11 +2222,12 @@ void geometryResolverVertex(
       useIntersectionBillboards,
       geometryResolverState.pixelCoordinate,
       geometryResolverState.accumulatedRotation, geometryResolverState.accumulatedHitDistance, 1.0f,
-      radianceAttenuation, emissiveRadiance,
-      numUnorderedInteractions, surfaceIndex, nearestContributorDistance);
+      fogPerUnit, radianceAttenuation, emissiveRadiance,
+      numUnorderedInteractions, surfaceIndex, layerDistance);
   }
   // resolveVertex adds the hit's own emission to emissiveRadiance, after the unordered particles' emission.
   const vec3 unorderedEmissiveRadiance = emissiveRadiance;
+  const vec3 unorderedRadianceAttenuation = radianceAttenuation;
 
   if (GBUFFER_FEATURE_DEBUG_VIEW && cb.debugView == DEBUG_VIEW_PRIMARY_DECAL_ALBEDO)
   {
@@ -2384,11 +2392,32 @@ void geometryResolverVertex(
   if (cb.skyMode == 1) {
     vec4 foreground = AtmosphereForeground[geometryResolverState.pixelCoordinate];
 #ifndef GBUFFER_PSR
+    // One distance for the see-through layers, the hit's own glow and what earlier vertices of the path left (layer_distance.h).
+    if (rayInteractionHasHit(rayInteraction))
+    {
+      // Only what the hit itself hides counts for it: behind opaque particles that is nothing.
+      const vec3 hitEmission = max(emissiveRadiance - unorderedEmissiveRadiance, vec3(0.0f));
+      layerDistance = layerDistanceAdd(layerDistance, geometryResolverState.accumulatedHitDistance,
+        layerDistanceWeight(max(hitEmission.r, max(hitEmission.g, hitEmission.b)),
+                            saturate(layerOpacity(radianceAttenuation) - layerOpacity(unorderedRadianceAttenuation))), fogPerUnit);
+    }
+    // What earlier vertices let through of this one's layers.
+    layerDistance = layerDistanceScale(layerDistance, 1.0f - layerOpacity(geometryResolverState.attenuation));
+    if (foreground.w > 0.0f)
+    {
+      layerDistance = layerDistanceAdd(layerDistance, numosKmToWorld(foreground.w, skyArgs),
+        layerDistanceWeight(max(foreground.r, max(foreground.g, foreground.b)),
+                            layerOpacity(geometryResolverState.attenuation)), fogPerUnit);
+    }
     // On a PSR pixel the rgb holds the reflection's direction instead (geometryResolverStorePsrReflectionDirection).
     foreground.rgb = geometryResolverState.radiance;
-#endif
-    if (nearestContributorDistance < floatMax) {
-      const float depthKm = max(skyProviderWorldToKm(nearestContributorDistance), 1e-5f);
+    if (layerDistance.weight > 0.0f)
+    {
+      foreground.w = max(skyProviderWorldToKm(layerDistanceGet(layerDistance, fogPerUnit)), 1e-5f);
+    }
+#else
+    if (layerDistance.weight > 0.0f) {
+      const float depthKm = max(skyProviderWorldToKm(layerDistance.nearest), 1e-5f);
       foreground.w = foreground.w > 0.0f ? min(foreground.w, depthKm) : depthKm;
     }
     if (rayInteractionHasHit(rayInteraction) &&
@@ -2396,6 +2425,7 @@ void geometryResolverVertex(
       const float depthKm = max(skyProviderWorldToKm(geometryResolverState.accumulatedHitDistance), 1e-5f);
       foreground.w = foreground.w > 0.0f ? min(foreground.w, depthKm) : depthKm;
     }
+#endif
     AtmosphereForeground[geometryResolverState.pixelCoordinate] = foreground;
   }
   geometryResolverState.attenuation *= radianceAttenuation;
@@ -3003,7 +3033,7 @@ void geometryPSRResolverVertex(
   uint4 decalMemory = 0;
   vec3 decalEmissiveRadiance = vec3(0.0f);
   int surfaceIndex;
-  float nearestContributorDistance = floatMax;
+  LayerDistance layerDistance = layerDistanceNone();  // not used here
   resolveVertexUnordered<RAY_FLAG_CULL_OPAQUE, true, true>(
     resolveMode, unorderedResolveRay,
     unorderedRayMask, geometryPSRResolverState.portalSpace,
@@ -3011,9 +3041,9 @@ void geometryPSRResolverVertex(
     /* maxSteps = */ cb.psrUnorderedResolveMaxSteps,
     u16vec2(65535, 65535),
     geometryPSRResolverState.accumulatedRotation, geometryPSRResolverState.accumulatedHitDistance, 1.0f,
-    radianceAttenuation, emissiveRadiance,
+    /* fogPerUnit = */ 1.0f, radianceAttenuation, emissiveRadiance,
     numUnorderedInteractions, 
-    geometryPSRResolverState.decalEncountered, decalMemory, decalEmissiveRadiance, surfaceIndex, nearestContributorDistance);
+    geometryPSRResolverState.decalEncountered, decalMemory, decalEmissiveRadiance, surfaceIndex, layerDistance);
 
   // Note: Add to the number of unordered interactions in the debug view based on the number of unordered interactions in resolving.
   if (GBUFFER_FEATURE_DEBUG_VIEW && (cb.debugView == DEBUG_VIEW_PRIMARY_UNORDERED_INTERACTIONS || cb.debugView == DEBUG_VIEW_PRIMARY_RAY_AND_UNORDERED_INTERACTIONS))
@@ -4134,8 +4164,8 @@ vec4 geometryResolverReconstructSinglePortalAccumulatedRotation(PortalSpace2Bits
 // It is bound only on slim levels (no portals, so the camera ray, remapped by any lens, is the primary ray),
 // with PSR Prepare, and without a debug view or picking.
 void geometryResolverApplyDeferredParticles(
-  ivec2 pixelCoordinate, bool isMiss, float primaryHitDistance,
-  vec3 radianceAttenuation, vec3 emissiveRadiance, float nearestContributorDistance)
+  ivec2 pixelCoordinate,
+  vec3 radianceAttenuation, vec3 emissiveRadiance, LayerDistance layerDistance, float fogPerUnit)
 {
   const bool emits = any(emissiveRadiance > 0.0f);
   if (!emits && all(radianceAttenuation >= 1.0f))
@@ -4143,32 +4173,33 @@ void geometryResolverApplyDeferredParticles(
     return;
   }
 
+  const vec3 attenuationBehind = r11g11b10ToColor(PrimaryAttenuation[pixelCoordinate]);
   const vec3 radiance = vec3(SharedRadianceRG[pixelCoordinate], SharedRadianceB[pixelCoordinate]);
   const vec3 patchedRadiance = emissiveRadiance + radianceAttenuation * radiance;
   SharedRadianceRG[pixelCoordinate] = patchedRadiance.rg;
   SharedRadianceB[pixelCoordinate] = patchedRadiance.b;
   PrimaryAttenuation[pixelCoordinate] =
-    colorToR11G11B10(radianceAttenuation * r11g11b10ToColor(PrimaryAttenuation[pixelCoordinate]));
+    colorToR11G11B10(radianceAttenuation * attenuationBehind);
   if (emits)
   {
     SharedBiasCurrentColorMask[pixelCoordinate] = 1.0f;
   }
 
   // The atmosphere foreground that geometryResolverVertex keeps in sky mode 1 gets the same transform on its radiance,
-  // the nearest particle as a contributor depth, and the hit depth when particles touched a hit pixel.
+  // and its distance counts as one more layer behind the particles.
   if (cb.skyMode == 1)
   {
     vec4 foreground = AtmosphereForeground[pixelCoordinate];
-    foreground.rgb = emissiveRadiance + radianceAttenuation * foreground.rgb;
-    if (nearestContributorDistance < floatMax)
+    const vec3 behind = radianceAttenuation * foreground.rgb;
+    if (foreground.w > 0.0f)
     {
-      const float depthKm = max(skyProviderWorldToKm(nearestContributorDistance), 1e-5f);
-      foreground.w = foreground.w > 0.0f ? min(foreground.w, depthKm) : depthKm;
+      layerDistance = layerDistanceAdd(layerDistance, numosKmToWorld(foreground.w, skyArgs),
+        layerDistanceWeight(max(behind.r, max(behind.g, behind.b)), layerOpacity(attenuationBehind)), fogPerUnit);
     }
-    if (!isMiss)
+    foreground.rgb = emissiveRadiance + behind;
+    if (layerDistance.weight > 0.0f)
     {
-      const float depthKm = max(skyProviderWorldToKm(primaryHitDistance), 1e-5f);
-      foreground.w = foreground.w > 0.0f ? min(foreground.w, depthKm) : depthKm;
+      foreground.w = max(skyProviderWorldToKm(layerDistanceGet(layerDistance, fogPerUnit)), 1e-5f);
     }
     AtmosphereForeground[pixelCoordinate] = foreground;
   }
@@ -4291,7 +4322,12 @@ void geometryResolverApplyUnorderedDecalsPass(ivec2 pixelCoordinate) {
   vec3 radianceAttenuation = vec3(1.0f, 1.0f, 1.0f);
   vec3 emissiveRadiance = vec3(0.0f);
   int surfaceIndex = -1;
-  float nearestContributorDistance = floatMax;
+#ifdef GBUFFER_DECAL_PARTICLES
+  const float fogPerUnit = skyProviderFogPerUnit();
+#else
+  const float fogPerUnit = 1.0f;  // no particles, so no layers
+#endif
+  LayerDistance layerDistance = layerDistanceNone();
 
   resolveVertexUnordered<
     RAY_FLAG_CULL_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES,
@@ -4310,13 +4346,12 @@ void geometryResolverApplyUnorderedDecalsPass(ivec2 pixelCoordinate) {
     u16vec2(pixelCoordinate),
     getIdentityQuaternion(),
     0.0f, 1.0f,
-    radianceAttenuation, emissiveRadiance,
+    fogPerUnit, radianceAttenuation, emissiveRadiance,
     numUnorderedInteractions,
-    decalEncountered, decalMemory, decalEmissiveRadiance, surfaceIndex, nearestContributorDistance);
+    decalEncountered, decalMemory, decalEmissiveRadiance, surfaceIndex, layerDistance);
 
 #ifdef GBUFFER_DECAL_PARTICLES
-  geometryResolverApplyDeferredParticles(pixelCoordinate, isMiss, primaryHitDistance,
-                                         radianceAttenuation, emissiveRadiance, nearestContributorDistance);
+  geometryResolverApplyDeferredParticles(pixelCoordinate, radianceAttenuation, emissiveRadiance, layerDistance, fogPerUnit);
   if (isMiss)
   {
     return;

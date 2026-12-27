@@ -443,6 +443,11 @@ exe = executable('test_tagged_particles', files('test_tagged_particles.cpp'), de
 test('test_tagged_particles', exe, env: test_env)
 tests += exe
 
+# The distance of a pixel's see-through layers in fog (self-contained).
+exe = executable('test_layer_distance',  files('test_layer_distance.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_layer_distance', exe, env: test_env)
+tests += exe
+
 # The raster particles' scene test helpers: the jittered render-pixel mapping and the silhouette sharpening (self-contained).
 exe = executable('test_raster_particle_edge',  files('test_raster_particle_edge.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_raster_particle_edge', exe, env: test_env)

@@ -373,16 +373,16 @@ void integratePathVertex(
 
     uint numUnorderedInteractions = 0;
     
-    float nearestContributorDistance = floatMax;
+    LayerDistance layerDistance = layerDistanceNone();  // not used here
     resolveVertexUnordered<RAY_FLAG_CULL_OPAQUE, true, true>(
       resolveMode, unorderedResolveRay,
       unorderedRayMask, pathState.portalSpace,
       /* useIntersectionBillboards = */ cb.enableBillboardOrientationCorrection,
       /* maxSteps = */ 32,
       pathState.accumulatedHitDistance, pathState.getUnorderedApproximationSelectionProbability(),
-      radianceAttenuation, emissiveRadiance,
+      /* fogPerUnit = */ 1.0f, radianceAttenuation, emissiveRadiance,
       numUnorderedInteractions, 
-      pathState.decalEncountered, decalMemory, decalEmissiveRadiance, unorderedSurfaceIndex, nearestContributorDistance);
+      pathState.decalEncountered, decalMemory, decalEmissiveRadiance, unorderedSurfaceIndex, layerDistance);
 
     if ((cb.debugView == DEBUG_VIEW_SECONDARY_UNORDERED_INTERACTIONS 
          || cb.debugView == DEBUG_VIEW_SECONDARY_RAY_AND_UNORDERED_INTERACTIONS)
