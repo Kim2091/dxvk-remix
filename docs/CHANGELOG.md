@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Decals on glass and mirrors with the neural radiance cache or ray traced in-game screens
+Dirt, bullet holes and other decals on glass and mirrors were lost while the neural radiance cache or a ray traced in-game screen was on. Those modes choose the reflection and see-through rays during the camera ray, before the decal pass, and the decal pass then read the stored rays as if they were a surface. The camera ray now blends the decal in first, and the decal pass skips these pixels. The extra lookup runs only for glass and mirror pixels in these modes. Other modes are unchanged. Decals on an in-game screen itself still do not show while it is ray traced. Ported from upstream ca4d79caca8, 6d1b3eab36c and 82927c101be in an own form.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-26
 
 ### Terrain layers read gloss from normal maps that load late
