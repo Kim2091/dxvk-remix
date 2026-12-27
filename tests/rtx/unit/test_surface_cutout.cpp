@@ -232,6 +232,14 @@ namespace dxvk {
       require(pack(surface)[kIndexStrideOffset] == 0xFDu, "All six flags leave only the free stride bit clear.");
     }
 
+    void testViewerLitSharesCutoutBits() {
+      const uint32_t plain = bufferFlags(pack(makeSurface()));
+      RtSurface surface = makeSurface();
+      surface.isViewerLit = true;
+      require((bufferFlags(pack(surface)) ^ plain) == SURFACE_VIEWER_LIT_FLAG, "The viewer-lit flag has a bit of its own without a cutout.");
+      require((plain & (SURFACE_CUTOUT_FLAG | SURFACE_VIEWER_LIT_FLAG)) == 0, "A plain surface is not viewer lit.");
+    }
+
   }
 
 }
@@ -245,6 +253,7 @@ int main() {
     dxvk::testCutoutApplies();
     dxvk::testAdditiveBlendSharesIndexStride();
     dxvk::testFacingSharesIndexStride();
+    dxvk::testViewerLitSharesCutoutBits();
   } catch (const dxvk::DxvkError& error) {
     std::cerr << "TEST FAILED: " << error.message() << std::endl;
     return -1;

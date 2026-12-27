@@ -22,6 +22,7 @@
 #pragma once
 
 #include <remix/remix_c.h>
+#include "rtx_material_data.h"
 
 #include <cstdint>
 #include <vector>
@@ -46,6 +47,10 @@ namespace dxvk {
       kHeight,
       kOutputCount
     };
+
+    // The textures of a cover (remixapi_MaterialInfoCoverEXT) are textures[kCoverOutputs + MaterialCoverData::Texture].
+    constexpr uint32_t kCoverOutputs = kOutputCount;
+    constexpr uint32_t kPlanTextureCount = kCoverOutputs + MaterialCoverData::kTextureCount;
 
     // A texture made for one input, or with alias set, a second name for sources[0] under its own encoding.
     struct Prep {
@@ -78,8 +83,8 @@ namespace dxvk {
     constexpr uint8_t kSourceEncoding = 0xFF;
 
     struct Plan {
-      // The hash of the texture each input reads, 0 for the material's own field.
-      uint64_t textures[kOutputCount] = {};
+      // The hash of the texture each input reads, 0 for the material's own field (or none for the cover).
+      uint64_t textures[kPlanTextureCount] = {};
       std::vector<Prep> preps;
       // Multiplies the material's albedo tint (remixapi_MaterialInfoOpaqueAlbedoTintEXT).
       float albedoTint[3] = { 1.f, 1.f, 1.f };
@@ -88,6 +93,41 @@ namespace dxvk {
 
     // Returns the mapping chained from pNext, or null.
     const remixapi_MaterialInfoMappingEXT* findMapping(const void* pNext);
+
+    // Returns the cover chained from pNext, or null.
+    const remixapi_MaterialInfoCoverEXT* findCover(const void* pNext);
+
+    // Returns the chain's remixapi_MaterialInfoTranslucentAnimatedNormalEXT.
+    // Returns nullptr when there is none or its body is too small for revision 1. The struct may be a revision 1 body
+    // only (40 bytes): read its later fields only when translucentAnimatedNormalHasRevision2 or 3 says so.
+    const remixapi_MaterialInfoTranslucentAnimatedNormalEXT* findTranslucentAnimatedNormal(const void* pNext);
+
+    // The body sizes of remixapi_MaterialInfoTranslucentAnimatedNormalEXT per revision.
+    inline constexpr uint32_t kTranslucentAnimatedNormalBodyRevision1 = 40;
+    inline constexpr uint32_t kTranslucentAnimatedNormalBodyRevision2 = 64;
+    inline constexpr uint32_t kTranslucentAnimatedNormalBodyRevision3 = 72;
+
+    // True when the body holds at least the revision 1 fields (40 bytes).
+    inline bool translucentAnimatedNormalBodyAccepted(const remixapi_MaterialInfoTranslucentAnimatedNormalEXT& ext) {
+      return ext.bodySize >= kTranslucentAnimatedNormalBodyRevision1 && ext.revision >= 1;
+    }
+
+    // True when the struct carries the revision 2 fields (in-scatter, reflection scale, shore fade).
+    inline bool translucentAnimatedNormalHasRevision2(const remixapi_MaterialInfoTranslucentAnimatedNormalEXT& ext) {
+      return ext.revision >= 2 && ext.bodySize >= kTranslucentAnimatedNormalBodyRevision2;
+    }
+
+    // True when the struct carries the revision 3 fields (sparkle).
+    inline bool translucentAnimatedNormalHasRevision3(const remixapi_MaterialInfoTranslucentAnimatedNormalEXT& ext) {
+      return ext.revision >= 3 && ext.bodySize >= kTranslucentAnimatedNormalBodyRevision3;
+    }
+
+    // The part of the body the runtime knows: 40 bytes for a revision 1 body, 64 for a revision 2 one, 72 for revision 3.
+    inline uint32_t translucentAnimatedNormalKnownBodySize(const remixapi_MaterialInfoTranslucentAnimatedNormalEXT& ext) {
+      return translucentAnimatedNormalHasRevision3(ext) ? kTranslucentAnimatedNormalBodyRevision3
+           : translucentAnimatedNormalHasRevision2(ext) ? kTranslucentAnimatedNormalBodyRevision2
+                                                        : kTranslucentAnimatedNormalBodyRevision1;
+    }
 
     // Returns the made albedo's description chained from pNext, or null.
     const remixapi_MaterialInfoMappingAlbedoEXT* findMappingAlbedo(const void* pNext);
@@ -109,6 +149,11 @@ namespace dxvk {
     // Returns REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS for a mapping that cannot be read.
     remixapi_ErrorCode makePlan(const remixapi_MaterialInfoMappingEXT& mapping, const remixapi_MaterialInfoMappingAlbedoEXT* albedo,
                                 uint64_t material, Plan& out);
+
+    // Checks a cover, adds its textures to the plan and gives its values, after makePlan when the material has a mapping.
+    // Returns REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS for a cover that cannot be read.
+    remixapi_ErrorCode addCover(const remixapi_MaterialInfoCoverEXT& cover, uint64_t material, Plan& out,
+                                MaterialCoverData::Values& values);
 
     // Command stream: drops the textures that the material made before, then makes and registers the plan's textures.
     void runPlan(DxvkContext& ctx, uint64_t material, const Plan& plan);

@@ -284,6 +284,13 @@ buffers are reused, so code that kept the previous geometry and reads its vertic
 sees the new vertices. The runtime's own readers take the current geometry, but the option stays off by default
 because of this difference.
 
+**Refresh colors and texture coordinates without a BLAS update.** With `rtx.hostImport.keepBlasOnContentRefresh` (off by
+default), the runtime hashes the positions, normals and indices of each refreshed surface. When they equal those of the
+last refresh, it copies the new vertices over the old ones and keeps the BLAS. Per-frame draws of such a mesh keep their
+instances too, so they cost as much as draws that did not change. The host needs no change: it refreshes the mesh as
+before. Skinned surfaces, meshes with wind, generated smooth normals and view models keep the usual path. The
+`transientPerFrame=...content:` field of `[PerfCpu]` counts these draws, which are also counted in `kept` or `moved`.
+
 **Particle BLASes.** With `rtx.rebuildParticleBlas` (off by default), the BLAS of geometry with the particle category
 is rebuilt on every frame its vertices change instead of refit. Particles respawn in new places all the time, so a
 refit keeps the tree of the frame the BLAS was built and rays through the cloud test large, overlapping boxes. The
@@ -608,7 +615,7 @@ In **`[PerfCpu]`**, look at:
 | `retainedPerFrame=...moved:` | Matches objects that really move | Float noise in transforms |
 | `retainedPerFrame=...legacy:` | Low, except instancers | See `[SceneRetained]` for reasons |
 | `retainedPerFrame=...full:` | Near 0 | Legacy entries miss the fast paths. `steady:` and `pinned:` should carry them. |
-| `transientPerFrame=...built:` | Near 0 | Unstable per-frame draws. The `builtNew`, `builtDesc` and `builtAssets` fields say why. |
+| `transientPerFrame=...built:` | Near 0 | Unstable per-frame draws. The `builtNew`, `builtDesc` and `builtAssets` fields say why. `builtAssets` counts refreshed meshes. If only their colors or texture coordinates change, set `rtx.hostImport.keepBlasOnContentRefresh`. |
 | `lightSlotsUploadedPerFrame` | Near 0 when lights hold still | Lights re-sent with changes, or light churn |
 | `appWaitOnCs` | Small | Your thread waits for the render thread |
 

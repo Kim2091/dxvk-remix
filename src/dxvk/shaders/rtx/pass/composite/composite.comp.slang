@@ -88,6 +88,8 @@
 #include "rtx/utility/brdf.slangh"
 #include "rtx/utility/demodulate_helpers.slangh"
 #include "rtx/utility/debug_view_helpers.slangh"
+#include "rtx/utility/sky_display_limit.slangh"
+#include "rtx/utility/glow_fog.slangh"
 #include "rtx/concept/camera/camera.slangh"
 #include "rtx/concept/lens/lens.slangh"
 #include "rtx/concept/surface/alpha_blend_surface.slangh"
@@ -722,6 +724,11 @@ struct HazeCheckInputs
 
 static HazeCheckInputs gHazeCheck = {};
 
+// The primary layer's haze over a surface, for the light meter: what the air added, and the share of the surface's light
+// that came through. Above 1: no haze was laid over a surface.
+static vec3 gMeterHaze = vec3(0.0f);
+static float gMeterThrough = 2.0f;
+
 #if COMPOSITE_SKY_PROVIDER
 // The pixel's air as last evaluated, under rtx.atmosphere.hazeMode legacy. A layer's radiance and its sky layer
 // part lie behind the same air, so the second one takes this instead of walking every lamp near the ray again.
@@ -789,6 +796,128 @@ void storeHazeDebugView(uint2 pixelCoordinate, vec3 inScatter, vec3 transmittanc
 }
 #endif
 
+// The share of the pixel that a layer's sky and air have, never zero, so that they can be divided by it.
+vec3 skyLayerThroughput(vec3 throughput)
+{
+  return clamp(throughput, vec3(1e-3f), vec3(1.0f));
+}
+
+// What applySkyDisks added to this pixel, in Remix's radiance units.
+static vec3 gSkyDisks = vec3(0.0f);
+
+// rtx.skyProvider.displayLimit: keeps what the sky and the air add to a pixel (the sky itself, its clouds and the haze in
+// front of a surface) near cb.skyDisplayLimit. The disks of the sun and the moons stay as they are.
+// Every surface's haze takes the same limit, so distant mountains do not glow before a darker sky. A thin haze stays under
+// that limit however bright it is, though, and keeps its light while the sky beside it loses most of its own:
+// cb.skyDisplayLimitThinHaze limits it by its own share of the picture instead, as if it were cut out of the limited sky.
+// cb.skyDisplayGain (rtx.skyProvider.displayGain) colours what the sky and the air add, before the limit and without one.
+// cb.skyDisplayFloor (rtx.skyProvider.displayFloor) is the least the sky itself shows, not the haze before a surface.
+// cb.skyPalette (rtx.skyProvider.palette*) gives the sky, its clouds and the haze each a colour of the host's, after the gain.
+// transmittance: what the air left of the radiance that came in. All radiances in the same units as the limit.
+// throughput: how much of the pixel this layer is, the weight its air has already (skyLayerThroughput). The limit goes by the
+// air's own brightness: taken after the weight, a thin layer in bright mist kept nearly the light of a whole pixel of mist, and
+// the pixel's layers together were up to twice as bright as the mist beside them.
+void applySkyDisplayLimit(uint2 pixelCoordinate, bool primaryMiss, vec3 radianceIn, vec4 cloudOverPixel, vec3 transmittance,
+                          vec3 throughput, inout vec3 radianceOutput)
+{
+#if COMPOSITE_SKY_PROVIDER
+  if (cb.skyDisplayLimit <= 0.0f && all(cb.skyDisplayGain == vec3(1.0f)) && all(cb.skyDisplayFloor <= vec3(0.0f))
+      && cb.skyPalette.amount <= 0.0f)
+  {
+    return;
+  }
+  const vec3 kept = primaryMiss ? gSkyDisks * (1.0f - saturate(cloudOverPixel.a)) : radianceIn - cloudOverPixel.rgb;
+  const vec3 added = max(radianceOutput - kept * transmittance, vec3(0.0f));
+  const float share = primaryMiss ? 1.0f : 1.0f - saturate(calcBt709Luminance(transmittance));
+  float limit = cb.skyDisplayLimit * max(lerp(1.0f, share, cb.skyDisplayLimitThinHaze), 1e-4f);
+  const vec3 weight = skyLayerThroughput(throughput);
+  vec3 light = added / weight * cb.skyDisplayGain;
+  if (cb.skyPalette.amount > 0.0f)
+  {
+    if (primaryMiss)
+    {
+      const vec3 direction = cameraPixelCoordinateToDirection(cb.camera, pixelCoordinate).worldDirection;
+      const float up = normalize(worldToAtmosphereYUp(direction, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u)).y;
+      const vec3 sky = skyPaletteAt(cb.skyPalette, degrees(asin(clamp(up, -1.0f, 1.0f))));
+      const vec3 clouds = clamp(cloudOverPixel.rgb * transmittance, vec3(0.0f), added) / weight * cb.skyDisplayGain;
+      light = skyPaletteColored(light - clouds, sky, cb.skyPalette.amount)
+            + skyPaletteColored(clouds, cb.skyPalette.clouds, cb.skyPalette.amount);
+      limit = skyPaletteLimit(cb.skyPalette, limit, cloudOverPixel.a);
+    }
+    else
+    {
+      // A negative colour: the haze keeps its own (rtx.skyProvider.paletteHaze).
+      light = skyPaletteColored(light, cb.skyPalette.haze, cb.skyPalette.haze.x < 0.0f ? 0.0f : cb.skyPalette.amount);
+    }
+  }
+  const vec3 shown = skyDisplayLimited(light, limit, cb.skyPalette);
+  radianceOutput += (primaryMiss ? skyDisplayLifted(shown, cb.skyDisplayFloor) : shown) * weight - added;
+#endif
+}
+
+// rtx.skyProvider.farVeil*: how much of a surface at this distance the veil hides, 0 while it is off.
+float farVeilShare(bool primaryMiss, float viewDistance)
+{
+  if (primaryMiss || cb.farVeilMax <= 0.0f)
+  {
+    return 0.0f;
+  }
+  const float d = max(viewDistance, 0.0f) * cb.farVeilInverseRange;
+  return cb.farVeilMax * (1.0f - exp(-d * sqrt(d)));
+}
+
+// The colour of the veil: that of the air in front of the surface, as if there were so much of it that nothing behind it
+// showed. It gets the gain, the limit and the floor of the visible sky, so land far away fades into the sky beside it. radianceOutput is
+// the surface with its haze, before both. Its thin and its thick part may differ from the air's colour (rtx.skyProvider.farVeilNearColor
+// and farVeilFarColor); share is farVeilShare(). throughput: as for applySkyDisplayLimit.
+vec3 farVeilColor(float share, vec3 radianceIn, vec4 cloudOverPixel, vec3 transmittance, vec3 throughput, vec3 radianceOutput)
+{
+  const vec3 weight = skyLayerThroughput(throughput);
+  const vec3 added = max(radianceOutput - (radianceIn - cloudOverPixel.rgb) * transmittance, vec3(0.0f));
+  const vec3 air = added / (max(1.0f - transmittance, vec3(0.02f)) * weight) * cb.skyDisplayGain;
+  // farVeilAirColor: the two colours are next to the game's air, not to ours. Next to ours the hue of the far land was lost.
+  const vec3 shown = skyPaletteColored(skyPaletteColored(air, skyPaletteAir(cb.skyPalette), cb.skyPalette.amount),
+                                       cb.farVeilAirColor, cb.farVeilAirShare);
+  return skyDisplayLifted(skyDisplayLimited(shown, cb.skyDisplayLimit, cb.skyPalette), cb.skyDisplayFloor)
+    * lerp(cb.farVeilNearColor, cb.farVeilFarColor, saturate(share)) * weight;
+}
+
+// rtx.skyProvider.hazeDisplayBlend: gives the haze over a surface the weights of a game that lays its fog over the finished
+// picture (glowFogWeights). radianceIn is the surface with its clouds before the haze, radianceOutput the result with it.
+void applyHazeDisplayBlend(vec3 radianceIn, vec4 cloudOverPixel, vec3 transmittance, inout vec3 radianceOutput)
+{
+#if COMPOSITE_SKY_PROVIDER
+  const float amount = cb.hazeDisplayBlend * (1.0f - saturate(cloudOverPixel.a));
+  if (amount <= 0.0f)
+  {
+    return;
+  }
+  const vec3 kept = (radianceIn - cloudOverPixel.rgb) * transmittance;
+  const vec3 added = max(radianceOutput - kept, vec3(0.0f));
+  const float through = saturate(calcBt709Luminance(transmittance));
+  const float share = 1.0f - through;
+  const float addedScale = pow(share, 1.2f);                                          // glowFogWeights().x / share
+  const float keptScale = glowFogWeights(share, true).y / max(through, 1e-3f);
+  radianceOutput += amount * (added * (addedScale - 1.0f) + kept * (min(keptScale, 1.5f) - 1.0f));
+#endif
+}
+
+#if COMPOSITE_SKY_PROVIDER && COMPOSITE_HAZE_V3
+// What follows NUMOS's haze at a pixel: the limit, the gain and the floor of the visible sky, the display blend and the far
+// veil. radianceIn is the radiance before the haze, radianceOutput the result with it.
+void applyHazeDisplay(uint2 pixelCoordinate, bool primaryMiss, vec3 radianceIn, vec4 cloudOverPixel, vec3 transmittance, vec3 throughput,
+                      float veil, vec3 veilColor, inout vec3 radianceOutput)
+{
+  // The limit first: it is about how bright the haze is, the blend about how much of it shows.
+  applySkyDisplayLimit(pixelCoordinate, primaryMiss, radianceIn, cloudOverPixel, transmittance, throughput, radianceOutput);
+  if (!primaryMiss)
+  {
+    applyHazeDisplayBlend(radianceIn, cloudOverPixel, transmittance, radianceOutput);
+  }
+  radianceOutput = lerp(radianceOutput, veilColor, veil);  // the throughput is in the haze already
+}
+#endif
+
 // The air between the camera and a surface at viewDistance (world units), or the sky on a primary
 // miss. radianceThroughput weights the in-scatter.
 // It is skipped while the camera is under water (cb.skyCameraInMedium), where the path tracer's medium
@@ -838,6 +967,20 @@ void applyAerialPerspective(
       gHazeCheck.skyInput = skyInput;
     }
     radianceOutput /= scale;
+    const vec4 cloud = vec4(cloudOverPixel.rgb / scale, cloudOverPixel.a);
+    const float veilShare = farVeilShare(primaryMiss, viewDistance);
+    const float veil = veilShare * (1.0f - saturate(cloud.a));
+    const vec3 veilColor = veil > 0.0f
+      ? farVeilColor(veilShare, skyInput / scale, cloud, transmittance, radianceThroughput, radianceOutput)
+      : vec3(0.0f);
+    applyHazeDisplay(pixelCoordinate, primaryMiss, skyInput / scale, cloud, transmittance, radianceThroughput, veil, veilColor,
+      radianceOutput);
+    // After the display steps: the meter takes out what the picture holds, the veil with it.
+    if (gHazePrimaryLayer && !primaryMiss)
+    {
+      gMeterHaze = max(radianceOutput - (skyInput / scale - cloud.rgb) * transmittance * (1.0f - veil), vec3(0.0f));
+      gMeterThrough = saturate(calcBt709Luminance(transmittance)) * (1.0f - saturate(cloud.a)) * (1.0f - veil);
+    }
     return;
   }
 #endif
@@ -864,6 +1007,12 @@ void applyAerialPerspective(
     cloudOverPixel, radianceOutput);
 #endif
   radianceOutput /= scale;
+  // The older haze does not report its transmittance, so only the sky itself takes the limit.
+  if (primaryMiss)
+  {
+    applySkyDisplayLimit(pixelCoordinate, true, vec3(0.0f), vec4(cloudOverPixel.rgb / scale, cloudOverPixel.a), vec3(1.0f),
+      radianceThroughput, radianceOutput);
+  }
 #endif
 }
 
@@ -982,13 +1131,15 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
   {
     return;
   }
-  radianceOutput += numosSkyDisks(directionWorld, skyArgs, skyArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
+  gSkyDisks = numosSkyDisks(directionWorld, skyArgs, skyArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
+  radianceOutput += gSkyDisks;
 #endif
 }
 
 // This frame's clouds over the sky and the surfaces in front of or inside them: the opaque result,
 // the separate foreground layer (depth foregroundDepthKm) and alpha-blended surfaces.
-// cloudOverPixel (NUMOS's scale): what was laid over the opaque result, for applyAerialPerspective.
+// cloudOverPixel, cloudOverAlphaBlend, cloudOverForeground (NUMOS's scale): what was laid over each of them, for
+// applyAerialPerspective.
 // The sun's and moons' aureoles (the light the clouds' droplets diffract off the disks' paths) are
 // part of the cloud render's radiance (NUMOS docs/night-sky.md, "Disk aureole").
 void applyCloudComposite(
@@ -1005,9 +1156,13 @@ void applyCloudComposite(
   float foregroundDepthKm,
   // Reflected rays already received their cloud contribution during path tracing.
   bool performedPSR,
-  out vec4 cloudOverPixel)
+  out vec4 cloudOverPixel,
+  out vec4 cloudOverAlphaBlend,
+  out vec4 cloudOverForeground)
 {
   cloudOverPixel = vec4(0.0f);
+  cloudOverAlphaBlend = vec4(0.0f);
+  cloudOverForeground = vec4(0.0f);
 #if COMPOSITE_SKY_PROVIDER
   if (cb.skyProviderActive == 0 || cb.skyCloudsValid == 0 || (primaryMiss && cb.skyIsBackdrop))
   {
@@ -1017,10 +1172,13 @@ void applyCloudComposite(
   radianceOutput *= scale;
   alphaBlendOutput *= scale;
   foregroundRadiance *= scale;
-  numosApplyCloudComposite(cb.camera, skyArgs, SkyCloudRender, SkyCloudDepth, SkyApFarScatter, SkyApFarTransmittance,
-    SkyApSampler, pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, radianceThroughput,
-    radianceOutput, alphaBlendOutput, alphaBlendSurfaceValid, alphaBlendHitDistance,
-    foregroundRadiance, foregroundDepthKm, performedPSR, cloudOverPixel);
+  const NumosCloudComposite cloud = numosEvaluateCloud(cb.camera, skyArgs, SkyCloudRender, SkyCloudDepth, SkyApFarScatter,
+    SkyApFarTransmittance, SkyApSampler, pixelCoordinate, alphaBlendSurfaceValid, alphaBlendHitDistance, foregroundDepthKm,
+    performedPSR);
+  numosLayCloud(cloud, backgroundAlpha, radianceThroughput, radianceOutput, alphaBlendOutput, foregroundRadiance, cloudOverPixel);
+  // As numosLayCloud lays it over these two.
+  cloudOverAlphaBlend = vec4(cloud.cloud.rgb * (1.0f - backgroundAlpha), cloud.cloud.a) * cloud.alphaVisibility;
+  cloudOverForeground = vec4(cloud.cloud.rgb * saturate(vec3(1.0f) - radianceThroughput), cloud.cloud.a) * cloud.foregroundVisibility;
   radianceOutput /= scale;
   alphaBlendOutput /= scale;
   foregroundRadiance /= scale;
@@ -1147,6 +1305,96 @@ float applyFog(
 }
 // NV-DXVK end
 
+// Whether this pixel shows sky with no surface near it, for the upscaler's bias mask (cb.skyWriteBiasMask 2).
+// NVIDIA's guide asks for a mask of only 0 and 1, on few spots, and warns of its borders (DLSS Programming Guide 3.15).
+// DLSS and ray reconstruction seem to read it in blocks of 2x2 pixels and to widen it by a block to every side: the
+// leaves around the sky in a gap of a tree crown, up to 3 pixels away, turned into flat grey squares.
+bool isOpenSky(uint2 pixelCoordinate, bool primaryMiss)
+{
+  if (!primaryMiss)
+  {
+    return false;
+  }
+
+  const int kReach = 3;
+  const int2 last = int2(cb.camera.resolution) - 1;
+  // The outer ring and the pixels next to this one: a twig or leaf in reach crosses one of the two.
+  for (int y = -kReach; y <= kReach; ++y)
+  {
+    for (int x = -kReach; x <= kReach; ++x)
+    {
+      const int ring = max(abs(x), abs(y));
+      if (ring != kReach && ring != 1)
+      {
+        continue;
+      }
+      const int2 neighbor = clamp(int2(pixelCoordinate) + int2(x, y), int2(0), last);
+      if (PrimaryLinearViewZ[neighbor] != cb.primaryDirectMissLinearViewZ)
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// rtx.skyProvider.glowFog*: lays the fog that shines by itself over a surface. The sky has none. Returns what it lets through.
+// albedo: the surface's, 0 where it is not known.
+// through: how much of this fog the see-through layers in front of it let through (applyLayerFog), 1 = all of it.
+float applyGlowFog(float viewDistance, bool primaryMiss, float radianceScale, vec3 albedo, vec3 through, inout vec3 radianceOutput)
+{
+  if (primaryMiss || cb.glowFogMax <= 0.0f || cb.skyCameraInMedium != 0)
+  {
+    return 1.0f;
+  }
+  const float share = glowFogShare(viewDistance, cb.glowFogStart, cb.glowFogInverseRange, cb.glowFogPower, cb.glowFogMax,
+                                   cb.glowFogCutAtMax != 0);
+  const float scale = cb.sparseRenderingArgs.mode != SparseRenderingMode::Off ? radianceScale : 1.0f;
+  float2 weights = glowFogWeights(share, cb.glowFogDisplayBlend != 0);
+  const vec3 fog = glowFogRadianceAt(share, cb.glowFogNearRadiance, cb.glowFogRadiance);
+  if (cb.glowFogDisplayBlend != 0 && cb.glowFogSurfaceLight > 0.0f)
+  {
+    weights.y = glowFogSurfaceKept(share, skyDisplayStrength(albedo) * cb.glowFogSurfaceLight, skyDisplayStrength(fog));
+  }
+  radianceOutput = radianceOutput * weights.y + fog * (scale * weights.x) * through;
+  return weights.y;
+}
+
+// rtx.skyProvider.layerFog*: see-through layers far away (clouds on a mountain) in the same fog as what is behind them. The host has
+// mixed its fog into their color already. Before the sky, which has no such fog, that color stood dark or bright in it: the fog's
+// part of the layer takes the light of the sky behind it there. Before a surface the glowing fog between that surface and the layer
+// is hidden by the layer. It was added in full on top of the layer, which so had it twice and shone at night.
+// behind: the sky with its haze and clouds as the layers let it through. layers: their own light.
+// Returns how much of the glowing fog of the surface behind they let through.
+vec3 applyLayerFog(float layerDistance, bool primaryMiss, vec3 throughput, vec3 behind, inout vec3 layers)
+{
+  const float share = cb.layerFog.w > 0.0f && layerDistance > 0.0f && cb.skyCameraInMedium == 0
+    ? glowFogShare(layerDistance, cb.layerFog.x, cb.layerFog.y, cb.layerFog.z, cb.layerFog.w, true) : 0.0f;
+  const vec3 hidden = saturate(vec3(1.0f) - throughput);
+  const float amount = layerFogFar(share, cb.layerFog.w) * layerFogCovers(calcBt709Luminance(hidden));
+  if (share <= 0.0f || amount <= 0.0f)
+  {
+    return vec3(1.0f);
+  }
+  if (primaryMiss)
+  {
+    if (!cb.skyIsBackdrop)
+    {
+      vec3 sky = max(behind, vec3(0.0f)) / max(throughput, vec3(0.01f));
+      // The disk of the sun or a moon does not shine through the fog.
+      if (cb.skyDisplayLimit > 0.0f)
+      {
+        sky *= min(1.0f, 2.0f * cb.skyDisplayLimit / max(skyDisplayStrength(sky), 1e-12f));
+      }
+      layers = lerp(layers, sky * hidden, share * amount);
+    }
+    return vec3(1.0f);
+  }
+  // Only as far as the glowing fog takes the place of the light in the air at this hour.
+  layers *= lerp(1.0f, cb.layerFogLift, amount);
+  return lerp(vec3(1.0f), saturate(throughput), amount);
+}
+
 vec4 compositeResult(
   uint2 pixelCoordinate,
   bool pixelIsActive,
@@ -1163,7 +1411,8 @@ vec4 compositeResult(
   // step to the layer part alone carries that part through it: T * layer + S. It starts at zero; each
   // step adds its S (and attenuates what earlier steps added), and the host's own radiance never
   // enters it.
-  const bool trackSkyLayer = kSkyProvider && cb.skyWriteBiasMask != 0;
+  // Only mode 1 of the mask needs the share; mode 2 is 0 or 1 (isOpenSky).
+  const bool trackSkyLayer = kSkyProvider && cb.skyWriteBiasMask == 1;
   skyLayerOutput = vec3(0.0f);
   RNG randomState = createRNG(pixelCoordinate, cb.frameIdx, 0);
 
@@ -1278,25 +1527,6 @@ vec4 compositeResult(
   vec3 foregroundRadiance = separateForeground ? min(max(foreground.rgb, vec3(0.0f)), max(sharedRadiance, vec3(0.0f))) : vec3(0.0f);
   radianceOutput += sharedRadiance - foregroundRadiance;
   vec3 foregroundLayer = vec3(0.0f);
-  float foregroundDistance = 0.0f;
-  vec3 foregroundVolumeAttenuation = vec3(1.0f);
-  if (separateForeground) {
-    foregroundDistance = numosKmToWorld(foreground.w, skyArgs);
-    foregroundVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
-      foregroundDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
-    // The radiance and its sky layer part share one copy of the aerial perspective.
-    [loop]
-    for (uint layer = 0u; layer < (trackSkyLayer ? 2u : 1u); ++layer) {
-      vec3 value = layer == 0u ? foregroundRadiance : foregroundLayer;
-      applyAerialPerspective(pixelCoordinate, false, foregroundDistance, foregroundVolumeAttenuation,
-        saturate(vec3(1.0f) - primaryAttenuation), vec4(0.0f), value);
-      if (layer == 0u) {
-        foregroundRadiance = value;
-      } else {
-        foregroundLayer = value;
-      }
-    }
-  }
 
   // Each inlined copy of NUMOS's haze adds tens of thousands of instructions and seconds to minutes to the
   // pipeline's driver compile, so the radiance and its sky layer part share one copy where both take the
@@ -1305,6 +1535,8 @@ vec4 compositeResult(
   // The PSR split stays out of that loop: inside it, the driver allocates the most registers and the pass
   // takes about 25 % longer.
   vec4 cloudOverPixel = vec4(0.0f);
+  vec4 cloudOverAlphaBlend = vec4(0.0f);
+  vec4 cloudOverForeground = vec4(0.0f);
   vec3 radianceLayer = vec3(0.0f);
   vec3 alphaBlendLayer = vec3(0.0f);
   vec3 primaryPart = vec3(0.0f);
@@ -1346,27 +1578,50 @@ vec4 compositeResult(
     // or on a sky pixel the cloudless sky the geometry resolver wrote (plus volumetrics). PSR pixels
     // received their clouds along their paths while path tracing.
     // The radiance and its sky layer part share one copy of the cloud composite.
-    // cloudOverPixel is the radiance's, from the first pass.
+    // The cloudOver values are the radiance's, from the first pass.
     [loop]
     for (uint layer = 0u; layer < (trackSkyLayer ? 2u : 1u); ++layer) {
       vec3 radiance = layer == 0u ? radianceOutput : radianceLayer;
       vec3 alphaBlend = layer == 0u ? alphaBlendOutput : alphaBlendLayer;
       vec3 foregroundValue = layer == 0u ? foregroundRadiance : foregroundLayer;
       vec4 layerCloudOverPixel;
+      vec4 layerCloudOverAlphaBlend;
+      vec4 layerCloudOverForeground;
       applyCloudComposite(
         pixelCoordinate, primaryMiss, viewDistance, backgroundAlpha, primaryAttenuation,
         radiance, alphaBlend, alphaBlendSurfaceValid, alphaBlendHitDistance,
         foregroundValue, separateForeground ? foreground.w : 0.0f,
-        geometryFlags.performedAnyPSR(), layerCloudOverPixel);
+        geometryFlags.performedAnyPSR(), layerCloudOverPixel, layerCloudOverAlphaBlend, layerCloudOverForeground);
       if (layer == 0u) {
         radianceOutput = radiance;
         alphaBlendOutput = alphaBlend;
         foregroundRadiance = foregroundValue;
         cloudOverPixel = layerCloudOverPixel;
+        cloudOverAlphaBlend = layerCloudOverAlphaBlend;
+        cloudOverForeground = layerCloudOverForeground;
       } else {
         radianceLayer = radiance;
         alphaBlendLayer = alphaBlend;
         foregroundLayer = foregroundValue;
+      }
+    }
+  }
+
+  // The see-through layers take their air after the clouds, as the surface does: a cloud before them carries its own air.
+  if (separateForeground) {
+    const float foregroundDistance = numosKmToWorld(foreground.w, skyArgs);
+    const vec3 foregroundVolumeAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, false,
+      foregroundDistance, cameraGetWorldPosition(cb.camera), primaryRayDirections.worldDirection);
+    // The radiance and its sky layer part share one copy of the aerial perspective.
+    [loop]
+    for (uint layer = 0u; layer < (trackSkyLayer ? 2u : 1u); ++layer) {
+      vec3 value = layer == 0u ? foregroundRadiance : foregroundLayer;
+      applyAerialPerspective(pixelCoordinate, false, foregroundDistance, foregroundVolumeAttenuation,
+        saturate(vec3(1.0f) - primaryAttenuation), cloudOverForeground, value);
+      if (layer == 0u) {
+        foregroundRadiance = value;
+      } else {
+        foregroundLayer = value;
       }
     }
   }
@@ -1478,6 +1733,7 @@ vec4 compositeResult(
       distance = alphaBlendHitDistance;
       jobVolumeAttenuation = alphaVolumeAttenuation;
       throughput = vec3(1.0f - backgroundAlpha);
+      jobCloudOverPixel = cloudOverAlphaBlend;
       value = layer ? alphaBlendLayer : alphaBlendOutput;
     } else if (!psrAerialSurface) {
       miss = primaryMiss;
@@ -1515,6 +1771,14 @@ vec4 compositeResult(
       }
     }
   }
+#if COMPOSITE_SKY_PROVIDER
+  // storeHazeForMeter: the light meter wants the light on the land, not the air in front of it. A pixel without an effect in
+  // front (w = 0) has room for that: rgb = what the air added, w = minus the share of the surface's light that came through.
+  if (cb.storeHazeForMeter != 0 && gMeterThrough <= 1.0f && foreground.w == 0.0f && !geometryFlags.performedAnyPSR())
+  {
+    AtmosphereForeground[pixelCoordinate] = vec4(min(gMeterHaze, vec3(65000.0f)), -max(gMeterThrough, 1e-3f));
+  }
+#endif
   // The cloud's opacity over the opaque result. It is 0 at PSR pixels, whose clouds come from path tracing.
   cloudCoverage = cloudOverPixel.a;
 
@@ -1527,6 +1791,16 @@ vec4 compositeResult(
     radianceOutput = mainPart;
   }
   applyHazeCheckViews(pixelCoordinate);
+  // Effects in front of the surface stand in less of this fog. A game integration fogs their colour itself.
+  vec3 glowFogThrough = vec3(1.0f);
+#if COMPOSITE_SKY_PROVIDER
+  if (separateForeground)
+  {
+    glowFogThrough = applyLayerFog(numosKmToWorld(foreground.w, skyArgs), primaryMiss, primaryAttenuation, radianceOutput, foregroundRadiance);
+  }
+#endif
+  const float glowFogTransmittance = applyGlowFog(viewDistance, primaryMiss, radianceScale, primaryAlbedo, glowFogThrough, radianceOutput);
+  radianceLayer *= glowFogTransmittance;
   radianceOutput += foregroundRadiance;
   radianceLayer += foregroundLayer;
 
@@ -1541,7 +1815,7 @@ vec4 compositeResult(
   radianceLayer *= fogTransmittance;
   skyLayerOutput = radianceLayer * backgroundAlpha + alphaBlendLayer;
   controlMaskTransmittance = calcBt709Luminance(saturate(controlMaskVolumeAttenuation));
-  controlMaskTransmittance *= fogTransmittance * backgroundAlpha;
+  controlMaskTransmittance *= fogTransmittance * glowFogTransmittance * backgroundAlpha;
 
   // Combine the alpha-blended foreground with the background before upscaling.
   return vec4(radianceOutput * backgroundAlpha + alphaBlendOutput, 1.f);
@@ -1629,7 +1903,8 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 localIndex : SV_GroupTh
   // Written from composite (rather than the prepare RR pass) so the value is gated by sparse activity
   if (cb.writeRayReconstructionHitDistance)
   {
-    float hitDistance = 0;
+    // 2 = sky counts as infinitely far, as the DLSS-RR Integration Guide (3.4.9) asks (rtx.rayreconstruction.skyGuides).
+    float hitDistance = cb.writeRayReconstructionHitDistance == 2 && primaryMiss ? float16Max : 0.0f;
     if (pixelIsActive && !primaryMiss &&
         (cb.enableReSTIRGI || geometryFlags.firstSampledLobeIsSpecular))
     {
@@ -1658,8 +1933,16 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 localIndex : SV_GroupTh
     // temporally filtered by NUMOS already, and move with the wind and the view direction rather than
     // with the surface motion vectors the upscaler reprojects by, so the upscaler takes this frame's
     // colour in proportion.
-    const float total = calcBt709Luminance(max(finalOutput.rgb, vec3(0.0f)));
-    const float layerShare = total > 0.0f ? saturate(calcBt709Luminance(max(skyLayer, vec3(0.0f))) / total) : 0.0f;
+    float layerShare = 0.0f;
+    if (cb.skyWriteBiasMask == 2)
+    {
+      layerShare = isOpenSky(pixelCoordinate, primaryMiss) ? 1.0f : 0.0f;
+    }
+    else
+    {
+      const float total = calcBt709Luminance(max(finalOutput.rgb, vec3(0.0f)));
+      layerShare = total > 0.0f ? saturate(calcBt709Luminance(max(skyLayer, vec3(0.0f))) / total) : 0.0f;
+    }
     const float unorderedEmissive = cb.skyBiasMaskKeepUnorderedEmissive != 0 ? BiasCurrentColorMask[pixelCoordinate] : 0.0f;
     BiasCurrentColorMask[pixelCoordinate] = max(unorderedEmissive, layerShare);
   }

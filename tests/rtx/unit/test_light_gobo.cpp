@@ -45,6 +45,7 @@
 #include "../../../src/lssusd/usd_include_end.h"
 
 #include "rtx_render/rtx_frontend_interface.h"
+#include "rtx_render/rtx_host_calibration.h"
 #include "rtx_render/rtx_light_utils.h"
 #include "rtx_render/rtx_lights_data.h"
 #include "rtx_render/rtx_option_layer.h"
@@ -272,6 +273,19 @@ namespace dxvk {
       gobo.cell = low(data[13]);
       gobo.nextCell = high(data[13]);
       return gobo;
+    }
+
+    // Tests rtx.hostCalibration.nearLightLimit: the bits of the gobo's texture index carry the softening distance of a
+    // light without a gobo, and the light's irradiance stays below the limit.
+    void testNearLightLimit() {
+      require(HostCalibration::nearLightSoftening(100.0f, 2.0f, 0.0f) == 0.0f, "Without a limit the falloff is physical");
+      require(HostCalibration::nearLightSoftening(0.0f, 2.0f, 1.0f) == 0.0f, "A dark light needs no limit");
+      const float softening = HostCalibration::nearLightSoftening(100.0f, 2.0f, 4.0f);
+      const float intensity = 100.0f * 3.14159265f * 4.0f;
+      require(approxEqual(intensity / (softening * softening), 4.0f, 1e-3f), "The irradiance must reach the limit at the light");
+      require(intensity / (1.0f + softening * softening) < 4.0f, "The irradiance must stay below the limit");
+      require(HostCalibration::nearLightSoftening(1e30f, 1e3f, 1e-3f) <= 65000.0f, "The softening must fit a half float");
+      require(decodeGobo(LightData::tryCreate(makePointLight())->toRtLight()).textureIndex == 0, "The softening is off by default");
     }
 
     // Tests that the packed gobo matches the layout the shaders decode, including the projection frame.
@@ -847,6 +861,7 @@ int main() {
     dxvk::testOverrideSurvivesMerge();
     dxvk::testDefaultsAndClamping();
     dxvk::testGoboRequirements();
+    dxvk::testNearLightLimit();
     dxvk::testGpuPacking();
     dxvk::testParallelUpVector();
     dxvk::testOptionParsing();

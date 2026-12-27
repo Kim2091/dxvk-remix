@@ -226,6 +226,7 @@ namespace dxvk {
       // unseen entries kept / collected; wind: only the wind changed (rtx.wind.retainedUpdate).
       uint32_t transientKept = 0, transientMoved = 0, transientPosed = 0, transientBuilt = 0, transientDeclined = 0;
       uint32_t transientWind = 0;
+      uint32_t transientContent = 0;
       uint32_t transientUnseenKept = 0, transientCollected = 0;
       uint32_t transientBuiltNew = 0, transientBuiltMovedFull = 0, transientBuiltDescription = 0, transientBuiltAssets = 0, transientBuiltBlocked = 0;
       uint32_t sceneServiced = 0;
@@ -292,6 +293,7 @@ namespace dxvk {
       uint64_t sceneDirect = 0, sceneLegacy = 0, sceneCreated = 0, sceneSettled = 0, sceneOmmPending = 0;
       uint64_t transientKept = 0, transientMoved = 0, transientPosed = 0, transientBuilt = 0, transientDeclined = 0;
       uint64_t transientWind = 0;
+      uint64_t transientContent = 0;
       uint64_t transientUnseenKept = 0, transientCollected = 0;
       uint64_t transientBuiltNew = 0, transientBuiltMovedFull = 0, transientBuiltDescription = 0, transientBuiltAssets = 0, transientBuiltBlocked = 0;
       uint64_t sceneServiced = 0;

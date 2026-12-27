@@ -38,6 +38,7 @@
 #include "rtx_scene_manager.h"
 #include "rtx_fork_camera_origin.h"
 #include "rtx_game_lights.h"
+#include "rtx_mesh_refresh.h"
 #include "rtx_retained_scene.h"
 #include "rtx_scene_transient.h"
 #include "rtx_opacity_micromap_manager.h"
@@ -627,6 +628,51 @@ namespace dxvk {
     }
   }
 
+  bool SceneManager::canCopyVerticesInPlace(const SceneDraw& drawCall, const RasterGeometry& input,
+                                            const RaytraceGeometry& cached) const {
+    const auto sameLayout = [](const RasterBuffer& source, const RaytraceBuffer& destination) {
+      return source.defined() == destination.defined() && (!source.defined() ||
+        (source.offsetFromSlice() == destination.offsetFromSlice() &&
+         source.stride() == destination.stride() && source.vertexFormat() == destination.vertexFormat()));
+    };
+    const SkinningData& skinning = drawCall.getSkinningState();
+    const Rc<DxvkBuffer>& buffer = cached.historyBuffer[0];
+    mesh_refresh::VertexCopyInput in;
+    in.vertexShader = drawCall.usesVertexShader;
+    in.skinned = skinning.numBones != 0 || input.numBonesPerVertex != 0;
+    in.wind = skinning.wind.has_value();
+    in.smoothNormals = drawCall.getCategoryFlags().test(InstanceCategories::SmoothNormals) || cached.smoothNormalsApplied;
+    in.viewModel = drawCall.cameraType == CameraType::ViewModel;
+    in.sharedBuffer = cached.sharedVertexCopy != nullptr || (buffer != nullptr && isAliasableGeometryBuffer(*buffer));
+    in.interleaved = input.isVertexDataInterleaved() && input.areFormatsGpuFriendly();
+    in.sameLayout = sameLayout(input.positionBuffer, cached.positionBuffer) &&
+                    sameLayout(input.normalBuffer, cached.normalBuffer) &&
+                    sameLayout(input.texcoordBuffer, cached.texcoordBuffer) &&
+                    sameLayout(input.color0Buffer, cached.color0Buffer);
+    in.vertexCount = input.vertexCount;
+    in.cachedVertexCount = cached.vertexCount;
+    in.vertexBytes = align(size_t(input.positionBuffer.stride()) * input.vertexCount, CACHE_LINE_SIZE);
+    in.cachedBytes = buffer != nullptr ? size_t(buffer->info().size) : 0;
+    return mesh_refresh::canCopyVerticesInPlace(in);
+  }
+
+  void SceneManager::copyVerticesInPlace(const Rc<DxvkContext>& ctx, const RasterGeometry& input, RaytraceGeometry& cached) {
+    const uint32_t frame = m_device->getCurrentFrameId();
+    if (m_vertexCopyFrame != frame) {
+      m_vertexCopyFrame = frame;
+      // Shaders read these buffers through the bindless table, which the context's own barriers do not follow.
+      static_cast<RtxContext*>(ctx.ptr())->suspendRenderPass();
+      ctx->emitMemoryBarrier(0,
+        VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_SHADER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
+    RtxGeometryUtils::cacheVertexDataOnGPU(ctx, input, cached);
+    cached.contentSerial = input.contentSerial;
+  }
+
   template<bool isNew>
   SceneManager::ObjectCacheState SceneManager::processGeometryInfo(Rc<DxvkContext> ctx, const SceneDraw& drawCallState, BlasEntry* pBlas) {
     ScopedCpuProfileZone();
@@ -644,6 +690,8 @@ namespace dxvk {
 
     const bool texcoordsChanged = !isNew &&
       input.hashes[HashComponents::VertexTexcoord] != inOutGeometry.hashes[HashComponents::VertexTexcoord];
+    // rtx.hostImport.keepBlasOnContentRefresh: a refresh that kept the positions also kept their hash.
+    const bool contentRefreshed = !isNew && input.contentSerial != inOutGeometry.contentSerial;
 
     // Determine the optimal object state for this geometry
     if (!isNew) {
@@ -677,9 +725,11 @@ namespace dxvk {
 
     // Puts back what identifies the cached vertices, so the next draw finds the same difference and tries again.
     const auto rejectForMemory = [&output, lastHashes = output.hashes, lastBoneHash = output.lastBoneHash,
+                                  lastContentSerial = output.contentSerial,
                                   hadSmoothNormals = output.smoothNormalsApplied] {
       output.hashes = lastHashes;
       output.lastBoneHash = lastBoneHash;
+      output.contentSerial = lastContentSerial;
       output.smoothNormalsApplied = hadSmoothNormals;
       return ObjectCacheState::kOutOfMemory;
     };
@@ -692,6 +742,7 @@ namespace dxvk {
 
     // Copy the hashes over
     output.hashes = input.hashes;
+    output.contentSerial = input.contentSerial;
 
     // Set to 1 if inspection of the GeometryData structures contents on CPU is desired
     #define DEBUG_GEOMETRY_MEMORY 0
@@ -728,29 +779,13 @@ namespace dxvk {
       ? input.positionBuffer.stride()
       : RtxGeometryUtils::computeOptimalVertexStride(input, forceNormals);
 
-    if (result == ObjectCacheState::kUpdateInstance && texcoordsChanged) {
-      const auto sameLayout = [](const RasterBuffer& source, const RaytraceBuffer& cached) {
-        return source.defined() == cached.defined() && (!source.defined() ||
-          (source.offsetFromSlice() == cached.offsetFromSlice() &&
-           source.stride() == cached.stride() && source.vertexFormat() == cached.vertexFormat()));
-      };
-      // In-place copies must preserve BLAS position addresses and any post-processed vertex data.
-      const bool canRefreshInPlace = optimizeAnimatedTexcoords() &&
-        !drawCallState.usesVertexShader && drawCallState.getSkinningState().numBones == 0 &&
-        !drawCallState.getSkinningState().wind.has_value() &&
-        input.numBonesPerVertex == 0 && !needsSmoothNormals &&
-        (!m_opacityMicromapManager || !m_opacityMicromapManager->isActive()) &&
-        input.isVertexDataInterleaved() && input.areFormatsGpuFriendly() &&
-        input.vertexCount == output.vertexCount &&
-        output.historyBuffer[0]->info().size == align(vertexStride * input.vertexCount, CACHE_LINE_SIZE) &&
-        !isAliasableGeometryBuffer(*output.historyBuffer[0]) &&
-        sameLayout(input.positionBuffer, output.positionBuffer) &&
-        sameLayout(input.normalBuffer, output.normalBuffer) &&
-        sameLayout(input.texcoordBuffer, output.texcoordBuffer) &&
-        sameLayout(input.color0Buffer, output.color0Buffer);
-
-      if (canRefreshInPlace) {
-        RtxGeometryUtils::cacheVertexDataOnGPU(ctx, input, output);
+    if (result == ObjectCacheState::kUpdateInstance && (texcoordsChanged || contentRefreshed)) {
+      // New texture coordinates have a new hash, so an active opacity micromap has to be bound again, which needs a build.
+      // A refresh keeps the hash, and its micromaps with it.
+      const bool blasStays = !texcoordsChanged ||
+        (optimizeAnimatedTexcoords() && (!m_opacityMicromapManager || !m_opacityMicromapManager->isActive()));
+      if (blasStays && canCopyVerticesInPlace(drawCallState, input, output)) {
+        copyVerticesInPlace(ctx, input, output);
         m_instanceManager.notifySceneChanged();
       } else {
         result = ObjectCacheState::kUpdateBVH;
@@ -3575,6 +3610,11 @@ namespace dxvk {
         const int32_t normalAlphaMode = LegacyMaterialProtocolOptions::normalAlphaMode();
         preCreationHash = XXH64(&normalAlphaMode, sizeof(normalAlphaMode), preCreationHash);
       }
+      // And the cover's textures.
+      if (opaqueMaterialData.getLayers().cover != nullptr) {
+        const uint32_t coverPresence = opaqueMaterialData.getLayers().cover->presenceMask();
+        preCreationHash = XXH64(&coverPresence, sizeof(coverPresence), preCreationHash);
+      }
       // And the emissive scale (rtx.emissiveIntensity x rtx.hostCalibration.*), so calibrating is live.
       const float emissiveScale = RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale();
       preCreationHash = XXH64(&emissiveScale, sizeof(emissiveScale), preCreationHash);
@@ -3892,7 +3932,7 @@ namespace dxvk {
       patch->pending.emplace(extension);
       return patch->slot;
     }
-    // An entry keeps its BSDF entry, its terrain layers entries and its layer entries right after it.
+    // An entry keeps its BSDF entry, its terrain layers entries, its layer entries and its cover entry right after it.
     const RtSubsurfaceMaterial& entry = extension.getSubsurfaceMaterial();
     std::vector<RtSurfaceMaterial> successors;
     for (const RtSubsurfaceMaterial& successorEntry : entry.successorEntries()) {
@@ -4006,6 +4046,56 @@ namespace dxvk {
     words[Entries::kFlags] = flags;
     words[Entries::kLayerCount] = uint16_t(layerCount);
     return entries;
+  }
+
+  std::shared_ptr<const RtCoverEntry> SceneManager::buildCoverEntry(const MaterialCoverData& cover) {
+    auto entry = std::make_shared<RtCoverEntry>();
+    uint16_t* words = entry->words.data();
+    const MaterialCoverData::Values& values = cover.values;
+    uint32_t flags = 0;
+    if (values.vertexAlpha != 0) {
+      flags |= SURFACE_MATERIAL_COVER_FLAG_VERTEX_ALPHA;
+    }
+
+    // The textures are laid on in world space, so the mesh needs no texture coordinates, and the sampler feedback of the
+    // mesh's own does not say which mips they need: they are loaded in full.
+    static_assert(MaterialCoverData::kTextureCount == SURFACE_MATERIAL_COVER_TEXTURE_COUNT);
+    for (uint32_t i = 0; i < MaterialCoverData::kTextureCount; ++i) {
+      uint32_t textureIndex = kSurfaceMaterialInvalidTextureIndex;
+      trackTexture(cover.textures[i], textureIndex, true, false);
+      words[SURFACE_MATERIAL_COVER_TEXTURES_WORD + i] = uint16_t(textureIndex);
+    }
+    if (RtxOptions::linearizeSrgbTextures() && TextureUtils::isSRGB(cover.textures[MaterialCoverData::kAlbedo].getFormat())) {
+      flags |= SURFACE_MATERIAL_COVER_FLAG_ALBEDO_SRGB;
+    }
+    if (cover.textures[MaterialCoverData::kNormal].getHostEncoding() == HostTextureEncoding::NormalTangentXY) {
+      flags |= SURFACE_MATERIAL_COVER_FLAG_NORMAL_TANGENT_XY;
+    }
+    if (cover.textures[MaterialCoverData::kDetailNormal].getHostEncoding() == HostTextureEncoding::NormalTangentXY) {
+      flags |= SURFACE_MATERIAL_COVER_FLAG_DETAIL_TANGENT_XY;
+    }
+    words[SURFACE_MATERIAL_COVER_FLAGS_WORD] = uint16_t(flags);
+    // The cover's textures repeat, whatever the material's wrap modes are.
+    words[SURFACE_MATERIAL_COVER_SAMPLER_WORD] = uint16_t(trackSampler(patchSampler(
+      VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, {})));
+
+    const Vector3 up = lengthSqr(values.up) > 0.f ? values.up : getSceneUp();
+    for (uint32_t c = 0; c < 3; ++c) {
+      words[SURFACE_MATERIAL_COVER_TINT_WORD + c] = glm::packHalf1x16(values.tint[c]);
+      words[SURFACE_MATERIAL_COVER_UP_WORD + c] = glm::packHalf1x16(up[c]);
+    }
+    words[SURFACE_MATERIAL_COVER_ROUGHNESS_WORD] = glm::packHalf1x16(values.roughness);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 0] = glm::packHalf1x16(values.threshold);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 1] = glm::packHalf1x16(values.noiseAmount);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 2] = glm::packHalf1x16(values.edge);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 3] = glm::packHalf1x16(values.textureScale);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 4] = glm::packHalf1x16(values.detailScale);
+    words[SURFACE_MATERIAL_COVER_ALPHA_SHIFT_WORD] = glm::packHalf1x16(values.vertexAlphaShift);
+    static_assert(2 * SURFACE_MATERIAL_COVER_AXES_WORD + sizeof(values.axisU) + sizeof(values.axisV) == sizeof(entry->words),
+                  "The axes fill the rest of the entry");
+    std::memcpy(&words[SURFACE_MATERIAL_COVER_AXES_WORD], &values.axisU, sizeof(values.axisU));
+    std::memcpy(&words[SURFACE_MATERIAL_COVER_AXES_WORD + sizeof(values.axisU) / 2], &values.axisV, sizeof(values.axisV));
+    return entry;
   }
 
   RtSurfaceMaterial SceneManager::buildSurfaceMaterial(const MaterialData& renderMaterialData, const SurfaceMaterialBuild& build,
@@ -4128,6 +4218,9 @@ namespace dxvk {
       const bool dielectricSpecularDirectOnly = hasDielectricSpecular
         && RtxOptions::HostImport::enableDielectricSpecularDirectOnly()
         && opaqueMaterialData.getDielectricSpecularDirectOnly();
+      const bool dielectricSpecularInNormalAlpha = hasDielectricSpecular
+        && normalTextureIndex != kSurfaceMaterialInvalidTextureIndex
+        && opaqueMaterialData.getDielectricSpecularInNormalAlpha();
 
       // Per-material specular occlusion (remixapi_MaterialInfoSpecularOcclusionEXT or the USD inputs), also carried by the
       // BSDF entry. It is written only while rtx.specularOcclusion.enable is on and the material occludes anything.
@@ -4268,6 +4361,12 @@ namespace dxvk {
                                                    samplerFeedbackStamp, heightTextureIndex);
       }
 
+      // The cover (remixapi_MaterialInfoCoverEXT), carried by entry C after all others. White mode drops it as well.
+      std::shared_ptr<const RtCoverEntry> coverEntry;
+      if (layers.cover != nullptr && !RtxOptions::useWhiteMaterialMode()) {
+        coverEntry = buildCoverEntry(*layers.cover);
+      }
+
       // The OpenPBR coat inputs (clear_coat_color, clear_coat_ior, clear_coat_darkening) of a coated material, carried by
       // the BSDF entry only where the energy-conserving BSDF shades it (the same modes as the OpenPBR inputs above) and
       // only when one differs from its default: a coat without them gets the defaults in the shader (white, IOR 1.5, no
@@ -4297,6 +4396,17 @@ namespace dxvk {
         }
         material.setCoatWeightSources(coatWeightTextureIndex, coatWeightTextureChannel, coatRoughnessRampMin, coatRoughnessRampMax);
         if (material.hasPerPixelCoatWeight()) {
+          m_layerImageMaterialCreated.store(true, std::memory_order_relaxed); // See hasCreatedLayerImageMaterial().
+        }
+      };
+      // The cover hides a coat that the energy-conserving BSDF shades, whose weight is then per pixel.
+      const auto setCover = [&](RtSubsurfaceMaterial& material) {
+        if (coverEntry == nullptr) {
+          return;
+        }
+        material.setCover(coverEntry);
+        if (openPbrShadesCoat) {
+          material.setCoatWeightPerPixel();
           m_layerImageMaterialCreated.store(true, std::memory_order_relaxed); // See hasCreatedLayerImageMaterial().
         }
       };
@@ -4401,7 +4511,7 @@ namespace dxvk {
           materialLayers,
         };
         if (hasDielectricSpecular) {
-          subsurfaceMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly);
+          subsurfaceMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly, dielectricSpecularInNormalAlpha);
         }
         if (hasSpecularOcclusion) {
           subsurfaceMaterial.setSpecularOcclusion(specularOcclusionConstant, specularOcclusionStrength, specularOcclusionTextureIndex);
@@ -4416,16 +4526,18 @@ namespace dxvk {
           subsurfaceMaterial.setCoat(layers.clearCoatWeight, layers.clearCoatRoughness, coatColor, coatIor, coatDarkening);
         }
         setCoatWeightSources(subsurfaceMaterial);
+        setCover(subsurfaceMaterial);
         setMetalTintAndThinFilmIor(subsurfaceMaterial);
         if (terrainEntries != nullptr) {
           subsurfaceMaterial.setTerrainLayers(terrainEntries);
-        } else if (build.shaderLayers != nullptr) {
+        } else if (build.shaderLayers != nullptr && coverEntry == nullptr) {
           subsurfaceMaterial.setShaderLayers(build.shaderLayers);
         }
         subsurfaceMaterialIndex = trackSurfaceExtension(subsurfaceMaterial, build.liveKey, extensionPatch);
       } else if (hasAlbedoTint || materialLayers.isSet() || hasDielectricSpecular || hasSpecularOcclusion || hasOpenPbr ||
-                 build.shaderLayers != nullptr || terrainEntries != nullptr) {
-        // An extension entry that carries only the albedo tint, the layers, the BSDF entry's inputs or the terrain layers.
+                 build.shaderLayers != nullptr || terrainEntries != nullptr || coverEntry != nullptr) {
+        // An extension entry that carries only the albedo tint, the layers, the BSDF entry's inputs, the terrain layers or
+        // the cover.
         auto tintOnlyMaterial = RtSubsurfaceMaterial{
           kSurfaceMaterialInvalidTextureIndex,
           kSurfaceMaterialInvalidTextureIndex,
@@ -4440,7 +4552,7 @@ namespace dxvk {
           materialLayers,
         };
         if (hasDielectricSpecular) {
-          tintOnlyMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly);
+          tintOnlyMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly, dielectricSpecularInNormalAlpha);
         }
         if (hasSpecularOcclusion) {
           tintOnlyMaterial.setSpecularOcclusion(specularOcclusionConstant, specularOcclusionStrength, specularOcclusionTextureIndex);
@@ -4455,10 +4567,11 @@ namespace dxvk {
           tintOnlyMaterial.setCoat(layers.clearCoatWeight, layers.clearCoatRoughness, coatColor, coatIor, coatDarkening);
         }
         setCoatWeightSources(tintOnlyMaterial);
+        setCover(tintOnlyMaterial);
         setMetalTintAndThinFilmIor(tintOnlyMaterial);
         if (terrainEntries != nullptr) {
           tintOnlyMaterial.setTerrainLayers(terrainEntries);
-        } else if (build.shaderLayers != nullptr) {
+        } else if (build.shaderLayers != nullptr && coverEntry == nullptr) {
           tintOnlyMaterial.setShaderLayers(build.shaderLayers);
         }
         subsurfaceMaterialIndex = trackSurfaceExtension(tintOnlyMaterial, build.liveKey, extensionPatch);
@@ -4698,18 +4811,19 @@ namespace dxvk {
       // Two slots of one material can end up equal after an option changed, and only one slot can hold that content.
       // A slot without users gives way. Its old content stays correct for the inputs it was built from, and the
       // per-frame lookup, which may still name it, is cleared.
-      // A BSDF entry can only be written in place where the slot already has one after it. Terrain layers entries
-      // are never written in place, since the run after the slot may be shorter.
+      // A BSDF entry can only be written in place where the slot already has one after it. Terrain layers entries and a
+      // cover entry are never written in place, since the run after the slot may be shorter.
       uint32_t other = 0;
       const bool needsSuccessor = extension.pending.has_value() && extension.pending->getSubsurfaceMaterial().hasBsdfEntry();
-      const bool needsTerrainLayers = extension.pending.has_value() && extension.pending->getSubsurfaceMaterial().hasTerrainLayers();
+      const bool needsFurtherEntries = extension.pending.has_value() &&
+        (extension.pending->getSubsurfaceMaterial().hasTerrainLayers() || extension.pending->getSubsurfaceMaterial().hasCover());
       const auto& extensions = m_surfaceMaterialExtensionCache.getObjectTable();
       const bool hasSuccessor = extension.slot + 1 < extensions.size() &&
         extensions[extension.slot + 1].getType() == RtSurfaceMaterialType::Subsurface &&
         extensions[extension.slot + 1].getSubsurfaceMaterial().isBsdfEntry();
       const bool conflict = (m_surfaceMaterialCache.find(next, other) && other != live.slot) ||
         (extension.pending.has_value() && m_surfaceMaterialExtensionCache.find(*extension.pending, other) && other != extension.slot) ||
-        (needsSuccessor && !hasSuccessor) || needsTerrainLayers;
+        (needsSuccessor && !hasSuccessor) || needsFurtherEntries;
       if (conflict) {
         if (users != 0) {
           return false;
@@ -4788,6 +4902,23 @@ namespace dxvk {
     trackTexture(translucentMaterialData.getTransmittanceTexture(), transmittanceTextureIndex, hasTexcoords, true, &samplerFeedbackStamp);
     trackTexture(translucentMaterialData.getEmissiveColorTexture(), emissiveColorTextureIndex, hasTexcoords, true, &samplerFeedbackStamp);
 
+    RtTranslucentAnimatedNormal animatedNormal;
+    animatedNormal.flags = translucentMaterialData.getAnimatedNormalFlags();
+    animatedNormal.intensity = translucentMaterialData.getAnimatedNormalIntensity();
+    animatedNormal.primaryMotion[0] = translucentMaterialData.getAnimatedNormalPrimaryMotionU();
+    animatedNormal.primaryMotion[1] = translucentMaterialData.getAnimatedNormalPrimaryMotionV();
+    animatedNormal.secondaryMotion[0] = translucentMaterialData.getAnimatedNormalSecondaryMotionU();
+    animatedNormal.secondaryMotion[1] = translucentMaterialData.getAnimatedNormalSecondaryMotionV();
+    animatedNormal.secondaryScale = translucentMaterialData.getAnimatedNormalSecondaryScale();
+    const Vector3 inScatterColor = translucentMaterialData.getInScatterColor();
+    animatedNormal.inScatterColor[0] = inScatterColor.x;
+    animatedNormal.inScatterColor[1] = inScatterColor.y;
+    animatedNormal.inScatterColor[2] = inScatterColor.z;
+    animatedNormal.reflectionScale = translucentMaterialData.getReflectionScale();
+    animatedNormal.shoreFadeDepth = translucentMaterialData.getShoreFadeDepth();
+    animatedNormal.sparkleStrength = translucentMaterialData.getSparkleStrength();
+    animatedNormal.sparklePower = translucentMaterialData.getSparklePower();
+
     return RtTranslucentSurfaceMaterial{
       normalTextureIndex,
       transmittanceTextureIndex,
@@ -4802,7 +4933,8 @@ namespace dxvk {
       translucentMaterialData.getThinWallThickness(),
       translucentMaterialData.getEnableDiffuseLayer(),
       samplerIndex,
-      samplerFeedbackStamp
+      samplerFeedbackStamp,
+      animatedNormal
     };
   }
 
@@ -6562,6 +6694,7 @@ namespace dxvk {
       XXH64_hash_t retainedTransform;
       // A host that refreshes or registers the mesh again changes its vertices or its submesh list.
       XXH64_hash_t vertexPositions;
+      uint64_t contentSerial;
       uint64_t submeshes;
       // The draw's own material, which also shades the parts of a mesh replacement that bring none.
       XXH64_hash_t material;
@@ -6575,6 +6708,7 @@ namespace dxvk {
       data.retainedTransform = XXH3_64bits(&objectToWorld, sizeof(objectToWorld));
     }
     data.vertexPositions = submeshes[0].hashes[HashComponents::VertexPosition];
+    data.contentSerial = submeshes[0].contentSerial;
     data.submeshes = reinterpret_cast<uint64_t>(submeshes.data());
     if (const MaterialData* material = resolveExternalDrawMaterial(state, submeshes[0])) {
       data.material = material->getHash();
