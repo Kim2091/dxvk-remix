@@ -55,7 +55,6 @@ EXPORTS
   remixapi_DestroyConfigLayer @ 64
   remixapi_GetConfigValue @ 65
 
-
   ; The runtime's memory figures (resolve by name).
-  remixapi_GetMemoryPressure @ 60
-  remixapi_GetMemoryReport @ 61
+  remixapi_GetMemoryPressure @ 66
+  remixapi_GetMemoryReport @ 67
