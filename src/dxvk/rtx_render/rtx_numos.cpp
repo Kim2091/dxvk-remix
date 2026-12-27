@@ -163,6 +163,27 @@ namespace dxvk {
     }
   }
 
+  // A game value "r g b amount": the colour (luminance 1) a light of the sky takes, and how much of it, 0 to 1
+  // (docs/RemixSkyAPI.md). False = none, the light keeps its own.
+  static bool gameLightColor(const char* key, Vector3& color, float& amount) {
+    std::string text;
+    if (!NumosWeather::gameSky() || !fork_game_state::GameStateStore::get().tryGet(key, text)) {
+      return false;
+    }
+    std::istringstream in(text);
+    float r = 0.0f, g = 0.0f, b = 0.0f, share = 0.0f;
+    if (!(in >> r >> g >> b >> share)) {
+      return false;
+    }
+    const float luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    if (!std::isfinite(luminance) || !std::isfinite(share) || std::min({ r, g, b }) < 0.0f || luminance <= 1e-6f) {
+      return false;
+    }
+    color = Vector3(r / luminance, g / luminance, b / luminance);
+    amount = std::clamp(share, 0.0f, 1.0f);
+    return amount > 0.0f;
+  }
+
   struct RtxNumos::Impl {
     NumosGpu gpu;
     numos::Renderer renderer;
@@ -215,7 +236,7 @@ namespace dxvk {
   }
 
   bool RtxNumos::writesUpscalerBiasMask() const {
-    return outputs() != nullptr &&
+    return outputs() != nullptr && upscalerSkyMask() != UpscalerSkyMask::Off &&
            (RtxOptions::isDLSSOrRayReconstructionEnabled() || RtxOptions::isFSREnabled());
   }
 
@@ -374,10 +395,12 @@ namespace dxvk {
   }
 
   void RtxNumos::loadNightSky() {
-    if (m_nightSkyLoaded) {
+    const std::string moonMaps = gameMoonMaps();
+    if (m_nightSkyLoaded && moonMaps == m_gameMoonMapsLoaded) {
       return;
     }
     m_nightSkyLoaded = true;
+    m_gameMoonMapsLoaded = moonMaps;
     const std::string dir = env::getDllDirectory() + "/numos/nightsky/";
     const std::vector<uint8_t> stars = readFile(dir + "stars.bin");
     const std::vector<uint8_t> milkyWay = readFile(dir + "milkyway.bin");
@@ -393,6 +416,19 @@ namespace dxvk {
     assets.milkyWay = milkyWay.data();         assets.milkyWaySize = milkyWay.size();
     assets.starlightLow = starlightLow.data(); assets.starlightLowSize = starlightLow.size();
     assets.moon = moon.data();                 assets.moonSize = moon.size();
+    std::vector<uint8_t> gameMoons[numos::kMaxMoons];
+    if (!moonMaps.empty()) {
+      for (uint32_t i = 0; i < numos::kMaxMoons; ++i) {
+        gameMoons[i] = readFile(moonMaps + "/moon" + std::to_string(i) + ".bin");
+        if (!gameMoons[i].empty()) {
+          assets.gameMoons[i] = gameMoons[i].data();
+          assets.gameMoonSizes[i] = gameMoons[i].size();
+          assets.gameMoonOwnColor[i] = true;
+        }
+      }
+      Logger::info(str::format("[NUMOS] Moon surfaces from ", moonMaps, ": ", gameMoons[0].size(), ", ", gameMoons[1].size(), ", ",
+                               gameMoons[2].size(), ", ", gameMoons[3].size(), " bytes"));
+    }
     m_impl->renderer.setNightSkyAssets(assets);
   }
 
@@ -560,11 +596,116 @@ namespace dxvk {
     ctx.generateMipmaps(m_impl->shapingAtlas.view, VK_FILTER_LINEAR);
   }
 
+  Vector4 RtxNumos::layerFog() {
+    const float range = (layerFogEndMeters() - layerFogStartMeters()) * RtxOptions::getMeterToWorldUnitScale();
+    if (!(layerFogMax() > 0.0f) || !std::isfinite(range) || !(range > 0.0f)) {
+      return Vector4(0.0f, 0.0f, 1.0f, 0.0f);
+    }
+    return Vector4(std::max(layerFogStartMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale(), 1.0f / range,
+                   std::clamp(layerFogPower(), 0.05f, 8.0f), std::min(layerFogMax(), 1.0f));
+  }
+
+  SkyPaletteArgs RtxNumos::skyPalette() {
+    const auto unit = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
+    // Display colours, in linear light with a strongest channel of 1. Black has no hue: white then.
+    const auto hue = [&unit](const Vector3& color) {
+      const float r = std::pow(unit(color.x), 2.2f), g = std::pow(unit(color.y), 2.2f), b = std::pow(unit(color.z), 2.2f);
+      const float top = std::max({ r, g, b });
+      return top > 1e-6f ? vec3(r / top, g / top, b / top) : vec3(1.0f, 1.0f, 1.0f);
+    };
+    SkyPaletteArgs args = {};
+    args.amount = visibleToCamera() ? unit(paletteAmount()) : 0.0f;
+    args.zenith = hue(paletteZenith());
+    args.middle = hue(paletteMiddle());
+    args.horizon = hue(paletteHorizon());
+    args.clouds = hue(paletteClouds());
+    args.haze = paletteHaze().x < 0.0f ? vec3(-1.0f, -1.0f, -1.0f) : hue(paletteHaze());
+    args.cloudLimit = std::isfinite(paletteCloudLimit()) ? std::clamp(paletteCloudLimit(), 0.01f, 16.0f) : 1.0f;
+    args.cloudCover = unit(paletteCloudCover());
+    // A sky four times over the limit is as bright at every contrast.
+    constexpr float kLeastRise = 0.25f, kKept = 4.0f;
+    args.limitRise = std::isfinite(displayLimitContrast()) ? std::clamp(displayLimitContrast(), kLeastRise, 0.9f) : kLeastRise;
+    args.limitBend = std::pow(kKept, (kLeastRise - args.limitRise) / (1.0f - args.limitRise));
+    return args;
+  }
+
   void RtxNumos::beginFrame(RtxContext& ctx, RaytraceArgs& constants) {
     constants.skyRadianceUnscale = 1.0f;
     constants.skyArgsProbe = 0u;
     constants.sunReflectionFogPower = std::clamp(sunReflectionFogPower(), 1.0f, 16.0f);
+    constants.waterSkyLight = std::isfinite(waterLight()) ? std::clamp(waterLight(), 0.0f, 16.0f) : 1.0f;
+    constants.waterSkyShade = std::isfinite(waterShade()) ? std::clamp(waterShade(), 0.0f, 1.0f) : 1.0f;
 
+    constants.skyBelowHorizonLight = std::clamp(belowHorizonLight(), 0.0f, 1.0f);
+    {
+      // __sky.shadeLight = "r g b amount": the colour a game lights its shade with (docs/RemixSkyAPI.md).
+      constants.skyShadeColor = vec3(1.0f, 1.0f, 1.0f);
+      constants.skyShadeAmount = 0.0f;
+      Vector3 color;
+      float amount = 0.0f;
+      if (gameLightColor("__sky.shadeLight", color, amount)) {
+        constants.skyShadeColor = vec3(color.x, color.y, color.z);
+        constants.skyShadeAmount = amount;
+      }
+    }
+    constants.skyVisibleToCamera = visibleToCamera() ? 1u : 0u;
+    {
+      const auto gain = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 16.0f) : 1.0f; };
+      const Vector3 display = displayGain();
+      constants.skyDisplayGain = vec3(gain(display.x), gain(display.y), gain(display.z));
+      constants.skyPalette = skyPalette();
+      // The limit, the floor and the backdrop's white sit at a level of the picture, whatever the exposure is.
+      const float exposure = PreExposure::trackedExposure();
+      const float toRadiance = std::isfinite(exposure) && exposure > 0.0f ? PreExposure::get() / exposure : 0.0f;
+      const auto level = [toRadiance](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 16.0f) * toRadiance : 0.0f; };
+      const auto toShader = [](const Vector3& c) { return vec3(c.x, c.y, c.z); };
+      const Vector3 darkest = displayFloor();
+      constants.skyDisplayLimit = visibleToCamera() ? level(displayLimit()) : 0.0f;
+      constants.skyDisplayFloor = visibleToCamera() ? vec3(level(darkest.x), level(darkest.y), level(darkest.z)) : vec3(0.0f, 0.0f, 0.0f);
+      constants.skyBackdropZenith = toShader(backdropZenith());
+      constants.skyBackdropMiddle = toShader(backdropMiddle());
+      constants.skyBackdropHorizon = toShader(backdropHorizon());
+      constants.skyBackdropRadiance = visibleToCamera() ? 0.0f : level(backdropDisplayLevel());
+      // An emitter of intensity 1 has the radiance emissiveScale x the pre-exposure. The layers belong to the backdrop, which
+      // only the sky provider shows.
+      const float emitter = RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale() * PreExposure::get();
+      const bool layers = RtxOptions::skyMode() == SkyMode::Numos && constants.skyBackdropRadiance > 0.0f && emitter > 0.0f;
+      constants.skyBackdropLayerDistance = layers
+        ? std::max(backdropLayerDistanceMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale() : 0.0f;
+      constants.skyBackdropLayerGain = layers ? std::min(constants.skyBackdropRadiance / emitter, 16777216.0f) : 1.0f;
+    }
+    {
+      m_glowFog = GlowFog();
+      const float exposure = PreExposure::trackedExposure();
+      const float unitsPerMeter = RtxOptions::getMeterToWorldUnitScale();
+      const float range = (glowFogEndMeters() - glowFogStartMeters()) * unitsPerMeter;
+      if (glowFogMax() > 0.0f && range > 0.0f && std::isfinite(exposure) && exposure > 0.0f) {
+        // A display colour, so its white sits at a level of the picture, like the backdrop's.
+        const float white = std::clamp(glowFogDisplayLevel(), 0.0f, 16.0f) / exposure * PreExposure::get();
+        const auto channel = [white](float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f) * white; };
+        const auto radiance = [&channel](const Vector3& c) { return Vector3(channel(c.x), channel(c.y), channel(c.z)); };
+        const Vector3 nearColor = glowFogNearColor();
+        m_glowFog.radiance = radiance(glowFogColor());
+        m_glowFog.nearRadiance = std::min({ nearColor.x, nearColor.y, nearColor.z }) >= 0.0f ? radiance(nearColor) : m_glowFog.radiance;
+        m_glowFog.maxShare = std::clamp(glowFogMax(), 0.0f, 1.0f);
+        m_glowFog.start = std::max(glowFogStartMeters(), 0.0f) * unitsPerMeter;
+        m_glowFog.inverseRange = 1.0f / range;
+        m_glowFog.power = std::clamp(glowFogPower(), 0.05f, 8.0f);
+        m_glowFog.displayBlend = glowFogDisplayBlend();
+        m_glowFog.cutAtMax = glowFogCutAtMax();
+        m_glowFog.surfaceLight = glowFogSurfaceLight() > 0.0f ? std::pow(std::min(glowFogSurfaceLight(), 16.0f), 2.2f) * white : 0.0f;
+        // Glowing layers have a level of their own (rtx.hostCalibration.emissiveBlend*). The host's fog in their color is multiplied
+        // by their picture, a cloud's is about 0.85 (0.7 as light), so they need 1.4 times the level of the fog. While the
+        // glowing fog is only a part of the game's (dusk), so is the lift.
+        const float whole = layerFog().w;
+        const float shown = HostCalibration::emissiveBlendShown(RtxOptions::emissiveIntensity(),
+          RtxOptions::emissiveBlendOverrideEmissiveIntensity(), exposure);
+        if (whole > 0.0f && std::isfinite(shown) && shown > 0.0f) {
+          const float lift = std::clamp(1.4f * glowFogDisplayLevel() / shown, 1.0f, 8.0f);
+          m_glowFog.layerLift = 1.0f + (lift - 1.0f) * std::min(m_glowFog.maxShare / whole, 1.0f);
+        }
+      }
+    }
     constants.indirectHazeWeight = 1.0f;
     if (!m_argsCleared) {
       ctx.clearBuffer(m_argsBuffer, 0, m_argsBuffer->info().size, 0);
@@ -868,11 +1009,20 @@ namespace dxvk {
       s_flashOn = flash.active;
     }
 
+    Vector3 sunColor;
+    float sunColorAmount = 0.0f;
+    gameLightColor("__sky.sunLight", sunColor, sunColorAmount);
+
     for (uint32_t i = 0; i < std::size(m_impl->lights); ++i) {
       const numos::EmittedLight& emitted = outputs.lights[i];
       RtLight*& slot = m_impl->lights[i];
-      const Vector3 radiance(std::max(emitted.radiance.x * invScale, 0.0f), std::max(emitted.radiance.y * invScale, 0.0f),
-                             std::max(emitted.radiance.z * invScale, 0.0f));
+      Vector3 radiance(std::max(emitted.radiance.x * invScale, 0.0f), std::max(emitted.radiance.y * invScale, 0.0f),
+                       std::max(emitted.radiance.z * invScale, 0.0f));
+      if (i == numos::FrameOutputs::kSunLight && sunColorAmount > 0.0f) {
+        // As bright as before, on surfaces only: the sky, the clouds and the haze have the sun's own colour.
+        const float luminance = 0.2126f * radiance.x + 0.7152f * radiance.y + 0.0722f * radiance.z;
+        radiance = radiance * (1.0f - sunColorAmount) + sunColor * (luminance * sunColorAmount);
+      }
 
       if (logLights() && i != numos::FrameOutputs::kLightningLight && (emitted.active || m_impl->lights[i] != nullptr)) {
         const bool sun = i == numos::FrameOutputs::kSunLight;

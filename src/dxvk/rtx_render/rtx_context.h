@@ -275,6 +275,10 @@ namespace dxvk {
       perf::GpuWork m_previous;
     };
 
+    // Leaves the render pass of the game's draws, if one is open, so that a memory barrier can follow.
+    // The next draw opens it again.
+    void suspendRenderPass() { spillRenderPass(true); }
+
     // This frame's feature mask, computed once right after updateRaytraceArgsConstantBuffer. The slim
     // selectors of the G-buffer, direct and indirect passes read it (rtx_fork_frame_features.h).
     const RtFrameFeatures& getFrameFeatures() const { return m_frameFeatures; }

@@ -42,6 +42,7 @@
 #include <rtx_shaders/raster_particles_tagged_gather.h>
 #include <rtx_shaders/raster_particles_tagged_vertex.h>
 #include <rtx_shaders/raster_particles_tagged_fragment.h>
+#include <rtx_shaders/raster_particles_host_composite.h>
 
 // The composite's air inputs besides the far field, for rasterParticleAir (raster_particles_light.slangh) and the host
 // particles' per-pixel air (raster_particles_host_air.slangh).
@@ -118,7 +119,7 @@ namespace dxvk {
         STRUCTURED_BUFFER(RASTER_PARTICLES_BINDING_TARGET_COUNTS)
       END_PARAMETER()
 
-      INTERFACE_OUTPUT_SLOTS(7);
+      INTERFACE_OUTPUT_SLOTS(8);
     };
 
     class RasterParticlesFragmentShader : public ManagedShader {
@@ -131,9 +132,10 @@ namespace dxvk {
         TEXTURE2D(RASTER_PARTICLES_BINDING_SHARED_FLAGS)
         TEXTURE2D(RASTER_PARTICLES_BINDING_PRIMARY_SURFACE_FLAGS)
         TEXTURE2D(RASTER_PARTICLES_BINDING_ATMOSPHERE_FOREGROUND)
+        SAMPLER2D(RASTER_PARTICLES_BINDING_PICTURE)
       END_PARAMETER()
 
-      INTERFACE_INPUT_SLOTS(7);
+      INTERFACE_INPUT_SLOTS(8);
       INTERFACE_OUTPUT_SLOTS(1);
     };
 
@@ -247,6 +249,15 @@ namespace dxvk {
 
       INTERFACE_INPUT_SLOTS(9);
       INTERFACE_OUTPUT_SLOTS(1);
+    };
+
+    class RasterParticlesHostCompositeShader : public ManagedShader {
+      SHADER_SOURCE(RasterParticlesHostCompositeShader, VK_SHADER_STAGE_COMPUTE_BIT, raster_particles_host_composite)
+
+      BEGIN_PARAMETER()
+        TEXTURE2D(RASTER_PARTICLES_BINDING_HOST_LAYER)
+        RW_TEXTURE2D(RASTER_PARTICLES_BINDING_HOST_OUTPUT)
+      END_PARAMETER()
     };
 
     // Per-frame limits of host particle batches. Batches over them are dropped and counted.
@@ -388,7 +399,8 @@ namespace dxvk {
                                            DxvkMemoryStats::Category::RTXBuffer, name);
     }
 
-    void setupRasterState(RtxContext& ctx, const Resources::Resource& output) {
+    // transmittanceInAlpha: the target's alpha collects what the particles let through, instead of staying as it is.
+    void setupRasterState(RtxContext& ctx, const Resources::Resource& output, bool transmittanceInAlpha = false) {
       DxvkInputAssemblyState iaState;
       iaState.primitiveTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
       iaState.primitiveRestart = VK_FALSE;
@@ -440,7 +452,7 @@ namespace dxvk {
       blendMode.colorDstFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
       blendMode.colorBlendOp = VK_BLEND_OP_ADD;
       blendMode.alphaSrcFactor = VK_BLEND_FACTOR_ZERO;
-      blendMode.alphaDstFactor = VK_BLEND_FACTOR_ONE;
+      blendMode.alphaDstFactor = transmittanceInAlpha ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
       blendMode.alphaBlendOp = VK_BLEND_OP_ADD;
       blendMode.writeMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
       ctx.setBlendMode(0, blendMode);
@@ -584,6 +596,17 @@ namespace dxvk {
     snowAmount *= scale;
   }
 
+  // The colour of a snow flake. The sky may be shown in another colour than its light has (rtx.skyProvider.displayGain).
+  // Flakes lit by that light stand out in the wrong hue beside such a sky, so they go half the way with it.
+  static Vector4 snowColor(float brightness, float opacity) {
+    const Vector3 gain = RtxNumos::displayGain();
+    const float top = std::max({ gain.x, gain.y, gain.z, 1e-3f });
+    const auto part = [&](float own, float shown) {
+      return own * brightness * (0.5f + 0.5f * std::clamp(shown / top, 0.0f, 1.0f));
+    };
+    return Vector4(part(0.92f, gain.x), part(0.93f, gain.y), part(0.96f, gain.z), opacity);
+  }
+
   void RtxRasterParticles::syncPrecipitationEmitter(uint64_t id, bool isSnow, float amount, const Vector3& windMeters) {
     Emitter* emitter = findEmitter(id);
     if (emitter == nullptr) {
@@ -602,6 +625,7 @@ namespace dxvk {
     const Vector3 b = cross(up, a);
 
     EmitterDesc& d = emitter->desc;
+    const uint32_t lastWrap = d.flags & RASTER_PARTICLES_FLAG_WRAP;
     d = EmitterDesc {};
     d.shape = RASTER_PARTICLES_SHAPE_CAMERA_VOLUME;
     for (int r = 0; r < 3; ++r) {
@@ -623,15 +647,17 @@ namespace dxvk {
       d.lifetimeMin = d.lifetimeMax = 2.0f * d.extentMeters.z / speed + 0.5f;
       d.velocity = up * -speed + windMeters;
       d.speed = 0.06f * speed;
-      d.sizeStart = d.sizeEnd = 0.012f;
+      d.sizeStart = d.sizeEnd = rainDropSize();
       d.sizeJitter = 0.3f;
       d.stretchSeconds = rainStreakSeconds();
       d.colorStart = d.colorEnd = Vector4(0.75f, 0.78f, 0.82f, rainOpacity());
       d.softDistance = 0.2f;
       d.backgroundLight = backgroundLight();
+    } else if (GameSnow gameSnow; readGameSnow(gameSnow)) {
+      describeGameSnow(gameSnow, up, windMeters, d);
     } else {
       d.facing = RASTER_PARTICLES_FACING_CAMERA;
-      d.flags |= RASTER_PARTICLES_FLAG_DIFFUSE_LIGHT;
+      d.flags |= RASTER_PARTICLES_FLAG_DIFFUSE_LIGHT | (snowClumps() ? RASTER_PARTICLES_FLAG_FLAKE : 0);
       d.seed = 15838u;
       d.maxParticles = 32768;
       d.extentMeters = Vector3(12.0f, 12.0f, 6.0f);
@@ -644,10 +670,86 @@ namespace dxvk {
       d.turbulence = 0.8f;
       d.sizeStart = d.sizeEnd = 0.03f;
       d.sizeJitter = 0.5f;
-      d.colorStart = d.colorEnd = Vector4(0.92f, 0.93f, 0.96f, snowOpacity());
+      d.colorStart = d.colorEnd = snowColor(1.0f, snowOpacity());
       d.softDistance = 0.2f;
     }
     emitter->enabled = amount > 0.0f;
+    // The two kinds of volume keep their particles differently.
+    if ((d.flags & RASTER_PARTICLES_FLAG_WRAP) != lastWrap) {
+      emitter->pendingReset = true;
+      emitter->prewarm = true;
+    }
+  }
+
+  bool RtxRasterParticles::readGameSnow(GameSnow& snow) {
+    const auto& store = fork_game_state::GameStateStore::get();
+    std::string value;
+    if (!store.tryGet("__precip.snow", value) ||
+        std::sscanf(value.c_str(), "%f %f %f %f", &snow.density, &snow.widthMeters, &snow.fallSpeed, &snow.boxMeters) != 4 ||
+        !std::isfinite(snow.density) || !std::isfinite(snow.widthMeters) || !std::isfinite(snow.fallSpeed) || !std::isfinite(snow.boxMeters) ||
+        snow.density < 0.0f || snow.widthMeters <= 0.0f || snow.boxMeters <= 0.0f) {
+      return false;
+    }
+    if (!store.tryGet("__precip.snowSwirl", value) ||
+        std::sscanf(value.c_str(), "%f %f %f", &snow.swirlMinMeters, &snow.swirlMaxMeters, &snow.swirlDegreesPerSecond) != 3 ||
+        !std::isfinite(snow.swirlMinMeters) || !std::isfinite(snow.swirlMaxMeters) || !std::isfinite(snow.swirlDegreesPerSecond)) {
+      snow.swirlMinMeters = snow.swirlMaxMeters = snow.swirlDegreesPerSecond = 0.0f;
+    }
+    unsigned long long hash = 0;
+    if (store.tryGet("__precip.snowPicture", value) &&
+        std::sscanf(value.c_str(), "%llx %u %u", &hash, &snow.pictureColumns, &snow.pictureRows) == 3) {
+      snow.picture = hash;
+    }
+    snow.pictureColumns = std::clamp(snow.pictureColumns, 1u, 255u);
+    snow.pictureRows = std::clamp(snow.pictureRows, 1u, 255u);
+    return true;
+  }
+
+  void RtxRasterParticles::describeGameSnow(const GameSnow& snow, const Vector3& up, const Vector3& windMeters, EmitterDesc& d) {
+    d.facing = RASTER_PARTICLES_FACING_CAMERA;
+    d.flags |= RASTER_PARTICLES_FLAG_DIFFUSE_LIGHT | RASTER_PARTICLES_FLAG_FLAKE | RASTER_PARTICLES_FLAG_WRAP;
+    d.seed = 15838u;
+    d.maxParticles = 32768;
+    const float half = 0.5f * std::clamp(snow.boxMeters * gameSnowReach(), 2.0f, 60.0f);
+    d.extentMeters = Vector3(half, half, half);
+    const double volume = 8.0 * half * half * half;
+    d.population = uint32_t(std::min(double(snow.density) * gameSnowDensity() * volume, double(d.maxParticles)));
+    // Nothing of a wrapped volume outlives its switch-off.
+    d.lifetimeMin = d.lifetimeMax = 0.5f;
+    d.velocity = up * -std::clamp(snow.fallSpeed, 0.0f, 50.0f) + windMeters;
+    d.sizeStart = d.sizeEnd = snow.widthMeters * gameSnowSize();
+    d.sizeJitter = 0.3f;
+    d.sizeSpread = gameSnowSizeSpread();
+    d.colorStart = d.colorEnd = snowColor(gameSnowBrightness(), snowOpacity());
+    d.softDistance = 0.1f;
+    d.faceFadeMeters = 0.15f * half;
+    // Half as high as wide.
+    d.swirl = Vector4(std::max(snow.swirlMinMeters, 0.0f), std::max(snow.swirlMaxMeters, 0.0f),
+                      snow.swirlDegreesPerSecond * (3.14159265f / 180.0f), 0.5f);
+    const DxvkImageView* picture = m_snowPicture.getImageView();
+    if (snow.picture != 0 && picture != nullptr) {
+      d.flags |= RASTER_PARTICLES_FLAG_PICTURE;
+      if (RtxOptions::linearizeSrgbTextures() && TextureUtils::isSRGB(picture->info().format)) {
+        d.flags |= RASTER_PARTICLES_FLAG_PICTURE_LINEAR;
+      }
+      d.pictureColumns = snow.pictureColumns;
+      d.pictureRows = snow.pictureRows;
+    }
+  }
+
+  void RtxRasterParticles::findSnowPicture(RtxContext& ctx, uint64_t hash) {
+    m_snowPicture = TextureRef();
+    if (hash == 0) {
+      return;
+    }
+    // As for a host batch (queueHostBatch).
+    RtxTextureManager& textureManager = ctx.getCommonObjects()->getTextureManager();
+    TextureRef keyed;
+    if (textureManager.findTextureByUniqueKey(size_t(hash), keyed) && keyed.isValid() && keyed.getImageHash() == hash) {
+      uint32_t textureIndex = UINT32_MAX;
+      textureManager.addTexture(keyed, SAMPLER_FEEDBACK_INVALID, false, textureIndex);
+      m_snowPicture = keyed;
+    }
   }
 
   void RtxRasterParticles::createBuffers(RtxContext& ctx, uint32_t budget) {
@@ -778,6 +880,19 @@ namespace dxvk {
     return skyActive && skyUnitsPerKm > 0.0f ? skyUnitsPerKm : 0.0f;
   }
 
+  void RtxRasterParticles::prepareHostLayer(RtxContext& ctx, const VkExtent3D& extent) {
+    if (m_hostLayer.isValid()) {
+      const VkExtent3D& current = m_hostLayer.image->info().extent;
+      if (current.width == extent.width && current.height == extent.height) {
+        return;
+      }
+    }
+    Rc<DxvkContext> dxvkCtx = &ctx;
+    m_hostLayer = Resources::createImageResource(dxvkCtx, "raster host particle layer", { extent.width, extent.height, 1 },
+                                                 VK_FORMAT_R16G16B16A16_SFLOAT, 1, VK_IMAGE_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D, 0,
+                                                 VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+  }
+
   void RtxRasterParticles::drawBatches(RtxContext& ctx, DxvkContextState& contextState, const Resources::RaytracingOutput& rtOutput) {
     std::vector<QueuedHostBatch> batches = std::move(m_hostBatches);
     m_hostBatches.clear();
@@ -785,6 +900,10 @@ namespace dxvk {
     m_hostStatistics.dropped = m_hostDroppedQuads;
     m_hostQueuedQuads = 0;
     m_hostDroppedQuads = 0;
+    const bool pictureBlend = hostPictureBlend();
+    if (!pictureBlend) {
+      m_hostLayer.reset();
+    }
     std::vector<frontend::RasterParticleDraw> tagged = std::move(m_taggedDraws);
     m_taggedDraws.clear();
     m_taggedStatistics = {};
@@ -1000,7 +1119,7 @@ namespace dxvk {
     args.media = vec4(skyActive && !skyHostOverride && !cameraInMedium ? 1.0f : 0.0f, skyRadianceScale > 0.0f ? 1.0f / skyRadianceScale : 0.0f,
                       skyActive ? 1.0f : 0.0f, psrDistanceScale(rtOutput, skyActive != 0, skyUnitsPerKm));
     args.resolution = uvec4 { outputExtent.width, outputExtent.height, renderExtent.width, renderExtent.height };
-    args.counts = uvec4 { vertexCount, uint32_t(debugView()), hideAtViewModel() ? 1u : 0u, 0 };
+    args.counts = uvec4 { vertexCount, uint32_t(debugView()), hideAtViewModel() ? 1u : 0u, pictureBlend ? 1u : 0u };
     float jitter[2] = { 0.0f, 0.0f };
     camera.getJittering(jitter);
     args.exposure = vec4(preExposure, jitter[0], jitter[1], 0.0f);
@@ -1066,7 +1185,16 @@ namespace dxvk {
       ctx.bindResourceView(RASTER_PARTICLES_BINDING_SHARED_FLAGS, rtOutput.m_sharedFlags.view, nullptr);
       ctx.bindResourceView(RASTER_PARTICLES_BINDING_PRIMARY_SURFACE_FLAGS, rtOutput.m_primarySurfaceFlags.view, nullptr);
       ctx.bindResourceView(RASTER_PARTICLES_BINDING_ATMOSPHERE_FOREGROUND, rtOutput.m_atmosphereForeground.view, nullptr);
-      setupRasterState(ctx, rtOutput.m_finalOutput.resource(Resources::AccessType::ReadWrite));
+      if (pictureBlend) {
+        prepareHostLayer(ctx, outputExtent);
+        setupRasterState(ctx, m_hostLayer, true);
+        // Nothing drawn yet: no light, and everything behind it shows.
+        VkClearValue empty = {};
+        empty.color.float32[3] = 1.0f;
+        ctx.clearRenderTarget(m_hostLayer.view, VK_IMAGE_ASPECT_COLOR_BIT, empty);
+      } else {
+        setupRasterState(ctx, rtOutput.m_finalOutput.resource(Resources::AccessType::ReadWrite));
+      }
       const auto drawTagged = [&](uint32_t index) {
         const frontend::RasterParticleDraw& draw = tagged[index];
         const LegacyMaterialData& material = *draw.material;
@@ -1141,6 +1269,14 @@ namespace dxvk {
 
       contextState = stateCopy;
     }
+
+    if (pictureBlend) {
+      ScopedGpuProfileZone(&ctx, "Raster Host Particle Composite");
+      ctx.bindResourceView(RASTER_PARTICLES_BINDING_HOST_LAYER, m_hostLayer.view, nullptr);
+      ctx.bindResourceView(RASTER_PARTICLES_BINDING_HOST_OUTPUT, rtOutput.m_finalOutput.view(Resources::AccessType::ReadWrite), nullptr);
+      ctx.bindShader(VK_SHADER_STAGE_COMPUTE_BIT, RasterParticlesHostCompositeShader::getShader());
+      ctx.dispatch((outputExtent.width + 7) / 8, (outputExtent.height + 7) / 8, 1);
+    }
   }
 
   void RtxRasterParticles::prewarmShaders() {
@@ -1151,6 +1287,7 @@ namespace dxvk {
     RasterParticlesSimulateShader::getShader();
     RasterParticlesSpawnShader::getShader();
     RasterParticlesHostLightShader::getShader();
+    RasterParticlesHostCompositeShader::getShader();
   }
 
   void RtxRasterParticles::dispatch(RtxContext& ctx, DxvkContextState& contextState, const Resources::RaytracingOutput& rtOutput) {
@@ -1165,6 +1302,7 @@ namespace dxvk {
         m_pool.reset(0);
         m_particles[0] = m_particles[1] = nullptr;
         m_counts[0] = m_counts[1] = nullptr;
+        m_snowPicture = TextureRef();
         m_statistics = {};
       }
       return;
@@ -1178,6 +1316,13 @@ namespace dxvk {
     float scale;
     float timeScale;
     updatePrecipitation(ctx, rainAmount, snowAmount, windMeters, scale, timeScale);
+    GameSnow gameSnow;
+    const bool hasGameSnow = readGameSnow(gameSnow);
+    if (hasGameSnow) {
+      // The game's own numbers hold for the moment they are given, so the weather preset's amount does not apply.
+      snowAmount = gameSnow.density > 0.0f ? scale : 0.0f;
+    }
+    findSnowPicture(ctx, hasGameSnow && snowAmount > 0.0f ? gameSnow.picture : 0);
     syncPrecipitationEmitter(kRainEmitterId, false, rainAmount, windMeters);
     syncPrecipitationEmitter(kSnowEmitterId, true, snowAmount, windMeters);
     m_statistics.rain = rainAmount;
@@ -1198,14 +1343,15 @@ namespace dxvk {
       createBuffers(ctx, budgetCount);
     }
 
-    // A camera cut leaves every camera volume empty, so they start again, prewarmed.
+    // A camera cut leaves every camera volume empty, so they start again, prewarmed. A wrapped one only takes its
+    // particles along (RASTER_PARTICLES_FLAG_WRAP).
     const RtCamera& camera = ctx.getSceneManager().getCamera();
     const Vector3 cameraPosition = camera.getPosition();
     const float unitsPerMeter = RtxOptions::getMeterToWorldUnitScale();
     const Vector3 cameraDelta = m_hasCamera ? cameraPosition - m_lastCamera : Vector3(0.0f);
     if (!m_hasCamera || length(cameraDelta) > kCameraCutMeters * unitsPerMeter) {
       for (auto& emitter : m_emitters) {
-        if (emitter.desc.shape == RASTER_PARTICLES_SHAPE_CAMERA_VOLUME) {
+        if (emitter.desc.shape == RASTER_PARTICLES_SHAPE_CAMERA_VOLUME && !(emitter.desc.flags & RASTER_PARTICLES_FLAG_WRAP)) {
           emitter.pendingReset = true;
           emitter.prewarm = true;
         }
@@ -1270,7 +1416,19 @@ namespace dxvk {
         if (emitter.carry < 0.0) {
           emitter.carry = 0.0;
         }
-        if (emitter.prewarm && d.spawnRate > 0.0f) {
+        if (d.flags & RASTER_PARTICLES_FLAG_WRAP) {
+          // Spawns what the volume lacks: all of it at once the first time, outside the spawn budget. The simulate pass drops
+          // what is over the count (misc.z).
+          const uint32_t target = std::min(d.population, emitter.capacity);
+          emitter.population = w.reset ? 0 : std::min(emitter.population, target);
+          w.spawn = target - emitter.population;
+          if (emitter.prewarm) {
+            w.prewarmSeconds = 1.0f;
+            emitter.prewarm = false;
+          } else {
+            requested += w.spawn;
+          }
+        } else if (emitter.prewarm && d.spawnRate > 0.0f) {
           // A lifetime's worth of particles at once, or for a camera volume the share that would still be inside it.
           float residence = 0.5f * (d.lifetimeMin + d.lifetimeMax);
           if (d.shape == RASTER_PARTICLES_SHAPE_CAMERA_VOLUME) {
@@ -1334,7 +1492,7 @@ namespace dxvk {
     const float preExposure = PreExposure::get();
     for (uint32_t i = 0; i < work.size(); ++i) {
       const Work& w = work[i];
-      const Emitter& emitter = *w.emitter;
+      Emitter& emitter = *w.emitter;
       const EmitterDesc& d = emitter.desc;
       RasterParticleEmitterGpu& g = args.emitters[i];
       for (int r = 0; r < 3; ++r) {
@@ -1351,9 +1509,17 @@ namespace dxvk {
       g.size = vec4(d.sizeStart * unitsPerMeter, d.sizeEnd * unitsPerMeter, std::clamp(d.sizeJitter, 0.0f, 1.0f), d.softDistance * unitsPerMeter);
       g.colorStart = toVec4(d.colorStart);
       g.colorEnd = toVec4(d.colorEnd);
-      g.emission = toVec4(d.emission * preExposure, 0.0f);
-      g.state = vec4(w.reset ? 1.0f : 0.0f, w.prewarmSeconds, d.backgroundLight, 0.0f);
-      g.misc = uvec4 { d.seed, w.slot, 0, 0 };
+      g.emission = toVec4(d.emission * preExposure, d.sizeSpread);
+      g.state = vec4(w.reset ? 1.0f : 0.0f, w.prewarmSeconds, d.backgroundLight, d.faceFadeMeters * unitsPerMeter);
+      g.misc = uvec4 { d.seed, w.slot, emitter.enabled ? std::min(d.population, emitter.capacity) : 0, d.pictureColumns | (d.pictureRows << 8) };
+      // The angle is summed up, not speed times the time since the start: another speed would throw every particle to another
+      // place of its ellipse.
+      emitter.swirlAngle = std::fmod(emitter.swirlAngle + d.swirl.z * seconds, 2.0f * 3.14159265f);
+      g.swirl = vec4(d.swirl.x * unitsPerMeter, d.swirl.y * unitsPerMeter, emitter.swirlAngle, d.swirl.w);
+      if (d.flags & RASTER_PARTICLES_FLAG_WRAP) {
+        emitter.population = emitter.enabled ? emitter.population + w.spawn : 0;
+        emitter.quietFrames = w.spawn ? 0 : emitter.quietFrames + 1;
+      }
       poolEnd = std::max(poolEnd, emitter.offset + emitter.capacity);
       spawns += w.spawn;
     }
@@ -1391,7 +1557,7 @@ namespace dxvk {
     ctx.getCommonObjects()->metaNumos().bindCompositeResources(ctx, skyActive, skyUnitsPerKm, skyRadianceScale,
                                                                skyHostOverride, skyCloudsValid);
     const bool cameraInMedium = rtOutput.m_raytraceArgs.startInMediumMaterialIndex != SURFACE_INDEX_INVALID;
-    args.flags = uvec4 { uint32_t(debugView()), hideAtViewModel() ? 1u : 0u, skyHostOverride, 0 };
+    args.flags = uvec4 { uint32_t(debugView()), hideAtViewModel() ? 1u : 0u, skyHostOverride, rainSeesFog() ? 1u : 0u };
     float jitter[2] = { 0.0f, 0.0f };
     camera.getJittering(jitter);
     args.jitter = vec4(jitter[0], jitter[1], 0.0f, 0.0f);
@@ -1446,6 +1612,9 @@ namespace dxvk {
       ctx.bindResourceView(RASTER_PARTICLES_BINDING_PRIMARY_SURFACE_FLAGS, rtOutput.m_primarySurfaceFlags.view, nullptr);
       ctx.bindResourceView(RASTER_PARTICLES_BINDING_ATMOSPHERE_FOREGROUND, rtOutput.m_atmosphereForeground.view, nullptr);
       setupRasterState(ctx, rtOutput.m_finalOutput.resource(Resources::AccessType::ReadWrite));
+      ctx.bindResourceView(RASTER_PARTICLES_BINDING_PICTURE, Rc<DxvkImageView>(m_snowPicture.getImageView()), nullptr);
+      ctx.bindResourceSampler(RASTER_PARTICLES_BINDING_PICTURE, ctx.getResourceManager().getSampler(
+        VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE));
       ctx.bindShader(VK_SHADER_STAGE_VERTEX_BIT, RasterParticlesVertexShader::getShader());
       ctx.bindShader(VK_SHADER_STAGE_FRAGMENT_BIT, RasterParticlesFragmentShader::getShader());
       ctx.draw(poolEnd * 6, 1, 0, 0);
@@ -1460,7 +1629,13 @@ namespace dxvk {
       const uint32_t* counts = reinterpret_cast<const uint32_t*>(m_statisticsHost->mapPtr(((frameId + 1) % kStatisticsFrames) * kCounterBytes));
       uint32_t live = 0;
       for (const Work& w : work) {
-        live += std::min(counts[w.slot], w.emitter->capacity);
+        const uint32_t count = std::min(counts[w.slot], w.emitter->capacity);
+        live += count;
+        // A frame whose shaders were not ready made nothing, so a wrapped volume's count is taken from the GPU once the
+        // copies are of frames since its last spawn. What is missing then is spawned.
+        if ((w.emitter->desc.flags & RASTER_PARTICLES_FLAG_WRAP) && w.emitter->quietFrames > 2 * kStatisticsFrames) {
+          w.emitter->population = count;
+        }
       }
       m_statistics.live = live;
       m_statistics.dropped = counts[RASTER_PARTICLES_COUNTER_DROPPED] + dropped;
@@ -1482,6 +1657,7 @@ namespace dxvk {
     ImGui::Text("Host particle batches: %u, quads: %u", m_hostStatistics.batches, m_hostStatistics.quads);
     ImGui::Text("Host batches waiting for a texture: %u, quads over the limit: %u", m_hostStatistics.waiting,
                 m_hostStatistics.dropped);
+    RemixGui::Checkbox("Blend Host Particles on the Picture's Scale", &hostPictureBlendObject());
 
     static const char* kTaggedModes[] = { "Path Traced", "Automatic", "Rasterize All" };
     int taggedMode = std::clamp(taggedParticles(), 0, 2);
@@ -1528,11 +1704,19 @@ namespace dxvk {
       RemixGui::DragFloat("Snow", &snowObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::Checkbox("Shelter", &shelterObject());
       RemixGui::DragFloat("Rain Drops per Second", &rainSpawnRateObject(), 100.0f, 0.0f, 500000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::DragFloat("Rain Streak Width (m)", &rainDropSizeObject(), 0.0005f, 0.001f, 0.1f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::Checkbox("Rain Shows the Fog behind It", &rainSeesFogObject());
       RemixGui::DragFloat("Rain Opacity", &rainOpacityObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Rain Speed (m/s)", &rainSpeedObject(), 0.1f, 0.0f, 50.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Rain Streak Length (s)", &rainStreakSecondsObject(), 0.001f, 0.0f, 0.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Snow Flakes per Second", &snowSpawnRateObject(), 10.0f, 0.0f, 500000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Snow Opacity", &snowOpacityObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::Checkbox("Snow Flakes as Turning Clumps", &snowClumpsObject());
+      RemixGui::DragFloat("Game Snow Density", &gameSnowDensityObject(), 0.01f, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::DragFloat("Game Snow Flake Size", &gameSnowSizeObject(), 0.01f, 0.1f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::DragFloat("Game Snow Size Spread", &gameSnowSizeSpreadObject(), 0.01f, 0.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::DragFloat("Game Snow Reach", &gameSnowReachObject(), 0.01f, 0.25f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::DragFloat("Game Snow Brightness", &gameSnowBrightnessObject(), 0.01f, 0.0f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
     }
 
     if (RemixGui::CollapsingHeader("Look")) {

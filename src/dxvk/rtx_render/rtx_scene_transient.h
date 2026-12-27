@@ -53,6 +53,8 @@ namespace dxvk {
       uint32_t kept = 0, moved = 0, posed = 0, built = 0, unseenKept = 0, collected = 0, declined = 0;
       // rtx.wind.retainedUpdate: only the wind changed; the vertices were moved and the BLAS refit, the entry kept.
       uint32_t wind = 0;
+      // rtx.hostImport.keepBlasOnContentRefresh: draws of a refreshed mesh whose shape stayed, also counted in kept or moved.
+      uint32_t content = 0;
       // built, by reason: new entry, moved but not a plain main-camera instance (full update), description changed
       // (descriptionHash), assets changed (mesh refreshed or material), blocked frame (texture cache, translation, mods).
       uint32_t builtNew = 0, builtMovedFull = 0, builtDescription = 0, builtAssets = 0, builtBlocked = 0;
@@ -119,6 +121,10 @@ namespace dxvk {
                const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef);
     void keep(Entry& entry, bool frontendResolved);
     bool updateWind(Entry& entry, const ExternalDrawState& state, uint32_t frame);
+    // Whether the entry now has the draw's version of its mesh, because the refreshes since its last draw changed colors
+    // or texture coordinates at most (rtx.hostImport.keepBlasOnContentRefresh). The draw then counts as unchanged.
+    bool updateContent(const Rc<DxvkContext>& ctx, Entry& entry, const ExternalDrawState& state,
+                       const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef, uint32_t frame);
     void release(Entry& entry);
     void erase(uint64_t id);
     bool assetsCurrent(const Entry& entry, const ExternalDrawState& state,

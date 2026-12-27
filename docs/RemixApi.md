@@ -597,8 +597,8 @@ upload it in the layout the material reads, or give it its encoding at upload
 typedef struct remixapi_MaterialInfoDielectricSpecularEXT {
   remixapi_StructType sType;         // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT
   void*               pNext;
-  uint32_t            bodySize;      // 24 for revisions 1 and 2
-  uint32_t            revision;      // 2
+  uint32_t            bodySize;      // 24 for revisions 1 to 3
+  uint32_t            revision;      // 3
   remixapi_Float3D    dielectricSpecular;
   uint32_t            flags;         // REMIXAPI_DIELECTRIC_SPECULAR_FLAG_*; 0 in revision 1
 } remixapi_MaterialInfoDielectricSpecularEXT;
@@ -621,7 +621,7 @@ almost none.
 - Applied while `rtx.hostImport.enableMaterialDielectricSpecular` is on
   (default off). A host that sends the struct turns the option on itself.
 - `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...)` reports
-  revision 2 (revision 1 without the flag below). A flat struct; the bridge
+  revision 3 (1 without the flags below, 2 with the first of them). A flat struct; the bridge
   carries it as bytes.
 - The value folds into the material's content hash only when it is set, so the
   keys of materials without it are unchanged.
@@ -638,6 +638,13 @@ almost none.
   `rtx.hostImport.enableDielectricSpecularDirectOnly` is also on (default
   off). Sampled reflections reused by ReSTIR GI are evaluated with the full
   F0. `QueryStructSupport` reports revision 2.
+- Revision 3 (1.22), `REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA`:
+  F0 is `dielectricSpecular` times the alpha of the material's normal texture,
+  where many older engines keep their specular level. It needs no second texture
+  but the texture has to keep its alpha, so pass it as authored, for example with
+  `REMIXAPI_TEXTURE_ENCODING_NORMAL_TANGENT_XY`. Without a normal texture, or with
+  one that has no alpha, the F0 is `dielectricSpecular`. An older runtime ignores
+  the flag.
 
 ---
 
@@ -832,6 +839,197 @@ texture layers per ray hit, as a terrain shader blends them. The header comment 
 `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT)`
 returns 1. The 32-bit bridge forwards every field for clients of 1.5 or later, and `rtx.apiRecord` records it. The
 GPU layout is in [SurfaceMaterialExtension.md](../documentation/SurfaceMaterialExtension.md), "Entry T".
+
+### Cover layer (1.22)
+
+```c
+#define REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA 0x1u  // the vertex alpha scales how far the surface faces up
+
+typedef struct remixapi_MaterialInfoCoverEXT {  // flat, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT (0x4E561010)
+  remixapi_StructType  sType;
+  void*                pNext;
+  uint32_t             bodySize;      // 216
+  uint32_t             revision;      // 1
+  uint32_t             flags;         // REMIXAPI_MATERIAL_COVER_FLAG_*
+  float                roughness;     // the cover's, 0 to 1
+  remixapi_TextureSlot albedo, normal, detailNormal, noise;
+  float                tint[3];       // gamma; all zero means (1, 1, 1)
+  float                threshold;     // the facing from which the cover lies
+  float                up[3];         // all zero means the scene's up
+  float                noiseAmount;   // how much facing the noise takes away
+  float                axisU[3];      // world direction of u, times the noise tiles per world unit
+  float                edge;          // the range over which the cover fades in, 0 or more
+  float                axisV[3];      // the same for v
+  float                textureScale;  // tiles of albedo and normal per noise tile; 0 means 1
+  float                detailScale;   // tiles of the detail normal per noise tile; 0 means 1
+  float                vertexAlphaShift;  // how much more (above 0.5) or less facing the vertex alpha adds; 0 = none
+} remixapi_MaterialInfoCoverEXT;
+```
+
+Snow, moss, dust, ash or sand that settled on a surface from above. Many engines lay it on in the shader instead of
+in the mesh or its textures: wherever the surface faces up, a second set of textures is projected down on it in
+world space. Chain the struct on a `remixapi_MaterialInfo` that carries `remixapi_MaterialInfoOpaqueEXT`, and the
+runtime does the same per hit, with no second mesh and no baked texture. Check
+`QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT)` first; a
+runtime without the struct draws the material without its cover.
+
+**The rule.** At every hit:
+
+```
+facing   = dot(shading normal, up) * (vertex alpha with VERTEX_ALPHA, otherwise 1)
+         + vertexAlphaShift * (vertex alpha - 0.5)
+uv       = (dot(position, axisU), dot(position, axisV))
+weight   = facing - threshold - noiseAmount * noise(uv)
+coverage = smoothstep(clamp(weight / edge + 0.5, 0, 1))
+```
+
+The shading normal is the material's own, with its normal map and its terrain layers, so a cover also settles on the ledges
+that only the normal map has. `threshold` is a cosine: 0.5 lets the cover lie on slopes of up to 60 degrees.
+`noiseAmount` breaks up its border. An `edge` of 0 gives a hard border.
+The vertex alpha can keep the cover off painted parts of a mesh in two ways: the flag `VERTEX_ALPHA` multiplies the
+facing by it, `vertexAlphaShift` moves the facing up or down with it. A mesh without vertex colors has an alpha of 1.
+
+**What it covers.** Where the coverage is 1 the cover's albedo, normal and roughness replace the material's, and in
+between they blend. The albedo is `albedo(uv * textureScale) * tint`, or `tint` alone without a texture. The normal
+is `normal(uv * textureScale)` combined with `detailNormal(uv * detailScale)`, laid around the mesh's normal, not
+around the normal map's, since a cover fills the small relief under it. Without both normal textures the surface
+keeps its own shading normal. The cover is a dielectric (F0 0.04) that hides a metal, the detail and masked layers, and the
+emission under it, and a clear coat while the energy-conserving BSDF shades the material. A material that multiplies its albedo by the vertex color does so with the cover on it. The
+opacity, the height, the subsurface inputs, a fuzz and a clear coat of the legacy BSDF stay the material's own.
+
+**World space.** `position` is the absolute world position in the host's units, so the pattern runs on from one mesh
+to the next, is the same for an instanced object and one drawn alone, and slides over an object that moves. With a
+[render origin](RemixApi-Performance.md) (`__mcrtx.world_origin.*` or `DrawRetainedInstances`) the runtime adds the
+origin back, so the pattern stays where it is when the origin moves, and keeps its precision far from the world's
+center. For a projection from straight above in a z-up world with `n` noise tiles per unit, `axisU` is `(n, 0, 0)`
+and `axisV` is `(0, n, 0)`. The X and Y of the normal textures run along `axisU` and `axisV`. The mip levels come from
+the ray's footprint on the surface. The textures always repeat.
+
+**Cost.** A material without a cover reads nothing new. A hit the cover does not reach reads the cover's 64 bytes and
+no texture, one that the noise keeps free reads the noise, and a covered one up to four textures. Bounces read no
+normal textures while the simple shading of secondary hits is on.
+
+**Rules.**
+
+- The cover lies over the terrain layers of `remixapi_MaterialInfoTerrainLayersEXT`. A material that a shader material
+  mod draws with its own layers gets no cover.
+- The textures must exist before `CreateMaterial`, and a material made again replaces its cover. The slots read their
+  textures as those of `remixapi_MaterialInfoMappingEXT` do (`noise` as a scalar slot).
+- A cover that cannot be read returns `INVALID_ARGUMENTS`: a reserved flag, a roughness outside 0 to 1, a negative
+  tint, edge or scale, a value that is not finite, a texture without both axes, a slot that a material
+  description would reject, a body shorter than revision 1, or no `remixapi_MaterialInfoOpaqueEXT` in the chain.
+- Through the bridge for callers of 1.6 or later.
+- `rtx.apiRecord` does not record the cover. The runtime logs a warning once.
+
+### Look of water: translucent animated normals (1.22, 1.16 on the Fallout 4 line)
+
+```c
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY 0x1u
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION           0x2u
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE  0x4u
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER       0x8u   // revision 2
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE 0x10u  // revision 2
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE       0x20u  // revision 2
+#define REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE          0x40u  // revision 3
+
+typedef struct remixapi_MaterialInfoTranslucentAnimatedNormalEXT {
+  remixapi_StructType sType;                    // REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT (0x4E56100C)
+  void*               pNext;
+  uint32_t            bodySize;                 // 40 (revision 1), 64 (revision 2) or 72 (revision 3)
+  uint32_t            revision;                 // 1, 2 or 3
+  uint32_t            flags;                    // REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_*
+  float               normalIntensity;          // [0, 16]
+  float               primaryNormalMotion[2];   // [-16, 16], UV per second
+  float               secondaryNormalMotion[2]; // [-16, 16], UV per second
+  float               secondaryNormalScale;     // [1/64, 64]
+  uint32_t            reserved;                 // 0
+  // Revision 2.
+  float               inScatterColor[3];        // [0, 64] per channel, linear
+  float               reflectionScale;          // [0, 64]
+  float               shoreFadeDepth;           // [0, 65504] world units
+  uint32_t            reserved2;                // 0
+  // Revision 3.
+  float               sparkleStrength;          // [0, 64]
+  float               sparklePower;             // [1, 65504]
+} remixapi_MaterialInfoTranslucentAnimatedNormalEXT;
+```
+
+- Chained to a translucent material (`remixapi_MaterialInfoTranslucentEXT`).
+  It gives the material its own values for settings that are otherwise global,
+  so the water bodies of one scene (a puddle, a creek, the sea) can differ in
+  wave strength, flow and layer scale.
+- Each set flag makes the material use its value instead of the global option:
+
+  | Flag | Fields | Replaces |
+  | :-- | :-- | :-- |
+  | `NORMAL_INTENSITY` | `normalIntensity` | `rtx.translucentMaterial.normalIntensity` |
+  | `MOTION` | `primaryNormalMotion`, `secondaryNormalMotion` | `rtx.translucentMaterial.animatedWaterPrimaryNormalMotion`, `rtx.translucentMaterial.animatedWaterSecondaryNormalMotion` |
+  | `SECONDARY_SCALE` | `secondaryNormalScale` | `rtx.translucentMaterial.animatedWaterSecondaryNormalScale` |
+
+  The value replaces the option; it is not multiplied with it. A field whose
+  flag is clear is ignored, so a zero-initialised struct, or flags 0, renders
+  exactly as without the struct.
+- `normalIntensity` scales the decoded normal of both normal samples, on every
+  surface of the material. The motions and the secondary scale act only where
+  the animated-water path runs: the draw is in the AnimatedWater category and
+  `rtx.translucentMaterial.animatedWaterEnable` is on. The secondary scale, like
+  the option, applies only to materials without sprite sheets.
+- Revision 2 adds the look of the material's thick medium (water). These
+  replace no option: with their flag clear the material renders as before.
+
+  | Flag | Field | Effect |
+  | :-- | :-- | :-- |
+  | `IN_SCATTER` | `inScatterColor` | Every segment a ray travels inside the medium adds `inScatterColor x skyLight x (1 - T)`, `T` being the segment's transmittance, so what the water absorbs from the bed is replaced by scattered light instead of black. `skyLight` is the sky's radiance from above (the sky provider with its clouds, averaged over straight up and four directions at 45 degrees; straight up alone for a dome light or the rasterized sky probe), so it follows time of day and weather and is dark at night and where the scene has no sky. Deep water tends to `inScatterColor x skyLight`. |
+  | `REFLECTION_SCALE` | `reflectionScale` | Multiplies the Fresnel reflectance seen from outside the medium; transmission becomes `1 - F x reflectionScale`, so no energy is created. Above 1 it raises the reflectance at normal incidence (at most to 1) and keeps the curve toward a full mirror at grazing angles; a runtime that only knows [0, 1] takes such a value as 1. Total internal reflection seen from inside stays physical. |
+  | `SHORE_FADE` | `shoreFadeDepth` | Where the first opaque surface below a camera-visible point of the surface (along its inward geometry normal, straight down for water) is closer than `shoreFadeDepth`, the normal map and the reflection fade out with `w = smoothstep(0, shoreFadeDepth, distance)`. The view ray's path through the medium below that point fades its absorption and in-scatter by the same smoothstep of the path's own length. Costs one short ray per camera-visible pixel of the material. A depth of 0 is no fade. |
+
+  The depth is measured along the normal, not the view ray, because game water
+  shaders fade by the depth of the bed below the plane: the band then keeps its
+  width at every view angle instead of shrinking at grazing angles.
+- Revision 3 adds the sparkle some games draw on rippled water (`SPARKLE`,
+  `sparkleStrength`, `sparklePower`): a camera-visible point of the surface
+  whose rippled normal points close to one fixed direction, 8 degrees from
+  straight up, adds
+  `sunLight x sparkleStrength x pow(dot(normal, direction), sparklePower)`.
+  `sunLight` is what a white surface facing the sun would send back, summed
+  over the distant lights, with the sky provider's cloud shadow; a point in
+  shadow has none. It is a look, not a reflection: it depends neither on the
+  view nor on the sun's position, is seen from outside the medium only, lights
+  nothing and does not appear in reflections. The sun's true reflection comes
+  from the path tracer as before. Costs one shadow ray per glinting pixel and
+  distant light. A strength of 0 is no sparkle.
+- The runtime clamps to the ranges above, and a value that is not finite
+  leaves its flag clear. The values reach the GPU as 16-bit floats.
+- `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, ...)` reports
+  revision 3. Shorter bodies (`bodySize` 40 for revision 1, 64 for revision 2)
+  are read as before. Send `bodySize` 72 and `revision` 3 for the revision 3
+  fields; an older runtime reads the part it knows and ignores the rest. A flat
+  struct; the bridge carries it as bytes for clients of 1.6 or later. A runtime
+  that does not know it ignores it, so a host can chain it always and fall back
+  to the global options where `QueryStructSupport` answers 0. Do not test the
+  version number for it: the Fallout 4 line has it from 1.16, this line from 1.22.
+- `rtx.skyProvider.waterLight` (default 1) scales the sky light of every
+  `inScatterColor` at once, for hosts that change it with the weather.
+  `rtx.skyProvider.waterShade` (default 1) is how much of the shade of a roof,
+  a bridge or trees over the surface dims it, for one or two rays per pixel of
+  such water; 0 traces none. Both act on materials with `IN_SCATTER` only.
+- The flagged values fold into the material's content hash; materials without
+  the struct keep their keys. USD materials can set the same values with
+  `inputs:animated_normal_flags`, `inputs:animated_normal_intensity`,
+  `inputs:animated_normal_primary_motion_u` / `_v`,
+  `inputs:animated_normal_secondary_motion_u` / `_v` and
+  `inputs:animated_normal_secondary_scale`, and for revision 2
+  `inputs:in_scatter_color`, `inputs:reflection_scale` and
+  `inputs:shore_fade_depth` (with flags 8, 16 and 32 in
+  `inputs:animated_normal_flags`), and for revision 3
+  `inputs:sparkle_strength` and `inputs:sparkle_power` (flag 64). Values of an
+  earlier revision keep the content hash they had under it.
+- The full translucent surface material record carries them in words 18 to 31
+  (`TranslucentSurfaceMaterial` in `surface_material.h`); a value whose flag is
+  clear is written as 0. The core material record does not carry them. The
+  reflection scale (with the shore fade applied) reaches the later passes
+  through the G-buffer as `baseReflectivity.y = baseReflectivity x scale`.
+- `rtx.apiRecord` does not record it.
 
 ## Meshes
 
@@ -1950,6 +2148,39 @@ remix.CreateLight(&info, &handle);
 - `QueryStructSupport` reports revision 1 on both light functions. The 32-bit
   bridge does not carry it yet.
 
+### Falloff of a light (1.22)
+
+```c
+typedef struct remixapi_LightInfoFalloffEXT {  // flat, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT
+  remixapi_StructType sType;
+  void*               pNext;
+  uint32_t            bodySize;         // 16 for revision 1
+  uint32_t            revision;         // 1
+  float               nearLightLimit;
+  float               reach;            // world units, 0 = no end
+} remixapi_LightInfoFalloffEXT;
+```
+
+Chain this struct on the `remixapi_LightInfo` of a sphere light (`CreateLight`,
+`UpdateLightDefinition`) to shape how its light falls off, next to the lamp and
+far from it. On a light with a gobo it does nothing.
+
+- **`nearLightLimit`**: `rtx.hostCalibration.nearLightLimit` caps what a small
+  round light gives a surface right next to it, with one value for all lights. A
+  value that suits a candle takes several stops off a large fire. This raises the
+  cap for one light, for example to the brightest the game itself shows for the
+  lamp. It is in the units of the option: radiance x pi x radius^2 / distance^2.
+  The larger of the two counts. With the option at 0 (off) it does nothing.
+- **`reach`**: the distance in world units at which the light is gone, for games
+  whose lamps end at a radius of their own. A real lamp never ends, so without
+  it such a lamp colours walls that the game leaves to its room light. The light
+  is multiplied by (1 - (distance / reach)^4)^2: unchanged near the lamp, half as
+  bright at 0.74 x reach. A light out of reach is not sampled. 0 = no end.
+- `CreateLight` returns `INVALID_ARGUMENTS` for a value that is negative or not
+  finite. A struct with a `revision` below 1 or a `bodySize` below 16 is ignored.
+- `QueryStructSupport` reports revision 1 on both light functions. The 32-bit
+  bridge does not carry it yet.
+
 ### `DrawLightInstance`
 
 ```c
@@ -2619,6 +2850,22 @@ texture cache growth is in plugin uploads or fork-side streaming.
 Through the bridge the call waits for the server, and the numbers are those of
 the server's process. Do not call it every frame.
 
+### `remixapi_GetLoadingModCount` (named export)
+
+```c
+uint32_t remixapi_GetLoadingModCount(void);
+```
+
+Returns how many Remix mods are being loaded, or loaded again after one of their files changed. Mods load in the
+background while frames go on, so a host can keep its loading screen up until the count is 0.
+
+- Any thread may call it, and it never waits.
+- Keep presenting while you wait: the runtime takes a finished mod over at the end of a frame.
+- A changed file is seen some frames after it was written, and the count is 0 until then. A host that writes a mod's
+  file waits for the count to rise first, with a time limit.
+- Give the whole wait a time limit too.
+- Look it up by name (`GetProcAddress`). Older runtimes and the 32-bit bridge client do not export it.
+
 ### `remixapi_GetMemoryReport` (named export, 1.20)
 
 ```c
@@ -2706,10 +2953,10 @@ independently of the typed C API.
 | `rtx.atmosphere.*`, `rtx.weather.*` | `SetConfigVariable` | [`RemixSkyAPI.md`](RemixSkyAPI.md) |
 | `__sky.lightningStrike`, `__sky.lightningFromGame` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#lightning-from-the-game-__sky) |
 | `__sky.originalLight`, `__sky.originalFog`, `__sky.originalStops`, `__sky.originalExposureBias` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#the-games-original-sky-__skyoriginallight-__skyoriginalfog-__skyoriginalstops-__skyoriginalexposurebias) |
-| `__sky.settings`, `__sky.exposureBias`, `__sky.nightCompensation` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#live-sky-settings-from-the-game-__skysettings) |
+| `__sky.settings`, `__sky.exposureBias`, `__sky.nightCompensation`, `__sky.exposureRange`, `__sky.openExposure`, `__sky.shadeLight`, `__sky.sunLight` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#live-sky-settings-from-the-game-__skysettings) |
 | `__water.fog` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#under-water-__waterfog) |
 | `__sky.interior`, `__sky.sealed` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#interiors-__skyinterior-__skysealed) |
-| `__precip.scale`, `__precip.wind`, `__precip.timeScale`, `__precip.amount` | `SetGameValue` (read while `rtx.rasterParticles.enable` is on) | [`RemixPrecipAPI.md`](../documentation/RemixPrecipAPI.md) |
+| `__precip.scale`, `__precip.wind`, `__precip.timeScale`, `__precip.amount`, `__precip.snow`, `__precip.snowSwirl`, `__precip.snowPicture` | `SetGameValue` (read while `rtx.rasterParticles.enable` is on) | [`RemixPrecipAPI.md`](../documentation/RemixPrecipAPI.md) |
 | `__mcrtx.world_origin.x/y/z` | `SetGameValue` (read while `rtx.worldOrigin.enable` is on) | [`RemixApi-Migration.md`](RemixApi-Migration.md#49-game-values) |
 | `__grade.saturation`, `__grade.contrast`, `__grade.brightness`, `__grade.tint` | `SetGameValue` (read while `rtx.tonemap.gameGrade` is on) | [`RemixGradeAPI.md`](../documentation/RemixGradeAPI.md) |
 | `__world.id` | `SetGameValue` (read while `rtx.zones.enable` is on) | [`RemixWorldAPI.md`](../documentation/RemixWorldAPI.md) |
@@ -2732,7 +2979,7 @@ The runtime exports `REMIXAPI_VERSION_MAJOR`, `REMIXAPI_VERSION_MINOR`,
 `remixapi_InitializeLibrary` and check the return for
 `REMIXAPI_ERROR_CODE_INCOMPATIBLE_VERSION`.
 
-The API version is 1.21.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.21 append no slot to `remixapi_Interface`; 1.9
+The API version is 1.22.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.22 append no slot to `remixapi_Interface`; 1.9
 appends `SetDistortionVolumes` and 1.17 appends `DrawParticleBatch`. The sType `0x4E561005` is
 reserved for layered materials, which are deferred to a later version; `QueryStructSupport`
 reports revision 0 for it. See "Version numbers shared with the Fallout 4 line" below for 1.14 to 1.16
@@ -2764,8 +3011,8 @@ layouts, revisions and slots mean the same thing on both lines:
   revisions 1 and 2) on both lines.
 - 1.16 is the Fallout 4 line's translucent animated normals
   (`remixapi_MaterialInfoTranslucentAnimatedNormalEXT`, `0x4E56100C`). Dev
-  does not have the struct yet: `QueryStructSupport` reports revision 0 for
-  it, and `0x4E56100C` is reserved, never given to another struct.
+  has the same struct since 1.22, at revision 3. Ask `QueryStructSupport`, not
+  the version number.
 - 1.14 to 1.16 append no interface slot, so a 1.14 to 1.16 caller gets the
   1.9 table.
 - 1.17 is the same on both lines: `DrawParticleBatch` in the slot after
@@ -2781,6 +3028,10 @@ layouts, revisions and slots mean the same thing on both lines:
 - 1.21 is terrain layers (`remixapi_MaterialInfoTerrainLayersEXT`), lenses
   (`remixapi_CameraInfoLensEXT` and two category bits) and the fallback camera
   (`REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`).
+- 1.22 is the cover layer (`remixapi_MaterialInfoCoverEXT`, `0x4E561010`) and the falloff of a light
+  (`remixapi_LightInfoFalloffEXT`, `0x4E561011`), and the category bit `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`
+  (`1u << 31`), which uses up the category bits. The dielectric specular gets revision 3, and
+  `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` comes to this line. It appends no interface slot.
 - The hex tiling bit and the D3D9 texture import flags that dev added as 1.13
   are flags, not slots; the Fallout 4 line's 1.13 was OpenPBR revision 4.
   Hosts detect each feature with `QueryStructSupport`, not by the version

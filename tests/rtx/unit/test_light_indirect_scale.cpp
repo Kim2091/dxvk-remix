@@ -34,7 +34,8 @@
 #include "rtx_render/rtx_remix_api_light.h"
 
 // Tests the bounce light factor of API lights (remixapi_LightInfoIndirectEXT): reading the struct, storing it on the
-// light and packing it into the flag word that the shaders decode.
+// light and packing it into the flag word that the shaders decode. Then the same for their falloff
+// (remixapi_LightInfoFalloffEXT).
 
 namespace dxvk {
   Logger Logger::s_instance("test_light_indirect_scale.log");
@@ -170,6 +171,52 @@ namespace dxvk {
 
       std::cout << "Copy and change: PASSED" << std::endl;
     }
+
+    // Returns the reach of the packed light, like sphereLightCreate in sphere_light.slangh.
+    float packReach(const RtLight& light) {
+      std::array<uint32_t, kLightGPUSize / sizeof(uint32_t)> data = {};
+      size_t offset = 0;
+      light.writeGPUData(reinterpret_cast<unsigned char*>(data.data()), offset, false);
+      require(offset == kLightGPUSize, "A light with a falloff must be exactly kLightGPUSize bytes");
+      return glm::unpackHalf1x16(static_cast<uint16_t>(data[8] & 0xFFFFu));
+    }
+
+    void testFalloff() {
+      remixapi_LightInfoFalloffEXT falloff = {};
+      falloff.sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT;
+      falloff.bodySize = 16;
+      falloff.revision = 1;
+      falloff.nearLightLimit = 40.0f;
+      falloff.reach = 512.0f;
+
+      remixapi_LightInfoIndirectEXT indirect = makeIndirect(0.25f);
+      indirect.pNext = &falloff;
+      require(remix_light::findFalloff(&indirect) == &falloff && remix_light::findIndirect(&indirect) == &indirect,
+              "Both structs must be found in one chain");
+
+      RtLight light = makeSphereLight();
+      require(packReach(light) == 0.0f, "A light without the struct must have no end");
+      const RtLight before = light;
+      require(remix_light::applyFalloff(light, falloff) && packReach(light) == 512.0f, "The reach must be packed");
+      require(!before.isUnchangedBy(light), "A new falloff alone must count as a change");
+      const RtLight copy = light;
+      require(packReach(copy) == 512.0f && light.isUnchangedBy(copy), "A copy must keep the falloff");
+
+      falloff.reach = 1.0e9f;
+      require(remix_light::applyFalloff(light, falloff) && packReach(light) == 65504.0f, "A long reach must stay finite");
+      for (const float bad : { -1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity() }) {
+        remixapi_LightInfoFalloffEXT rejected = falloff;
+        rejected.reach = bad;
+        require(!remix_light::applyFalloff(light, rejected), "A bad reach must be rejected");
+        rejected = falloff;
+        rejected.nearLightLimit = bad;
+        require(!remix_light::applyFalloff(light, rejected), "A bad limit must be rejected");
+      }
+      falloff.bodySize = 8;
+      require(remix_light::findFalloff(&falloff) == nullptr, "A body too small for revision 1 must be ignored");
+
+      std::cout << "Falloff: PASSED" << std::endl;
+    }
   }
 }
 
@@ -185,6 +232,7 @@ int main() {
     dxvk::testApply();
     dxvk::testGpuPacking();
     dxvk::testCopyAndChange();
+    dxvk::testFalloff();
   } catch (const dxvk::DxvkError& error) {
     std::cerr << "TEST FAILED: " << error.message() << std::endl;
     return -1;

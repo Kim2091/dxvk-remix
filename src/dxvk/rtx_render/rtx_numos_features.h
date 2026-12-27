@@ -28,6 +28,7 @@ namespace dxvk {
       SkyFogLutCheck,
       CloudFogShortcut,
       CloudHalfMarch,
+      CloudUnseenTiles,
       Count
     };
 
@@ -57,6 +58,7 @@ namespace dxvk {
       case Feature::SkyFogLutCheck:     return isOn(Feature::SkyFogLut, s) && s.hazeSkyFogLutCheck;
       case Feature::CloudFogShortcut:   return hazeV3 && s.hazeCloudFogShortcut;
       case Feature::CloudHalfMarch:     return s.cloudMarchRate == 4 || (s.cloudMarchRate == 0 && s.cloudMarchHalfAuto);
+      case Feature::CloudUnseenTiles:   return s.cloudSkipUnseenTiles;
       case Feature::Count:              break;
       }
       return false;
@@ -78,6 +80,7 @@ namespace dxvk {
       case Feature::SkyFogLutCheck:     s.hazeSkyFogLutCheck = false; break;
       case Feature::CloudFogShortcut:   s.hazeCloudFogShortcut = false; break;
       case Feature::CloudHalfMarch:     s.cloudMarchRate = 0; s.cloudMarchHalfAuto = false; break;
+      case Feature::CloudUnseenTiles:   s.cloudSkipUnseenTiles = false; break;
       case Feature::Count:              break;
       }
     }
@@ -98,6 +101,7 @@ namespace dxvk {
       case Feature::SkyFogLutCheck:     return "rtx.atmosphere.hazeSkyFogLutCheck";
       case Feature::CloudFogShortcut:   return "rtx.atmosphere.hazeCloudFogShortcut";
       case Feature::CloudHalfMarch:     return "rtx.atmosphere.cloudMarchRate";
+      case Feature::CloudUnseenTiles:   return "rtx.atmosphere.cloudSkipUnseenTiles";
       case Feature::Count:              break;
       }
       return "";
@@ -166,6 +170,9 @@ namespace dxvk {
         visit(fastMarch ? PassId::cloud_render_march_half_fast : PassId::cloud_render_march_half);
         visit(PassId::cloud_render_rebuild_half);
         visit(fastMarch ? PassId::cloud_render_fallback_half_fast : PassId::cloud_render_fallback_half);
+        break;
+      case Feature::CloudUnseenTiles:
+        visit(PassId::cloud_render_tiles);
         break;
       case Feature::Count:
         break;
@@ -241,6 +248,7 @@ namespace dxvk {
       case PassId::cloud_render_rebuild_half:
       case PassId::cloud_render_fallback_half:
       case PassId::cloud_render_fallback_half_fast:
+      case PassId::cloud_render_tiles:
         return true;
       default:
         return false;

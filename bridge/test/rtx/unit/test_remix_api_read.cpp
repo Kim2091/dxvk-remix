@@ -109,7 +109,8 @@ int main(int argc, char * argv[]) {
   READ_DESERIALIZE_COMPARE(pDeserialize, InstanceDescInfo, instDesc);
   READ_DESERIALIZE_COMPARE(pDeserialize, InstanceUpdate, instUpdate);
   if (!readFlatCompare(pDeserialize, pDataBegin + fileSize, expected::matMapping, "remixapi_MaterialInfoMappingEXT") ||
-      !readFlatCompare(pDeserialize, pDataBegin + fileSize, expected::instTint, "remixapi_InstanceTintEXT")) {
+      !readFlatCompare(pDeserialize, pDataBegin + fileSize, expected::instTint, "remixapi_InstanceTintEXT") ||
+      !readFlatCompare(pDeserialize, pDataBegin + fileSize, expected::matCover, "remixapi_MaterialInfoCoverEXT")) {
     delete pDataBegin;
     return 1;
   }

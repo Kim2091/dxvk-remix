@@ -777,6 +777,181 @@ uint opaqueSurfaceMaterialTerrainLayersIndex(OpaqueSurfaceMaterial opaqueSurface
   return extensionIndex + ((flags & SURFACE_MATERIAL_EXTENSION_FLAG_BSDF_ENTRY) != 0 ? 2u : 1u);
 }
 
+// The cover that settled on a material (remixapi_MaterialInfoCoverEXT, documentation/SurfaceMaterialExtension.md, "Entry C").
+
+// Returns the index of the material's cover entry (entry C), which follows its BSDF entry and its terrain layers entries.
+// Returns SURFACE_INDEX_INVALID when the material has none.
+uint opaqueSurfaceMaterialCoverIndex(OpaqueSurfaceMaterial opaqueSurfaceMaterial)
+{
+  const uint extensionIndex = opaqueSurfaceMaterial.subsurfaceMaterialIndex;
+  if (extensionIndex == SURFACE_INDEX_INVALID)
+  {
+    return SURFACE_INDEX_INVALID;
+  }
+  const uint flags = surfaceMaterialExtensions[extensionIndex].data[0].x & 0xFFFFu;
+  if ((flags & SURFACE_MATERIAL_EXTENSION_FLAG_BSDF_ENTRY) == 0 ||
+      (surfaceMaterialExtensions[extensionIndex + 1].data[0].x & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COVER) == 0)
+  {
+    return SURFACE_INDEX_INVALID;
+  }
+  if ((flags & SURFACE_MATERIAL_EXTENSION_FLAG_TERRAIN_LAYERS) == 0)
+  {
+    return extensionIndex + 2u;
+  }
+  return extensionIndex + ((surfaceMaterialExtensions[extensionIndex + 2].data[0].x & TERRAIN_LAYERS_MATERIAL_FLAG_HEIGHTS) != 0 ? 4u : 3u);
+}
+
+// The cover of a material (remixapi_MaterialInfoCoverEXT) at one hit.
+struct OpaqueSurfaceMaterialCover
+{
+  // How much of the surface it hides, 0 to 1. The other values are only set above 0.
+  float coverage;
+  // In the base albedo's space (linear when albedoLinear, gamma otherwise).
+  vec3 albedo;
+  // The world-space normal of the surface with the cover on it.
+  vec3 normal;
+  float roughness;
+};
+
+// Reads the cover in entry C over a surface with the given world-space
+// shading normal. The rule is in remix_c.h. A hit that the cover does not reach reads no texture, and one that the noise
+// keeps free reads only the noise.
+OpaqueSurfaceMaterialCover opaqueSurfaceMaterialLoadCover(
+  uint coverEntryIndex,
+  SurfaceInteraction surfaceInteraction,
+  MinimalRayInteraction minimalRayInteraction,
+  vec3 normal,
+  float vertexAlpha,
+  bool albedoLinear)
+{
+  OpaqueSurfaceMaterialCover cover;
+  cover.coverage = 0.0f;
+  cover.albedo = vec3(0.0f);
+  cover.normal = normal;
+  cover.roughness = 1.0f;
+
+  const MemoryPolymorphicSurfaceMaterial entry = surfaceMaterialExtensions[coverEntryIndex];
+  const uint flags = entry.data[0].x & 0xFFFFu;
+  const float threshold = f16tof32(entry.data[1].y & 0xFFFFu);
+  const float noiseAmount = f16tof32(entry.data[1].y >> 16);
+  const float edge = max(f16tof32(entry.data[1].z & 0xFFFFu), 1e-4f);
+  const vec3 up = vec3(f16tof32(entry.data[1].w >> 16), f16tof32(entry.data[2].x & 0xFFFFu), f16tof32(entry.data[2].x >> 16));
+
+  float facing = dot(normal, up);
+  if ((flags & SURFACE_MATERIAL_COVER_FLAG_VERTEX_ALPHA) != 0)
+  {
+    facing *= vertexAlpha;
+  }
+  facing += f16tof32(entry.data[2].y & 0xFFFFu) * (vertexAlpha - 0.5f);
+  float weight = facing - threshold;
+  if (weight - min(noiseAmount, 0.0f) <= -0.5f * edge)
+  {
+    return cover;
+  }
+
+  // The texture coordinates of the noise, from the absolute world position. The origin's share is wrapped before the
+  // position is added, so the sum keeps the precision of the render position.
+  const vec3 axisU = vec3(asfloat(entry.data[2].z), asfloat(entry.data[2].w), asfloat(entry.data[3].x));
+  const vec3 axisV = vec3(asfloat(entry.data[3].y), asfloat(entry.data[3].z), asfloat(entry.data[3].w));
+  const vec2 originUv = vec2(dot(cb.renderOrigin, axisU), dot(cb.renderOrigin, axisV));
+  const vec2 positionUv = vec2(dot(surfaceInteraction.position, axisU), dot(surfaceInteraction.position, axisV));
+
+  // The footprint of the ray cone on the surface, an ellipse as in computeAnisotropicEllipseAxes, in those texture
+  // coordinates. The long axis stops at 16 times the short one, the most an anisotropic read resolves: a longer one would
+  // only blur.
+  const vec3 surfaceNormal = surfaceInteraction.geometryNormal;
+  const float cosTheta = dot(surfaceNormal, minimalRayInteraction.viewDirection);
+  const vec3 longDirection = safeNormalize(minimalRayInteraction.viewDirection - cosTheta * surfaceNormal, surfaceInteraction.geometryTangent);
+  const vec3 shortDirection = cross(surfaceNormal, longDirection);
+  float footprint = minimalRayInteraction.coneRadius;
+  bool readNormal = true;
+#ifdef INTEGRATE_INDIRECT
+  // As resolveSimplifySecondaryHit does for the material's own textures.
+  footprint *= cb.secondaryGradientScale;
+  readNormal = (cb.secondaryRayFlags & SECONDARY_RAY_FLAG_SIMPLE_SHADING) == 0;
+#endif
+  const float longFootprint = footprint / max(abs(cosTheta), 1.0f / 16.0f);
+  const vec2 gradientX = vec2(dot(longDirection, axisU), dot(longDirection, axisV)) * longFootprint;
+  const vec2 gradientY = vec2(dot(shortDirection, axisU), dot(shortDirection, axisV)) * footprint;
+
+  const uint16_t samplerIndex = uint16_t(entry.data[0].z >> 16);
+  SurfaceInteraction projected = surfaceInteraction;
+
+  vec4 noiseSample = vec4(0.0f);
+  projected.textureCoordinates = frac(originUv) + positionUv;
+  projected.textureGradientX = gradientX;
+  projected.textureGradientY = gradientY;
+  if (surfaceMaterialInteractionTextureReadHelper(uint16_t(entry.data[0].z & 0xFFFFu), samplerIndex, projected, noiseSample))
+  {
+    weight -= noiseAmount * noiseSample.x;
+  }
+  const float ramp = saturate(weight / edge + 0.5f);
+  cover.coverage = ramp * ramp * (3.0f - 2.0f * ramp);
+  if (cover.coverage <= 0.0f)
+  {
+    return cover;
+  }
+
+  cover.roughness = f16tof32(entry.data[1].x >> 16);
+
+  const float textureScale = f16tof32(entry.data[1].z >> 16);
+  projected.textureCoordinates = frac(originUv * textureScale) + positionUv * textureScale;
+  projected.textureGradientX = gradientX * textureScale;
+  projected.textureGradientY = gradientY * textureScale;
+
+  const vec3 tint = vec3(f16tof32(entry.data[0].w & 0xFFFFu), f16tof32(entry.data[0].w >> 16), f16tof32(entry.data[1].x & 0xFFFFu));
+  cover.albedo = albedoLinear ? gammaToLinear(tint) : tint;
+  vec4 albedoSample = vec4(1.0f);
+  if (surfaceMaterialInteractionTextureReadHelper(uint16_t(entry.data[0].x >> 16), samplerIndex, projected, albedoSample))
+  {
+    const bool coverLinear = (flags & SURFACE_MATERIAL_COVER_FLAG_ALBEDO_SRGB) != 0;
+    vec3 sampled = albedoSample.rgb;
+    if (coverLinear != albedoLinear)
+    {
+      sampled = coverLinear ? linearToGamma(sampled) : gammaToLinear(sampled);
+    }
+    cover.albedo *= sampled;
+  }
+
+  if (readNormal)
+  {
+    vec4 normalSample = vec4(0.5f, 0.5f, 1.0f, 1.0f);
+    vec3 coverNormal = vec3(0.0f, 0.0f, 1.0f);
+    const bool normalLoaded = surfaceMaterialInteractionTextureReadHelper(
+      uint16_t(entry.data[0].y & 0xFFFFu), samplerIndex, projected, normalSample);
+    if (normalLoaded)
+    {
+      coverNormal = (flags & SURFACE_MATERIAL_COVER_FLAG_NORMAL_TANGENT_XY) != 0
+        ? unsignedTangentXYToHemisphereDirection(vec2(normalSample.xy), cb.opaqueMaterialArgs.normalIntensity)
+        : unsignedOctahedralToHemisphereDirection(vec2(normalSample.xy), cb.opaqueMaterialArgs.normalIntensity);
+    }
+
+    const float detailScale = f16tof32(entry.data[1].w & 0xFFFFu);
+    projected.textureCoordinates = frac(originUv * detailScale) + positionUv * detailScale;
+    projected.textureGradientX = gradientX * detailScale;
+    projected.textureGradientY = gradientY * detailScale;
+    const bool detailLoaded = surfaceMaterialInteractionTextureReadHelper(
+      uint16_t(entry.data[0].y >> 16), samplerIndex, projected, normalSample);
+    if (detailLoaded)
+    {
+      const vec3 detailNormal = (flags & SURFACE_MATERIAL_COVER_FLAG_DETAIL_TANGENT_XY) != 0
+        ? unsignedTangentXYToHemisphereDirection(vec2(normalSample.xy), cb.opaqueMaterialArgs.normalIntensity)
+        : unsignedOctahedralToHemisphereDirection(vec2(normalSample.xy), cb.opaqueMaterialArgs.normalIntensity);
+      coverNormal = vec3(coverNormal.xy + detailNormal.xy, coverNormal.z * detailNormal.z);
+    }
+
+    if (normalLoaded || detailLoaded)
+    {
+      // Along the projection's axes on the surface, around the normal of the mesh: the cover fills the material's relief.
+      const vec3 slope = safeNormalize(axisU, vec3(0.0f)) * coverNormal.x + safeNormalize(axisV, vec3(0.0f)) * coverNormal.y;
+      const vec3 settled = safeNormalize(surfaceNormal * coverNormal.z + slope - surfaceNormal * dot(surfaceNormal, slope), surfaceNormal);
+      cover.normal = safeNormalize(mix(normal, settled, cover.coverage), normal);
+    }
+  }
+
+  return cover;
+}
+
 // Decodes a layer normal map sample to a tangent-space direction.
 vec3 terrainLayersDecodeNormal(vec4 normalSample, bool rgbTangentSpace, float strength)
 {
@@ -1804,6 +1979,14 @@ void opaqueSurfaceMaterialApplyEmissiveTextureOperations(
   }
 }
 
+// rtx.skyProvider.backdropLayerDistanceMeters: glowing see-through layers this far away are part of the backdrop. They show in
+// its display colours, and nothing lights them.
+bool surfaceIsBackdropLayer(Surface surface, SurfaceInteraction surfaceInteraction)
+{
+  return cb.skyBackdropLayerDistance > 0.0f && surfaceIsBlendedEmitter(surface) &&
+         length(surfaceInteraction.position - cameraGetWorldPosition(cb.camera)) > cb.skyBackdropLayerDistance;
+}
+
 // Returns the emission of a surface whose material has an emissive intensity, from its emissive color: the texel that was
 // read, or the material's constant.
 vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
@@ -1836,7 +2019,12 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
   // A blended layer on a view model follows the exposure through cb.viewModelEmissiveExposureScale (resolve.slangh) and
   // has no cap, like the solid emitters it lies on.
   const bool viewModelLayer = cb.viewModelEmissiveExposureScale > 0.0f && surface.isViewModel;
-  if (cb.emissiveBlendExposureScale > 0.0f && surfaceIsBlendedEmitter(surface) && !viewModelLayer)
+  // A layer of the backdrop shows in its display colours instead (surfaceIsBackdropLayer).
+  if (surfaceIsBackdropLayer(surface, surfaceInteraction))
+  {
+    emissiveRadiance *= cb.skyBackdropLayerGain;
+  }
+  else if (cb.emissiveBlendExposureScale > 0.0f && surfaceIsBlendedEmitter(surface) && !viewModelLayer)
   {
     const float cap = cb.emissiveBlendExposureScale * cb.preExposure;
     if (cb.emissiveBlendsKeepShading)
@@ -2848,54 +3036,6 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     }
   }
 
-#if defined(RAY_TRACING_PRIMARY_RAY)
-  if (cb.debugView == DEBUG_VIEW_RAW_ALBEDO) 
-  {
-    storeInDebugView(getDispatchRaysIndex().xy, albedo.xyz);
-  }
-
-  if (cb.debugView == DEBUG_VIEW_OPAQUE_RAW_ALBEDO_RESOLUTION_CHECKERS) 
-  {
-    storeColorOverlayedWithTextureResolutionCheckersInDebugView(albedo.xyz, opaqueSurfaceMaterial.albedoOpacityTextureIndex, surfaceInteraction);
-  } 
-
-  storeSamplerFeedback(opaqueSurfaceMaterial.samplerFeedbackStamp, surfaceInteraction.textureGradientX, surfaceInteraction.textureGradientY);
-
-#endif
-
-  // The layers' vertex weights read the vertex colour before the texture operations normalize it.
-  const vec4 layerVertexColor = surfaceInteraction.vertexColor;
-  opaqueSurfaceMaterialApplyTextureOperations(opaqueSurfaceMaterial, surface, surfaceInteraction,
-    albedo, opacity, emissiveBlendOverrideInfluence);
-
-  // Note: Gamma correct albedo input (be it from a constant or a texture). Textures using a UNORM format do not have their
-  // sRGB->linear conversion done by the sampler, so we do it here in software. When the albedo comes from a texture that uses
-  // an sRGB VkFormat however, the sampler hardware already linearized it on read, so applying gammaToLinear again would double
-  // linearize it and darken the result. OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_TEXTURE_IS_SRGB (set on the CPU) marks that case.
-  // The albedo constant is always gamma-encoded, so this only skips when the texture was actually the source.
-#if OPAQUE_MATERIAL_SHADER_LAYERS
-  ShaderLayersRelief layersRelief = (ShaderLayersRelief)0;
-  const bool albedoAlreadyLinear =
-    (readsShaderLayers && opaqueSurfaceMaterialApplyShaderLayers(
-      opaqueSurfaceMaterial, surface, surfaceInteraction, layerVertexColor.rgb, worldToTangent, albedo, opacity, layersRelief)) ||
-    (albedoOpacityLoaded && (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_TEXTURE_IS_SRGB));
-#else
-  const bool albedoAlreadyLinear = albedoOpacityLoaded && (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_TEXTURE_IS_SRGB);
-#endif
-  if (!albedoAlreadyLinear)
-  {
-    albedo = gammaToLinear(albedo);
-  }
-
-  // Apply material modifiers/overrides
-  albedo = saturate(albedo * cb.opaqueMaterialArgs.albedoScale + cb.opaqueMaterialArgs.albedoBias);
-  
-  if (cb.opaqueMaterialArgs.enableThinFilmOverride)
-  {
-    // Note: Thickness override is already normalized to the proper 0-1 range by the CPU to match how the albedo texture alpha channel encodes thickness.
-    thinFilmThickness = cb.opaqueMaterialArgs.thinFilmNormalizedThicknessOverride;
-  }
-
   // Load Normal
 
   // The frame normal maps are applied in. View-model surfaces apply them in the view-model camera's world (see
@@ -2989,6 +3129,73 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     }
   }
 
+  // The cover that settled on the material (remixapi_MaterialInfoCoverEXT), under its vertex color.
+  float coverage = 0.0f;
+  float coverRoughness = 1.0f;
+  const uint coverIndex = opaqueSurfaceMaterialCoverIndex(opaqueSurfaceMaterial);
+  if (coverIndex != SURFACE_INDEX_INVALID)
+  {
+    const OpaqueSurfaceMaterialCover cover = opaqueSurfaceMaterialLoadCover(
+      coverIndex, surfaceInteraction, minimalRayInteraction, normal, surfaceInteraction.vertexColor.a,
+      albedoOpacityLoaded && (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_TEXTURE_IS_SRGB) != 0);
+    coverage = cover.coverage;
+    if (coverage > 0.0f)
+    {
+      coverRoughness = cover.roughness;
+      albedo = mix(albedo, cover.albedo, coverage);
+      normal = cover.normal;
+      normalDetail = saturate(1.0f - dot(normal, surfaceInteraction.geometryNormal));
+    }
+  }
+
+#if defined(RAY_TRACING_PRIMARY_RAY)
+  if (cb.debugView == DEBUG_VIEW_RAW_ALBEDO) 
+  {
+    storeInDebugView(getDispatchRaysIndex().xy, albedo.xyz);
+  }
+
+  if (cb.debugView == DEBUG_VIEW_OPAQUE_RAW_ALBEDO_RESOLUTION_CHECKERS) 
+  {
+    storeColorOverlayedWithTextureResolutionCheckersInDebugView(albedo.xyz, opaqueSurfaceMaterial.albedoOpacityTextureIndex, surfaceInteraction);
+  } 
+
+  storeSamplerFeedback(opaqueSurfaceMaterial.samplerFeedbackStamp, surfaceInteraction.textureGradientX, surfaceInteraction.textureGradientY);
+
+#endif
+
+  // The layers' vertex weights read the vertex colour before the texture operations normalize it.
+  const vec4 layerVertexColor = surfaceInteraction.vertexColor;
+  opaqueSurfaceMaterialApplyTextureOperations(opaqueSurfaceMaterial, surface, surfaceInteraction,
+    albedo, opacity, emissiveBlendOverrideInfluence);
+
+  // Note: Gamma correct albedo input (be it from a constant or a texture). Textures using a UNORM format do not have their
+  // sRGB->linear conversion done by the sampler, so we do it here in software. When the albedo comes from a texture that uses
+  // an sRGB VkFormat however, the sampler hardware already linearized it on read, so applying gammaToLinear again would double
+  // linearize it and darken the result. OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_TEXTURE_IS_SRGB (set on the CPU) marks that case.
+  // The albedo constant is always gamma-encoded, so this only skips when the texture was actually the source.
+#if OPAQUE_MATERIAL_SHADER_LAYERS
+  ShaderLayersRelief layersRelief = (ShaderLayersRelief)0;
+  const bool albedoAlreadyLinear =
+    (readsShaderLayers && opaqueSurfaceMaterialApplyShaderLayers(
+      opaqueSurfaceMaterial, surface, surfaceInteraction, layerVertexColor.rgb, worldToTangent, albedo, opacity, layersRelief)) ||
+    (albedoOpacityLoaded && (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_TEXTURE_IS_SRGB));
+#else
+  const bool albedoAlreadyLinear = albedoOpacityLoaded && (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_TEXTURE_IS_SRGB);
+#endif
+  if (!albedoAlreadyLinear)
+  {
+    albedo = gammaToLinear(albedo);
+  }
+
+  // Apply material modifiers/overrides
+  albedo = saturate(albedo * cb.opaqueMaterialArgs.albedoScale + cb.opaqueMaterialArgs.albedoBias);
+  
+  if (cb.opaqueMaterialArgs.enableThinFilmOverride)
+  {
+    // Note: Thickness override is already normalized to the proper 0-1 range by the CPU to match how the albedo texture alpha channel encodes thickness.
+    thinFilmThickness = cb.opaqueMaterialArgs.thinFilmNormalizedThicknessOverride;
+  }
+
 #if OPAQUE_MATERIAL_SHADER_LAYERS
   if (layersRelief.replaced)
   {
@@ -3045,6 +3252,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   // material's own (texel or constant), before the global roughness scale and bias and the masked layer.
   const float coatRampRoughness = roughness;
 #endif
+  roughness = lerp(roughness, coverRoughness, coverage);
   // Apply material modifiers
   const float roughnessScale = cb.opaqueMaterialArgs.roughnessScale * (isHairCardMaterial ? cb.hairCardRoughnessScale : 1.0f);
   roughness = saturate(roughness * roughnessScale + cb.opaqueMaterialArgs.roughnessBias);
@@ -3057,6 +3265,8 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   {
     metallic = metallicSample.x;
   }
+  // A cover is a dielectric.
+  metallic *= 1.0f - coverage;
 
   // The share of a metal-from-specular texel that the gloss band turns into a non-metal.
   float specMetalGlossDielectric = 0.0f;
@@ -3074,7 +3284,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     const float specLow = float(params & 0xFu) / 15.0f;
     const float specHigh = float((params >> 4) & 0xFu) / 15.0f;
     const uint albedoLumMaxCode = (params >> 8) & 0xFu;
-    const float strength = float((params >> 12) & 0xFu) / 15.0f;
+    const float strength = float((params >> 12) & 0xFu) / 15.0f * (1.0f - coverage);
 
     const uint tintBits = uint(opaqueSurfaceMaterial.specularMetalTint);
     const vec3 tint = vec3(
@@ -3124,9 +3334,20 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       subsurfaceMaterialCreate(surfaceMaterialExtensions[opaqueSurfaceMaterial.subsurfaceMaterialIndex]);
     if (extensionMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAGS_SECONDARY_TEXCOORD_LAYERS)
     {
+      const vec3 coveredNormal = normal;
+      const float coveredRoughness = roughness;
+      const float coveredMetallic = metallic;
       opaqueSurfaceMaterialApplySecondaryTexcoordLayers(
         extensionMaterial, opaqueSurfaceMaterial.samplerIndex, surface, surfaceInteraction, layerVertexColor,
         normalWorldToTangent, normalTangentToWorld, materialLodBias, normal, albedo, roughness, metallic);
+      // They lie under the cover.
+      if (coverage > 0.0f)
+      {
+        normal = safeNormalize(mix(normal, coveredNormal, coverage), coveredNormal);
+        albedo = mix(albedo, undarkenedAlbedo, coverage);
+        roughness = lerp(roughness, coveredRoughness, coverage);
+        metallic = lerp(metallic, coveredMetallic, coverage);
+      }
     }
   }
 
@@ -3161,7 +3382,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     if (extensionMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAG_GRAZING_TINT)
     {
       const float normalDotView = saturate(dot(opaqueSurfaceMaterialInteraction.shadingNormal, minimalRayInteraction.viewDirection));
-      const float tint = float(extensionMaterial.pearlescentWeight) *
+      const float tint = float(extensionMaterial.pearlescentWeight) * (1.0f - coverage) *
         pow(1.0f - normalDotView, max(float(extensionMaterial.pearlescentExponent), 0.1f));
       const uint colorBits = uint(extensionMaterial.pearlescentColor);
       const vec3 pearlescentColor = gammaToLinear(vec3(
@@ -3207,6 +3428,8 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
           {
             pixelCoatWeight *= bsdfCoatRoughnessRampFromWord(coatRampRoughness, bsdfEntry.data[1].x & 0xFFFFu);
           }
+          // The coat is under the cover.
+          pixelCoatWeight *= 1.0f - coverage;
           // Quantised as the layer image keeps it, so this hit and later G-buffer reads agree.
           opaqueSurfaceMaterialInteraction.coatData0 = opaqueCoatDataSetWeightAndRoughness(opaqueSurfaceMaterialInteraction.coatData0,
             uint(round(saturate(pixelCoatWeight) * 255.0f)) | (opaqueSurfaceMaterialInteraction.coatData0 & 0xFF00u));
@@ -3228,6 +3451,10 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
           const uvec4 bsdfWords24To31 = surfaceMaterialExtensions[opaqueSurfaceMaterial.subsurfaceMaterialIndex + 1].data[3];
           dielectricBaseReflectivity = calcBt709Luminance(vec3(
             f16tof32(bsdfWords24To31.y & 0xFFFFu), f16tof32(bsdfWords24To31.y >> 16), f16tof32(bsdfWords24To31.z & 0xFFFFu)));
+          if (normalLoaded && (bsdfFlags & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA) != 0)
+          {
+            dielectricBaseReflectivity *= normalSample.a;
+          }
         }
         coatDielectricScale = opaqueCoatCalcDielectricScale(materialCoat, dielectricBaseReflectivity);
         roughness = opaqueCoatCalcBasePerceptualRoughness(materialCoat, roughness);
@@ -3263,8 +3490,8 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     const uint bsdfFlags = surfaceMaterialExtensions[bsdfEntryIndex].data[0].x & 0xFFFFu;
     const uvec4 bsdfWords24To31 = surfaceMaterialExtensions[bsdfEntryIndex].data[3];
 
-    // The material's own dielectric F0, scaled by the specular level of a spec/gloss map. Metal texels keep their
-    // albedo as F0.
+    // The material's own dielectric F0, scaled by the specular level of a spec/gloss map or of the normal texture's
+    // alpha. Metal texels keep their albedo as F0.
     if ((bsdfFlags & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR) != 0)
     {
       vec3 dielectricF0 = vec3(f16tof32(bsdfWords24To31.y & 0xFFFFu), f16tof32(bsdfWords24To31.y >> 16),
@@ -3273,9 +3500,15 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       {
         dielectricF0 *= roughnessSample.x;
       }
+      if (normalLoaded && (bsdfFlags & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA) != 0)
+      {
+        dielectricF0 *= normalSample.a;
+      }
 
       // The specular level of a texel the gloss band took out of the metal is the clean metal's, not the dirt's.
       dielectricF0 = lerp(dielectricF0, vec3(0.04f), specMetalGlossDielectric);
+      // A cover has the standard one too.
+      dielectricF0 = lerp(dielectricF0, vec3(0.04f), coverage);
 #if OPAQUE_MATERIAL_BSDF_LAYERS
       dielectricF0 *= coatDielectricScale;
 #endif
@@ -3363,6 +3596,11 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
     emissiveRadiance = opaqueSurfaceMaterialCalcEmissiveRadiance(opaqueSurfaceMaterial, surface, surfaceInteraction,
       emissiveColor, emissiveColorLoaded, emissiveBlendOverrideInfluence);
+    if (surfaceIsBackdropLayer(surface, surfaceInteraction))
+    {
+      opaqueSurfaceMaterialInteraction.albedo = vec3(0.0f);
+      opaqueSurfaceMaterialInteraction.baseReflectivity = vec3(0.0f);
+    }
   }
 
 #if OPAQUE_MATERIAL_BSDF_LAYERS
@@ -3374,7 +3612,8 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   }
 #endif
 
-  opaqueSurfaceMaterialInteraction.emissiveRadiance = emissiveRadiance;
+  // A cover hides the emission.
+  opaqueSurfaceMaterialInteraction.emissiveRadiance = emissiveRadiance * (1.0f - coverage);
 
   opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction =
     subSurfaceMaterialReadHelper(opaqueSurfaceMaterial.subsurfaceMaterialIndex, surfaceInteraction, opaqueSurfaceMaterial.samplerIndex);
@@ -3399,6 +3638,17 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       minimalRayInteraction
     );
   }
+
+#ifdef RAY_TRACING_PRIMARY_RAY
+  // rtx.hostCalibration.viewerLight: a light from the viewer's side on people. Only what the camera sees gets it, so it
+  // is no light source for anything else.
+  if (cb.viewerLight > 0.0f && surface.isViewerLit)
+  {
+    const float facing = saturate(dot(opaqueSurfaceMaterialInteraction.shadingNormal, minimalRayInteraction.viewDirection));
+    opaqueSurfaceMaterialInteraction.emissiveRadiance +=
+      opaqueSurfaceMaterialInteraction.albedo * (cb.viewerLight * cb.preExposure * facing);
+  }
+#endif
 
   return opaqueSurfaceMaterialInteraction;
 }

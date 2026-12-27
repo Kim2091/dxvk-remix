@@ -117,7 +117,7 @@ namespace dxvk {
     // frame(), and queues its result for takeFeedback (frontend::SceneInterface::buildInstance).
     void buildNow(const Rc<DxvkContext>& ctx, uint64_t handle, ExternalDrawState&& state);
     // The feedback queue of frontend-resolved entries: buildNow's results, and Released for an entry a later build
-    // rejected.
+    // rejected or whose mesh replacement has been read since.
     void takeFeedback(std::vector<frontend::InstanceFeedback>& out);
     // Queues feedback for a description the scene did not build, such as one the input checks rejected.
     void pushFeedback(const frontend::InstanceFeedback& feedback) { m_feedback.push_back(feedback); }
@@ -317,6 +317,9 @@ namespace dxvk {
     uint32_t m_rejected = 0;                      // frontend-resolved entries rejected (total)
     size_t m_frontendEntries = 0;
     std::vector<frontend::InstanceFeedback> m_feedback;
+    // Entries buildNow expanded from a bucket that was not read yet, which holds only the original mesh.
+    std::vector<std::pair<uint64_t, std::shared_ptr<const ReplacementBucket>>> m_unreadExpansions;
+    void releaseReadExpansions();
     bool m_buildingNow = false;                   // buildNow's build: its result is queued by buildNow
     uint64_t m_eventsClearEpoch = ~0ull;          // takeSceneEvents
     uint64_t m_eventsAssetEpoch = ~0ull;
@@ -453,6 +456,12 @@ namespace dxvk {
     // bindless slots stay), and the BLAS is refit on the unchanged-scene path (AccelManager::queueWindRefit).
     // False: nothing was queued (windInPlaceReady was not checked first).
     bool updateWindInPlace(Geometry& geometry, const WindDeformState& wind);
+    // rtx.hostImport.keepBlasOnContentRefresh: whether geometry shared by API draws can take this version of its mesh with
+    // a copy of the vertices alone: the same shape, with other colors or texture coordinates at most.
+    bool contentInPlaceReady(const Geometry& geometry, const RasterGeometry& submesh, uint32_t frame) const;
+    // Gives the geometry this version of its mesh. Another draw of the frame may have done it already.
+    void updateContentInPlace(const Rc<DxvkContext>& ctx, Geometry& geometry,
+                              const std::shared_ptr<const std::vector<RasterGeometry>>& submeshes, size_t index);
     // An in-place update changed what an instance uploads (its surface): the frame takes the full path, which uploads it.
     void notifySceneChanged();
     // Smooth normals and skinning after the geometry was built or its vertices / pose updated (result: build/update).

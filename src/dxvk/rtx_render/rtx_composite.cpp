@@ -31,6 +31,7 @@
 #include "rtx_imgui.h"
 #include "rtx_context.h"
 #include "rtx_options.h"
+#include "rtx_auto_exposure.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_restir_gi_rayquery.h"
 #include "rtx_debug_view.h"
@@ -135,7 +136,7 @@ namespace dxvk {
         TEXTURE2DARRAY(COMPOSITE_BLUE_NOISE_TEXTURE)
         SAMPLER3D(COMPOSITE_VALUE_NOISE_SAMPLER)
         SAMPLER2D(COMPOSITE_SKY_LIGHT_TEXTURE)
-        TEXTURE2D(COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
+        RW_TEXTURE2D(COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
         TEXTURE2D(COMPOSITE_SECONDARY_HIT_DISTANCE_INPUT)
         // Sky provider (NUMOS): cloud composite and aerial perspective.
         CONSTANT_BUFFER(COMPOSITE_SKY_ARGS)
@@ -606,7 +607,47 @@ namespace dxvk {
     ctx->getCommonObjects()->metaNumos().bindCompositeResources(*ctx, compositeArgs.skyProviderActive,
       compositeArgs.skyWorldUnitsPerKm, compositeArgs.skyRadianceScale, compositeArgs.skyHostSkyOverride,
       compositeArgs.skyCloudsValid);
-    compositeArgs.skyIsBackdrop = rtOutput.m_raytraceArgs.backdropIntensity > 0.f;
+    compositeArgs.storeHazeForMeter = DxvkAutoExposure::metersWithoutHaze() ? 1u : 0u;
+    // rtx.skyProvider.visibleToCamera off: the pixels past all geometry show the backdrop, so they get no disks, clouds or air either.
+    const bool skyHidden = compositeArgs.skyProviderActive != 0 && rtOutput.m_raytraceArgs.skyVisibleToCamera == 0;
+    compositeArgs.skyIsBackdrop = rtOutput.m_raytraceArgs.backdropIntensity > 0.f || skyHidden;
+    compositeArgs.skyDisplayLimit = rtOutput.m_raytraceArgs.skyDisplayLimit;
+    compositeArgs.skyDisplayLimitThinHaze = std::clamp(RtxNumos::displayLimitThinHaze(), 0.0f, 1.0f);
+    compositeArgs.skyDisplayGain = rtOutput.m_raytraceArgs.skyDisplayGain;
+    compositeArgs.skyDisplayFloor = rtOutput.m_raytraceArgs.skyDisplayFloor;
+    compositeArgs.skyPalette = rtOutput.m_raytraceArgs.skyPalette;
+    {
+      const RtxNumos::GlowFog& fog = ctx->getCommonObjects()->metaNumos().glowFog();
+      compositeArgs.glowFogMax = fog.maxShare;
+      compositeArgs.glowFogRadiance = { fog.radiance.x, fog.radiance.y, fog.radiance.z };
+      compositeArgs.glowFogStart = fog.start;
+      compositeArgs.glowFogInverseRange = fog.inverseRange;
+      compositeArgs.glowFogPower = fog.power;
+      compositeArgs.glowFogDisplayBlend = fog.displayBlend ? 1u : 0u;
+      compositeArgs.glowFogCutAtMax = fog.cutAtMax ? 1u : 0u;
+      compositeArgs.glowFogNearRadiance = { fog.nearRadiance.x, fog.nearRadiance.y, fog.nearRadiance.z };
+      compositeArgs.glowFogSurfaceLight = fog.surfaceLight;
+      compositeArgs.hazeDisplayBlend = std::clamp(RtxNumos::hazeDisplayBlend(), 0.0f, 1.0f);
+      const float veilRange = RtxNumos::farVeilMeters() * RtxOptions::getMeterToWorldUnitScale();
+      const bool veil = std::isfinite(veilRange) && veilRange > 0.0f;
+      compositeArgs.farVeilInverseRange = veil ? 1.0f / veilRange : 0.0f;
+      compositeArgs.farVeilMax = veil ? std::clamp(RtxNumos::farVeilMax(), 0.0f, 1.0f) : 0.0f;
+      const auto veilColor = [](const Vector3& color) {
+        const auto part = [](float c) { return std::isfinite(c) ? std::clamp(c, 0.0f, 4.0f) : 1.0f; };
+        return vec3 { part(color.x), part(color.y), part(color.z) };
+      };
+      compositeArgs.farVeilNearColor = veilColor(RtxNumos::farVeilNearColor());
+      compositeArgs.farVeilFarColor = veilColor(RtxNumos::farVeilFarColor());
+      const Vector3 veilAir = RtxNumos::farVeilAirColor();
+      const float veilAirMost = std::max({ veilAir.x, veilAir.y, veilAir.z });
+      const bool veilAirKnown = std::isfinite(veilAir.x + veilAir.y + veilAir.z) && std::min({ veilAir.x, veilAir.y, veilAir.z }) >= 0.0f &&
+                                veilAirMost > 1e-3f;
+      compositeArgs.farVeilAirColor = veilAirKnown ? vec3 { veilAir.x / veilAirMost, veilAir.y / veilAirMost, veilAir.z / veilAirMost } : vec3 { 1.0f, 1.0f, 1.0f };
+      compositeArgs.farVeilAirShare = veilAirKnown ? std::min(veilAirMost, 1.0f) : 0.0f;
+      const Vector4 layerFog = RtxNumos::layerFog();
+      compositeArgs.layerFog = { layerFog.x, layerFog.y, layerFog.z, layerFog.w };
+      compositeArgs.layerFogLift = fog.layerLift;
+    }
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool skyAuthored = settings.gameSkyRasterized || compositeArgs.skyProviderActive || compositeArgs.skyIsBackdrop || domeLightArgs.active;
     // The water around the camera lies before every sky.
@@ -616,7 +657,8 @@ namespace dxvk {
       waterFog.has_value() || rtOutput.m_raytraceArgs.startInMediumMaterialIndex != SURFACE_INDEX_INVALID ? 1u : 0u;
     // The upscaler's bias mask: NUMOS's layer share, and the unordered-emissive bits only where the
     // active upscaler's anti-ghost option asks for them (DLSS and ray reconstruction only).
-    compositeArgs.skyWriteBiasMask = ctx->getCommonObjects()->metaNumos().writesUpscalerBiasMask() ? 1u : 0u;
+    compositeArgs.skyWriteBiasMask = ctx->getCommonObjects()->metaNumos().writesUpscalerBiasMask()
+      ? uint32_t(RtxNumos::upscalerSkyMask()) : 0u;
     compositeArgs.skyBiasMaskKeepUnorderedEmissive =
       (RtxOptions::isDLSSEnabled() && ctx->getCommonObjects()->metaDLSS().biasCurrentColorEnabled()) ||
       (RtxOptions::isRayReconstructionEnabled() && rayReconstruction.biasCurrentColorEnabled()) ? 1u : 0u;
@@ -629,7 +671,7 @@ namespace dxvk {
     compositeArgs.previousLensMask = rtOutput.m_raytraceArgs.previousLensMask;
     compositeArgs.lensFeatureMask = rtOutput.m_raytraceArgs.lensFeatureMask;
     compositeArgs.enhanceAlbedo = ctx->useRayReconstruction() && rayReconstruction.enableDetailEnhancement();
-    compositeArgs.writeRayReconstructionHitDistance = ctx->useRayReconstruction() ? 1u : 0u;
+    compositeArgs.writeRayReconstructionHitDistance = !ctx->useRayReconstruction() ? 0u : rayReconstruction.skyGuides() ? 2u : 1u;
     compositeArgs.enableDlssNrVolumetricControlMask = rtOutput.m_raytraceArgs.enableDlssNrVolumetricControlMask;
 
     NrdArgs primaryDirectNrdArgs;
