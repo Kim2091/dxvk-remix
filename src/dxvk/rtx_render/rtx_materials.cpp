@@ -39,6 +39,7 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
     XXH64_hash_t normalTextureHash;
     XXH64_hash_t roughnessTextureHash;
     XXH64_hash_t emissiveTextureHash;
+    XXH64_hash_t heightTextureHash;
     XXH64_hash_t translucentLayerHash;
     float emissiveIntensity;
     float translucentOpacity;
@@ -46,6 +47,9 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
     float translucentMediumDistance;
     float translucentRefractiveIndex;
     float cutoutTransmission;
+    float roughnessConstant;
+    float metallicConstant;
+    float displaceIn;
     std::array<float,3> shaderEmissionColor;
     uint32_t hasShaderEmission;
     uint16_t mirror;
@@ -72,6 +76,7 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
     uint8_t roughnessEncoding;
     uint8_t specularMetalStrength;
     uint8_t skyLitParticle;
+    uint8_t padding[4];
   };
 
   LegacyMaterialIdentityHashData data{};
@@ -82,6 +87,7 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
   data.normalTextureHash = normalTexture.getImageHash();
   data.roughnessTextureHash = roughnessTexture.getImageHash();
   data.emissiveTextureHash = emissiveTexture.getImageHash();
+  data.heightTextureHash = heightTexture.getImageHash();
   data.translucentLayerHash = translucentLayer.getImageHash();
   data.emissiveIntensity = emissiveIntensity;
   data.translucentOpacity = translucentOpacity;
@@ -89,6 +95,9 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
   data.translucentMediumDistance = translucentMediumDistance;
   data.translucentRefractiveIndex = translucentRefractiveIndex;
   data.cutoutTransmission = cutoutTransmission;
+  data.roughnessConstant = roughnessConstant;
+  data.metallicConstant = metallicConstant;
+  data.displaceIn = displaceIn;
   data.shaderEmissionColor = { shaderEmissionColor.x,shaderEmissionColor.y,shaderEmissionColor.z };
   data.hasShaderEmission = hasShaderEmission;
   data.mirror = mirror;
@@ -124,6 +133,7 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
       &LegacyMaterialIdentityHashData::normalTextureHash,
       &LegacyMaterialIdentityHashData::roughnessTextureHash,
       &LegacyMaterialIdentityHashData::emissiveTextureHash,
+      &LegacyMaterialIdentityHashData::heightTextureHash,
       &LegacyMaterialIdentityHashData::translucentLayerHash,
       &LegacyMaterialIdentityHashData::emissiveIntensity,
       &LegacyMaterialIdentityHashData::translucentOpacity,
@@ -131,6 +141,9 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
       &LegacyMaterialIdentityHashData::translucentMediumDistance,
       &LegacyMaterialIdentityHashData::translucentRefractiveIndex,
       &LegacyMaterialIdentityHashData::cutoutTransmission,
+      &LegacyMaterialIdentityHashData::roughnessConstant,
+      &LegacyMaterialIdentityHashData::metallicConstant,
+      &LegacyMaterialIdentityHashData::displaceIn,
       &LegacyMaterialIdentityHashData::shaderEmissionColor,
       &LegacyMaterialIdentityHashData::hasShaderEmission,
       &LegacyMaterialIdentityHashData::mirror,
@@ -156,7 +169,8 @@ XXH64_hash_t LegacyMaterialData::computeIdentityHash() const {
       &LegacyMaterialIdentityHashData::isVertexColorBakedLighting,
       &LegacyMaterialIdentityHashData::roughnessEncoding,
       &LegacyMaterialIdentityHashData::specularMetalStrength,
-      &LegacyMaterialIdentityHashData::skyLitParticle>(data);
+      &LegacyMaterialIdentityHashData::skyLitParticle,
+      &LegacyMaterialIdentityHashData::padding>(data);
 }
 
 // The option values the material records read, captured once per GPU-write batch.
@@ -333,6 +347,17 @@ template<> OpaqueMaterialData LegacyMaterialData::as() const {
     opaqueMat.setSubsurfaceMeasurementDistance(kThinWallDistance);
     opaqueMat.setSubsurfaceSingleScatteringAlbedo(Vector3(cutoutTransmission / total));
     opaqueMat.setSubsurfaceSingleScatteringAlbedoTexture(getColorTexture());
+  }
+  if (roughnessConstant >= 0.f) {
+    opaqueMat.setRoughnessConstant(roughnessConstant);
+  }
+  if (metallicConstant >= 0.f) {
+    opaqueMat.setMetallicConstant(metallicConstant);
+  }
+  if (heightTexture.isValid() && displaceIn > 0.f) {
+    opaqueMat.setHeightTexture(heightTexture);
+    opaqueMat.setDisplaceIn(displaceIn);
+    opaqueMat.setDisplaceOut(0.f);
   }
   if (mirror) {
     // Household mirrors reflect about this share of the light.

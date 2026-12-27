@@ -20,6 +20,7 @@ The record of major Remix Plus changes on the trunk, newest first.
 
 Entry format:
 ```
+
 ### <Title>
 <What changed and why, 1-2 sentences.>
 - Options: added `rtx.x.y` (default off) / removed `rtx.a.b` / default flipped `rtx.c` → true.
@@ -30,7 +31,40 @@ Entry format:
 
 ## 2026-12-26
 
+### Terrain layers read gloss from normal maps that load late
+Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Replacement switches work on objects that are already in the scene
+Turning enhanced assets, meshes, materials or lights off or on (`rtx.enableReplacementAssets`, `rtx.enableReplacementMeshes`, `rtx.enableReplacementMaterials`, `rtx.enableReplacementLights`) did nothing to the objects the scene keeps between frames, such as most of what a Remix API host draws. They went on showing what they were built with. A change of one of these switches now builds them again.
+
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
+
+### Option changes take effect in frames that are not ray traced
+With an API host, option changes were only applied in ray traced frames. At a main menu the Remix menu's hotkey therefore seemed dead, and the menu opened by itself in the next world. Frames without ray tracing apply them now, too.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Long shadow terminator offsets no longer let light through walls
+The shadow terminator offset moves the start of a shadow ray off its triangle. With a long limit (`rtx.shadowTerminator.maxLength`), the start could end up behind the wall in the corner of a room, and the sky behind the wall drew a white line there. The offset can now end in front of the first surface it would pass through.
+- Options: added `rtx.shadowTerminator.stopAtSurfaces` (default off), in Shadow Terminator Fix. It traces one very short ray per pixel whose offset is longer than 5 mm. The cost is not measured yet.
+- Commits: the commit that adds this entry.
+
+### A limit for how far particles fade in front of surfaces
+Particles fade out in front of the surface behind them over a share of the view distance (`rtx.particleSoftnessFactor`, 5 %). At 14 m that is 70 cm, so a fire in front of its logs nearly disappeared. The new option limits that distance, for path traced particles and for those the raster particle pass draws.
+- Options: added `rtx.particleSoftnessMaxMeters` (default 0 = no limit, as before).
+- Commits: the commit that adds this entry.
+
+### The distance limit of mirror rays can end softly
+`rtx.psrMaxDistanceMeters` saves the two extra G-buffer passes on far water, but ended them at one distance, which showed as a line across the water. Between the new start distance and the limit, a falling share of the pixels keeps these rays, chosen anew each frame.
+- Options: added `rtx.psrFadeStartMeters` (default 0 = the hard border as before), in Rendering > PSR.
+- Commits: the commit that adds this entry.
+
+### The About page names every SDK in use
+It named the denoisers only. DLSS, RTXDI, SHaRC, NRC, RTX Character Rendering, RTX IO, Image Scaling and Reflex are there now, with FSR and XeSS.
+- Options: none.
+- Commits: the commit that adds this entry.
 
 ### World-space capture: more draws find their place
 Instanced draws were left as raster and are now ray traced, each instance with vertices of its own. Vertices that a shader hides, such as terrain cut off at the edge of a region, are left out instead of stretching triangles across the scene. Camera-relative draws (`rtx.worldSpaceCapture.relativeClipMatrices`) use the camera of their own draw and stay exact far from the world's origin. The camera can also come from the view and projection transforms (`SetTransform`) that a game or its proxy sets, and weapons and hands with a field of view of their own are placed as view models.
@@ -261,7 +295,209 @@ Some games paint grass, asphalt and roofs with a base colour of only about 0.02,
 - Ground bake: judging ground as a height field seen from above. It added one small strip to the bake.
 - Commits: 3ece05e3ce4, 1954ee1e7e7.
 
+### Additive effects drawn twice blend as their solid draw does
+When a game draws the same object twice in a frame and the second draw is solid, the object takes the blending of that second draw. With `rtx.wboitAdditiveBlending` it kept the mark of an additive effect from the first one. The description of the option now also says that single bright effects get dimmer with it, and that it needs `rtx.enableEmissiveBlendModeTranslation`.
+- Options: only the description of `rtx.wboitAdditiveBlending` changed.
+- Commits: the commit that adds this entry.
+
+### Materials that glow with an intensity of zero take no light sample numbers
+Only surfaces that can emit light take one of the 134,217,727 triangle numbers of the NEE cache. A material with emission turned on and an intensity of 0 still counted as one, so many copies of such a model could leave lamps and signs elsewhere without a number.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-24
+
+### Fix: rolling fog jumped when the world origin moved
+The wisps and banks of the v3 haze (`rtx.atmosphere.hazeRollTurbulence`, `hazeRollPatchiness`) were placed by the position relative to the render origin. Each time a host moved that origin, the whole pattern changed to another one while the player walked. NUMOS now adds the origin (`rtx.worldOrigin.enable`), as the clouds already did, so the fog stays in its place in the world. With `hazeRollFeatureMeters` at 0 the wisps are sized from the fog's visibility, so during a weather change they grow or shrink. They now do that around the camera, not around the world's zero point, so the fog does not race past a player who is far from it.
+- Options: none.
+- Commits: the commit that adds this entry, NUMOS d1d67b2 and d91e4aa.
+
+### The first start compiles only the sky composite it needs
+Every host compiled `composite_sky_provider` at its first start, the slowest shader of the sky module, also with Legacy haze or without the sky module. The startup prewarm now compiles the one variant the haze options ask for, and none while `rtx.skyMode` is not NUMOS.
+- Changing the haze options in the menu compiles the new variant in the background. A variant that is already compiled draws until then. From Legacy to the v3 haze only the Legacy one exists, so the haze stays Legacy until the v3 one is ready, and the log says so. Remix's own volumetrics are already off in that time.
+- Choosing NUMOS in the menu no longer stops the picture: the sky changes once the composite and the NUMOS passes are compiled.
+- Options: none.
+- Presets: nothing to set, because the picture does not change.
+- Measured per pipeline (RTX 5080, cold, median of 3 on a busy PC): the full variants take about 40 s each, the Legacy one 2 s. A first start with Legacy haze or without the sky module therefore saves the full variant, and one with haze lookups compiles one of them instead of two.
+- Commits: the commit that adds this entry.
+
+### Legacy haze has a sky composite of its own
+The sky composite held the code of both hazes, so `rtx.atmosphere.hazeMode` Legacy paid for the v3 haze's registers without using them. `composite_sky_provider_legacy` leaves the v3 haze out. The picture is the same.
+- Options: none.
+- Presets: nothing to set, because the picture does not change.
+- Commits: the commit that adds this entry.
+
+### v3 haze: the sky composite reads the haze lookups
+The sky composite takes its fog from `rtx.atmosphere.hazeFogLightTable` and its wisps from `rtx.atmosphere.hazeRollNoiseTexture` while they are on, and two more options now take effect: `hazeSkyFogLut` looks the fog in front of the sky up in a table made once a frame, and `hazeCloudFogShortcut` gives a cloud far above the fog the sky's fog, so a pixel does not work it out twice.
+- The code sits in two composite variants, `composite_sky_provider_haze_lookups` and `composite_sky_provider_haze_lookups_cloud_fog`. A host that uses none of the four options compiles neither, and its composite is the same as before. When an option is turned on in the menu, its variant compiles in the background and no frame waits for it.
+- Ray traced surfaces and raster particles keep the full calculation. The table is within 0.5 % of it.
+- Options: `rtx.atmosphere.hazeSkyFogLut`, `hazeSkyFogLutSize` (512), `hazeSkyFogLutCheck` and `hazeCloudFogShortcut` take effect. All are off by default and in the developer menu under Atmosphere > Haze > Haze renderer > Speed and smoothness.
+- Presets: not set, for the reasons of the entry on the haze and cloud speed options below.
+- Measured on the Fallout 4 line, not on this trunk (NUMOS viewer, RTX 5080, 1920x1080, a busy card): the composite in dense fog 4.9 → 1.9 ms with the sky fog table and the shortcut, in haze 5.3 → 2.5 ms, and 3.0 → 1.9 ms in fog when the fog light table is on as well. The table's own pass takes about 0.1 ms.
+- Commits: the commit that adds this entry.
+
+### v3 haze: clean outlines, and lamp halos that follow the fog volumes
+The sky composite and the raster particles now give NUMOS's v3 haze the surfaces of each haze grid column and the list of fog volumes. The haze in front of posts, roofs and the horizon no longer runs about one grid cell onto the sky or the scenery beside it, and a lamp's halo is as thick as the fog around the lamp: a lamp in a dense fog volume glows, and one in a volume that clears the fog has no halo.
+- Only `rtx.atmosphere.hazeMode` v3 changes. Legacy already kept its outlines apart, and it has no fog volumes.
+- Cost: up to four small texture reads per pixel, and a pixel beside an outline reads the haze grid four times instead of once. Lamp halos check at most eight volumes per point, and none where no volume touches the grid block.
+- Raster particles take the halo in the volumes too. They keep reading all grid columns around them, because they float in front of the surfaces.
+- Options: none added. The existing `rtx.atmosphere.aerialPerspectiveUpsampleDepthTolerance` (0.1) now applies to v3 as well, 0 turns the outline part off, and it has a control in the developer menu under Atmosphere > Haze > Quality & scattering limits.
+- Presets: they do not set it. It is a small fixed cost, and without it the picture is wrong and not only coarser.
+- Commits: the commit that adds this entry.
+- Docs: [RasterParticles.md](../documentation/RasterParticles.md)
+
+### NUMOS: ways to make the v3 haze and the clouds cheaper, all off
+NUMOS 0ff98fd → e814549 brings the haze and cloud speed work of the Fallout 4 line onto this trunk, with this trunk's fog volumes, clear zone and Ground Level: Auto kept. Every new option is off, and the shaders of an option are compiled only once it is on, so a host that uses none of them compiles, stores and draws nothing for them.
+- Fog light: `hazeFogLightTable` works the fog's sky light out once a frame per height and looks it up.
+- Rolling fog: `hazeRollNoiseTexture` reads the wisps from a stored 16 MB pattern (the same kind of wisps, not the same ones). `hazeRollSkipThinFog` skips them where the fog is too thin to show them.
+- Sun and sky shadows in the haze: `hazeSunShadowMap` reads a shadow map traced over a few frames instead of one ray per haze cell. The map keeps its place in the world when the host moves its world origin. `hazeSkyVisibilityCellPixels` checks the sky on a coarser grid, and `hazeSkyVisibilityCellFilter` smooths it. `hazeFarSunHalfRays`, `hazeFarSunInterval` and `hazeSunRaysEveryFrame` trace fewer rays.
+- Work spread over frames: `hazeLitMediumInterval` and `aerialPerspectiveFarLutInterval`.
+- Smoother pictures from a coarse grid: `hazeSunPhasePerPixel` draws the sun's glow per pixel, `hazeNearJitter` and `aerialPerspectiveSunFilterRadius` soften the grid's steps, `aerialPerspectiveFroxelLinearDepthMeters` and `aerialPerspectiveFroxelMaxColumns` spread and limit the grid.
+- Clouds: `cloudMarchRate` 4 traces every other pixel, and `cloudMarchHalfAuto` lets Auto choose it. In clear weather the cloud passes stop without a change in the picture.
+- Until the shaders of an option are compiled in the background, the sky is drawn without it, with one log line. The Low sky quality level now has the cloud shaders it uses compiled ahead.
+- Default picture: Legacy haze is identical. In v3, lamp halos are worked out with fewer points (0.4 % mean difference at night, at most 3 steps of 255) and follow the wisp at the lamp in rolling fog (up to about 16 % inside the halo), the edges of fog volumes differ by at most 1 step because each haze slice takes the volume's mean, and gaps in rolling fog no longer brighten. The levels of the cloud shadow map are rebuilt in the order of how long they have waited, and the wider ones wait until the sun has turned up to 0.25° (`cloudShadowMapMaxLagDegrees`) instead of 0.1°, so distant cloud shadows follow a moving sun a little later.
+- Options: added, all under `rtx.atmosphere.`: `hazeFogLightTable`, `hazeFogLightTableCheck`, `hazeRollNoiseTexture`, `hazeRollSkipThinFog`, `hazeSkyFogLut`, `hazeSkyFogLutCheck`, `hazeCloudFogShortcut`, `hazeSunPhasePerPixel`, `hazeFarSunHalfRays`, `hazeSkyVisibilityCellFilter`, `cloudMarchHalfAuto` (default off), `hazeSunShadowMap`, `hazeSunShadowMapRayMeters`, `hazeSkyVisibilityCellPixels`, `hazeSkyVisibilitySlices`, `hazeNearJitter`, `aerialPerspectiveFroxelLinearDepthMeters`, `aerialPerspectiveFroxelMaxColumns`, `aerialPerspectiveSunFilterRadius` (default 0, off), `hazeLitMediumInterval`, `hazeFarSunInterval`, `aerialPerspectiveFarLutInterval` (default 1, every frame), `hazeSunRaysEveryFrame` (default on, as before), and the settings of single options `hazeSkyFogLutSize`, `hazeSunShadowMapResolution`, `hazeSunShadowMapFrames`, `hazeSunShadowMapSamples`. `cloudMarchRate` takes 4. In the developer menu under Atmosphere > Haze and Clouds, and Half in the user menu's Cloud Resolution.
+- Presets: the graphics presets set none of them. High, Medium and Low already lower Sky Quality Level, whose coarser haze grid (at Medium and Low a twentieth of the cells the numbers below were measured with) leaves these options almost nothing to save, and they already trace a quarter of the cloud pixels. The options are for hosts that raise the haze grid's resolution.
+- Measured on the Fallout 4 line, not on this trunk (NUMOS viewer, RTX 5080, 1920x1080, haze cells 6 px / 160 slices, in brackets 4 px / 256 slices): lighting the haze with `hazeFogLightTable` 1.6 → 0.5-0.6 ms (5.7-5.9 → 1.8-2.3), with `hazeRollNoiseTexture` 0.5-1.0 ms less (1.9-2.2), with `hazeLitMediumInterval` 2 0.13-0.28 ms less for 220 MB (0.60-1.02). Sun and sky checks with `hazeSunShadowMap` 0.74 → 0.55 ms (2.6 → 1.9). `aerialPerspectiveFarLutInterval` 2 to 4 saves 0.10-0.15 ms, but the distant air lags behind a very fast sunrise. `cloudMarchRate` 4 takes 46-54 % of the full rate's time (Overcast at 1280x720 3.87 → 1.80 ms). Clear weather 0.33 → 0 ms.
+- Commits: NUMOS ed4cc91, 5fdcfbd, 249f70f, e814549, and this commit.
+- Docs: NUMOS `docs/aerial-perspective-v2.md` and `docs/cloud-temporal-filter.md`, [RtxOptions.md](../RtxOptions.md)
+
+### Fix: distant fog is no longer black from high above
+Seen from far above the fog, about 2 km up in clear weather and 5 km up in fog, the distant fog turned black. The fog's thickness along a ray that goes down through more than about 87 fog scale heights overflowed. It is now worked out from the ray's denser end, so it stays finite at any height, and far fog samples from high up sit at the right depth. At normal camera heights the picture differs by at most one 8-bit level on a few dozen pixels (NUMOS viewer, ten scenes, measured on the Fallout 4 line).
+- Options: none.
+- Commits: NUMOS 0ff98fd (from 48518c5 on the Fallout 4 line; pass table regenerated), and this commit.
+- Docs: NUMOS `docs/aerial-perspective-v2.md`
+
+### NUMOS: a different sky each session
+Every session started the clouds' wind drift and evolution at zero, so each launch opened on the same clouds in the same places. The first frame now moves both to a random place within 200 km. Switching the option off returns the clouds to the fixed start, and switching it on picks a new place, so a test route can pin the sky after loading. A seed with clocks still sets the clouds' place, and a GPU device reset no longer moves the clouds back to the start. Replays: `tools/remix_replay/bench.py` pins the start by itself; other image comparisons pass `--set rtx.atmosphere.cloudRandomStart=False` (or set it in `rtx.conf`).
+- Options: added `rtx.atmosphere.cloudRandomStart` (default on: changes the clouds of every NUMOS game at each start; `rtx.atmosphere.cloudRandomStart = False` in a game's `rtx.conf`, or the default `false` in NUMOS `include/numos/settings_fields.inl`, restores the fixed start). In the user menu: Cloud Settings > New Clouds Each Session. It costs nothing, so no graphics preset sets it.
+- Commits: NUMOS d227161, 1cf43ec, 1458ed0 (from efa7bcb, 82f70b1, 3ef633f on the Fallout 4 line), and this commit.
+- Docs: `wiki/developers/testing.md`, "API recording and replay"
+
+### Fix: no bands or stripes on backlit cumulus flanks at a low sun
+At a low sun, sunlit cumulus flanks showed horizontal bands about 50-100 m apart and, after a first fix, faint stripes one shadow map slice apart: the far part of the sun path was read between two of the shadow map's stored depths, which lie over a kilometre apart at a low sun, and the gap to the next stored depth was marched with two taps. The map is now read at a stored depth and the gap is marched with evenly spaced taps every 0.2 km (1 to 16). Cloud render (NUMOS viewer, 1080p, 3 km altitude, median of 8 runs, measured on the Fallout 4 line): 2.79 to 3.10 ms at a 4-degree sun, unchanged at 45 degrees.
+- Options: none.
+- Commits: NUMOS 031c791, fddb73f, a4f899c (from 95b7c2d, 141953e on the Fallout 4 line; pass table regenerated), and this commit.
+
+### Fix: no square blocks in the clouds after an instant weather switch
+The weather-jump reset capped the cloud filter's history at 2 samples, so a pixel kept two thirds of the old sky per march, and at the quarter and sixteenth march rates a pixel not marched in a still view took nothing new: the old clouds stayed for a second or more as flat square patches. During a jump the history now counts at most half a sample and every pixel's fresh value counts as a full one. A gradual weather ease is unchanged.
+- Options: none (the `rtx.atmosphere.cloudWeatherJumpResetFrames` description follows).
+- Commits: NUMOS f33f054, a4f899c (from dbe9141 on the Fallout 4 line), and this commit.
+
+### Fix: the glow around the sun no longer lights clouds the sun does not reach
+The disk aureole dimmed the sunlight by the cloud along the view ray only, so thin gaps in a cloud deck far from the sun got bright, hard-edged, sun-coloured patches. It now follows the light from the sun to each point in the cloud and on to the camera, and takes the cloud's tint. The glow right at the sun behind a thin veil is about 10% dimmer.
+- Options: none.
+- Commits: NUMOS 5f84f3b, a4f899c (from c18a922 on the Fallout 4 line), and this commit.
+- Docs: NUMOS `docs/night-sky.md`, "Disk aureole"
+
+### NUMOS haze v3: lamp glow keeps its size on screen, and reaches 5 froxels by default
+With froxels smaller than the default 8 pixels, the per-pixel glow around lamps shrank with them and its hand-over to the froxels showed as a ring close around the lamp; at the old default of 3 froxels the ring showed at the default size too. Froxels smaller than 8 pixels now count as 8 for the glow's reach, and the reach is 5 froxels. Only haze v3 with lamps changes; the glow covers more pixels, so it costs somewhat more where many lamps are on screen (not measured on dev).
+- Options: default changed `rtx.atmosphere.hazeGlowWindowFroxels` 3 → 5 (`rtx.atmosphere.hazeGlowWindowFroxels = 3` in a game's `rtx.conf` restores the old reach at the default froxel size; the old reach with smaller froxels needs the NUMOS `src/renderer.cpp` line that scales `hazeGlowWindowFroxels` by `8 / froxel size` taken out).
+- Commits: NUMOS 930857e (from 68af8fe on the Fallout 4 line), and this commit.
+
+### Fix: NUMOS sky LUTs could re-bake every frame
+The sky LUT and voxel grid cache keys compared the whole C++ `AtmosphereArgs`, including 4 bytes of tail padding that C++ does not promise to zero or copy. Depending on the compiler's code, the keys then differed in every frame and the sky LUTs re-baked every frame (NUMOS's own `testSkyLutsStayCached` failed on dev's NUMOS pin). The keys now compare the struct up to its last member. Not measured in a game.
+- Options: none.
+- Commits: NUMOS 3698127 (new in this sync, not on the Fallout 4 line), and this commit.
+
+### Fix: the first start no longer compiles the shaders for coats and OpenPBR materials one by one
+Materials with BSDF layers (a clear coat, OpenPBR inputs, and thin film or thin leaves outside the Legacy BSDF) use a second set of shaders, which the startup prewarm did not know about. The first 3D frame asked for them one after another and waited for each, after the wait screen had closed. All of them are now queued as soon as the first such material is in the scene, so they compile in parallel. Before the first 3D frame the wait screen covers them. If the material appears later in the game, frames go on and show it without its layers until its shaders are ready. An option change in that time waits only for the shaders of the new settings, which go first.
+- Closing the game no longer waits for shaders that no worker has started. The next start compiles them.
+- The prewarm of the passes registered with `PREWARM_SHADER_PIPELINE` also runs for a second device now. It used to run once per process.
+- Log: `[ShaderPrewarm] first material with BSDF layers` when they are queued. The report on the first 10 s of 3D frames says how long frames waited for shaders a worker was compiling, and the log names these shaders correctly.
+- Measured before the fix: 13 such pipelines on a cold cache kept the first 3D frame of one game waiting for 111 s, on a busy PC. Not measured yet with the fix.
+- Commits: the commit that adds this entry.
+- Docs: [ShaderVariants.md](ShaderVariants.md)
+
+### Fix: copies of point instancers no longer use up the NEE cache's triangle numbers
+The NEE cache samples glowing triangles by a number, and there are 134,217,727 of them. Every copy of a point instancer took numbers for all its triangles, so a large field of plants could leave lamps and signs elsewhere in the scene without any, and their light got noisier. Copies whose material emits no light take no numbers now.
+- Commits: the commit that adds this entry.
+
+### Merged buckets of small moving parts refit their own BLAS (off by default)
+Skinned meshes below `rtx.minPrimsInDynamicBLAS` share merged buckets, and a new pose dirties the bucket. The dirty bucket took another BLAS from the pool, because its own one is still in the previous frame's TLAS, and that BLAS was refit only when it happened to hold the same members, so most of these buckets were fully rebuilt. With `rtx.refitMergedBucketsInPlace`, a dirty bucket that kept its members refits the BLAS it already has, as per-geometry BLASes are refit, and is rebuilt into another BLAS only at `rtx.maxBlasRefitsBeforeRebuild`. Buckets with opacity micromaps never take part. A new `[AccelSkinned]` log line (with `rtx.accelMemoryLogIntervalFrames`) counts merged-bucket work caused by skinned geometry, and merged-bucket refit-limit rebuilds are no longer counted under per-geometry BLASes in `[AccelMem]`.
+- Options: added `rtx.refitMergedBucketsInPlace` (default off; set `rtx.maxBlasRefitsBeforeRebuild`, for example to 30, with it). No graphics preset sets it, because the picture stays the same.
+- Measured: not on dev yet. In a session of an API host (RTX 5080, standing still) about 200 small skinned parts of 12 to 958 triangles dirtied their buckets every other frame, which took about 1,000 rebuilds per 300 frames without the option.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi-Performance.md](RemixApi-Performance.md) ("Skinning, deforming geometry and particles")
+
+### Bounce rays can skip thin fog (the default keeps the picture)
+Every indirect ray that reached the NUMOS sky ran the whole v3 haze fog segment, which lights the fog at one point. In a player's log from an API host (RTX 3080, performance mode at 540p, clear weather) the indirect pass had grown from 12.4 ms to 23.7 ms since an older release, and this was the largest suspect. `rtx.skyProvider.indirectHaze` now chooses how much of that fog the indirect sky light sees: Off skips it, Automatic fades it out while the fog's vertical optical depth from the ground is below `rtx.skyProvider.indirectHazeMinFogDepth` (fully in from twice that), and Full keeps today's picture. The choice is one value per frame, never per ray. Reflections in mirrors, glass and water and the camera's own view always keep the full fog, and Automatic keeps it in interiors.
+- Options: added `rtx.skyProvider.indirectHaze` (default 2, Full), `rtx.skyProvider.indirectHazeMinFogDepth` (default 0.05). No graphics preset sets them, because Automatic changes the light a little in thin fog, so a game chooses it in its `rtx.conf`.
+- Measured: not yet.
+- Commits: the commit that adds this entry.
+
+### GPU times per sky and haze pass, and a count of bounce rays that reach the sky
+`rtx.profile.splitSkyStages` splits the `AtmosphereFinish` and `CloudScreen` `[PerfGpu]` stages into one `Sky.<Pass>` stage per NUMOS pass, each without the passes inside it, plus `Sky.Other` and `Sky.ShapingBake`. `rtx.profile.countIndirectMisses` counts the indirect ray segments that leave the scene, in every indirect mode, and logs them in `[SceneStats]` as `indirectSkyMissesPerFrame`, with `indirectHazeWeight` and `hazeFogDepth`. A sampled frame now holds up to 192 GPU timestamps (was 80), and a warning says when a frame needs more.
+- Options: added `rtx.profile.countIndirectMisses` (default off). `rtx.profile.splitSkyStages` (default off) came with the entry of 2026-12-26.
+- Commits: the commit that adds this entry.
+- Docs: [D3D9-Performance.md](D3D9-Performance.md), [PtPerformance.md](../documentation/PtPerformance.md) ("Counters")
+
+### Trees that sway in the wind cost much less
+With `rtx.windDeform.enable`, each swaying instance cost a vertex copy, a compute dispatch, an update of its draw and a scene change every frame, and the scene change made the whole scene's BLAS bookkeeping run again. Now one compute dispatch moves all of a frame's wind geometry and reads the rest pose straight from the mesh. A draw that repeats with only its wind changed is updated in place, so the rest of the scene counts as unchanged and only the wind BLASes are refit, and the TLAS rebuilt. A wind BLAS is built for fast tracing at its rest pose. Before, it was rebuilt for fast building at the first sway pose, which traces slower for as long as it sways. The previous positions are no longer reset into a mesh buffer shared with static geometry (`rtx.hostImport.deviceLocalStaticMeshes`). A BLAS that holds an opacity micromap is still never refit.
+- Options: added `rtx.wind.batchedDeform`, `rtx.wind.retainedUpdate` and `rtx.wind.fastTraceBlas` (all default on, and only read while `rtx.windDeform.enable` is on, which stays off by default; off is the old way, for a comparison). They are in the menu under Host Integration (API). No graphics preset sets them, because the picture stays the same.
+- Geometry in the Smooth Normals category still takes the old way, because its normals are generated from the moved vertices.
+- Logs: `[WindDeform]` also counts dispatches, wind-only and full updates, and refits on unchanged frames; new `[PerfGpu]` stage `WindDeform`; `[PerfCpu]` counts `wind` draws.
+- Measured: not on dev yet.
+- Commits: the commit that adds this entry (Fallout 4 line dbbaf0308fc, f07ac33d573, dfdf9bd09ec, 344b7ed060d, e541ca9bfd1).
+- Docs: [RemixApi.md](RemixApi.md), "Instance wind (1.15)"
+- Tests: `tests/rtx/unit/test_wind_deform.cpp`
+
+### The welcome window can be moved
+The window that greets a player at the first launch always sat in the middle of the screen, where it can cover a start-up logo or the game's own menu. A mod can now choose one of nine places for it. It also stays above the start-up messages and never gets wider than the screen.
+- Options: added `rtx.gui.firstUseGuideAnchor` (default 0, the centre as before). Presets do not set it, because it costs nothing.
+- Commits: the commit that adds this entry, a port of upstream's `74674a8a49d`.
+
+### Fix: first-person weapons and hands are lit in their real shape
+Many games draw the weapon with a field of view of its own. Remix stretches it to fit the world's camera (`rtx.viewModel.perspectiveCorrection`), and the light was calculated on the stretched shape, so its surfaces were lit as if they faced another way. Direct light, the light under the skin and normal maps now use the shape as the game's own weapon camera sees it. A game that uses one field of view for both looks the same as before. Which light a pixel picks, bounce light and shadows still use the stretched shape.
+- Options: none.
+- Commits: the commit that adds this entry, a port of upstream's `8fe16f92ad3`.
+
+### Fix: textures that lost their detail while in use
+The runtime counts how many objects use each replacement texture, and unloads the detail of those that nothing uses. When a host destroyed a texture that objects still drew with, the texture's place in the table went to another one, and the old objects later counted themselves off the new texture. Its count could reach zero while it was on screen, which left it blurry, and the log showed `releaseTexture: ref count underflow`. The same could happen after the runtime emptied the table to free memory. Every place now remembers which texture its users took.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_texture_slot_uses.cpp`.
+
+### Per-frame draws that a mod replaces can be kept
+A `DrawInstance` draw whose mesh a mod replaces was built again from every part of the replacement each frame, although nothing had changed. `rtx.enableExternalPreservePath` now covers these draws, also when the host GPU-instances them. The option had lost its use, since plain `DrawInstance` draws are kept without it. The comparison behind it covers the whole draw state, the mesh's vertices, the draw's own material and changes of the loaded mods. Mod replacements of retained instances, which were kept already, no longer build a draw state for every part each frame.
+- Options: `rtx.enableExternalPreservePath` keeps replaced draws (default off, as before).
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi-Plugin-Guide.md](../documentation/RemixApi-Plugin-Guide.md).
+- Tests: `remix_testhost --replaced-draws N`.
+
+### Objects that stand still follow a changed tint, fade or alpha test
+A draw submitted every frame with `DrawInstance` keeps its instance while nothing about it changed. That comparison left out the draw's blend state, so an object that did not move kept its first tint (`remixapi_InstanceTintEXT`), texture factor and alpha test (`remixapi_InstanceInfoBlendEXT`), its first ray visibility and its first clip plane. The comparison now covers them. Draws of the D3D9 frontend that are submitted one by one get the same fix.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_external_draw_description.cpp`.
+
+### A mod sets the culling distance per point instancer
+`rtx.pointInstancer.cullingRadius` held for every point instancer, so a mod had to choose one distance for its pebbles and its trees. A `PointInstancer` prim can now set its own with `remix:cullingRadius` (0: never culled) and `remix:fadeStartRadius`. An instancer without them follows the options as before, and `rtx.pointInstancer.skipFarInstancers` uses the instancer's own distance too.
+- Options: none added.
+- Commits: the commit that adds this entry.
+- Docs: [PointInstancers.md](../documentation/PointInstancers.md).
+- Tests: `tests/rtx/unit/test_point_instancer_distances.cpp`.
+
+### Fix: the lighting no longer flashes when a host moves its render origin
+A host with a large world keeps its coordinates small by moving its render origin now and then. It can tell Remix so with the `__mcrtx.world_origin.*` game values, with the `ORIGIN_SHIFT` camera event or with the origin of `DrawRetainedInstances`. Each of the three moved only a part of what Remix keeps between frames, so the lighting flashed and had to build up again. There is one render origin now, all three set it, and everything kept from earlier frames moves with it once: the history of all cameras, instances with their previous positions, lights and their history, ray portals, the ReSTIR GI samples, the previous primary positions and all particles. SHaRC, the NEE cache and the neural radiance cache are kept in a space that never moves, and DLSS, Ray Reconstruction and frame generation get their camera in that space. The neural radiance cache starts again around the camera when it has travelled half the way to the edge of its bounds. What a host sends in the frame of a move stays where it is. Objects from D3D9 draws keep their place when the host also passes an origin to `DrawRetainedInstances`; they stood one origin away before. Two different origins in one frame give a warning in the log, and the first one counts. Nothing changes for games and hosts that never move an origin.
+- Options: removed `rtx.scene.originShiftEvent`, because the instances always keep their history now. A config that still sets it loads as before. `rtx.accel.originTranslation` works without it (default off).
+- Commits: the commits of the pull request that adds this entry.
+- Tests: `tests/rtx/unit/test_render_origin.cpp`. `remix_testhost` has `--far-world`, `--origin-door`, `--origin-grid`, `--origin-step` and `--fly` to move the origin in each of the three ways.
+- Docs: [LargeWorldPrecision.md](LargeWorldPrecision.md), [RemixApi.md](RemixApi.md).
+
+### The first rain no longer waits for its shaders
+The compute shaders that move, spawn and light raster particles compiled in the frame of the first raindrop or the first effect of a host, which stopped the game for seconds when the shader cache was empty. With `rtx.rasterParticles.enable` on, they are now part of the shader preparation at start, or of the one that follows when the option is turned on later.
+- Options: none.
+- Measured before the change, in a Fallout 4 session: `raster_particles_simulate` 1.4 s and `raster_particles_spawn` 1.8 s, one stop of 3.3 s. The stop after the change is not measured.
+- Measured, compile time cold on an RTX 5080, median of five: `raster_particles_spawn` 3.2 s, `raster_particles_simulate` 1.6 s, `raster_particles_host_light` 1.6 s. The first start with the option on compiles that much more, on the worker threads.
+- Commits: the commit that adds this entry.
+
+### The radiance cache also answers behind leaves and fences
+The SHARC query refuses a surface that is closer to the previous one than the diagonal of a cache cell, because the two may share a cell. It measured only the last piece of the ray. A ray that passes through a hole in a leaf, a fence or another cutout, or through a portal, starts again there, so a surface shortly behind the cutout counted as too close however far the ray had come. The path then sampled a light and could trace another bounce where the cache had an answer. The test now takes the length of the whole ray, as the test for glossy rays beside it already did.
+- Options: none.
+- Presets: nothing to set. Rays that meet no cutout or portal are judged as before, apart from the rounding of the stored length (half precision).
+- Not measured yet: how many more hits the cache answers in foliage (`cacheHit=` and `missClose=` in the `[SceneStats]` log line), and what that saves.
+- Commits: the commit that adds this entry.
+- Docs: [SharcRadianceCache.md](../documentation/SharcRadianceCache.md)
 
 ### Shader compile times can be measured on a busy PC
 `scripts/measure_shader_compile.py` counted only the wall time, so other programs made a compile look several times slower and two runs of one shader differ by tens of seconds. A run now counts the wall time or the processor time of the compile, whichever is shorter, and a changed shader is compiled side by side with its base in every run, so both see the same load. A base shader that does not compile is named in the report, and its pipeline is left out of the comparison and the total.
@@ -270,7 +506,59 @@ Some games paint grass, asphalt and roofs with a base colour of only about 0.02,
 - Commits: the commit that adds this entry.
 - Docs: `.agents/skills/shader-compile-time/SKILL.md`
 
+### Fix: vertex colors stored as floats are used instead of turning black
+A game may store its vertex colors in four floats instead of in one packed color. The step that copies such a mesh for ray tracing could not read them. It logged that it skipped them, but gave every vertex a black color with an alpha of zero, so a surface that multiplies its texture with that color came out black, and one that takes its opacity from it could vanish. Float, half float and R8G8B8A8 colors are now converted, for particles and billboards too, and a format that still cannot be read counts as white. When a texture leaves the list for ignored baked lighting, the colors of its meshes come back from the right place, also for a mesh that was first drawn while they were ignored.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_vertex_color_formats.cpp`.
+
+### Moving geometry with cutouts no longer allocates a structure per frame
+A structure with an opacity micromap must not be refit, so skinned geometry with one, such as hair or clothes with holes, is built in full on every frame it moves. Each of these builds created a new buffer and acceleration structure, and the old ones waited in a pool for `rtx.numFramesToKeepMergedBlas` frames. The geometry now alternates between two structures, as particles do with `rtx.rebuildParticleBlas`. The second one is released 60 frames after the geometry stops moving or is hidden, and sooner when little video memory is left. The picture is the same.
+- Options: none. It is always on, because it only avoids allocations.
+- Logs: `[AccelMem]` counts `micromap rebuilds`, and how many micromap and particle rebuilds went into a spare. Its pool numbers now include the spares, and so does the GPU crash record.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_mesh_refresh.cpp`.
+- Docs: [RemixApi-Performance.md](RemixApi-Performance.md)
+
+### Surface tables grow with headroom, and the NEE cache searches the previous frame's table with its own size
+The surface, surface material, surface mapping, billboard and primitive ID prefix sum buffers were created again whenever the scene outgrew them, at exactly the size it needed. While a world streams in, that repeats every few frames, and each new surface or material buffer is also filled in full instead of with its changes. They now grow by an extra quarter, as the transform and instance buffers already do.
+The NEE cache translates the triangles it remembers with the previous frame's prefix sum, but searched it with this frame's surface count. When the scene grew or shrank, triangles near the end of the table were looked up on a wrong surface for that frame. The search now uses the count the table was made with.
+- Options: none.
+- Measured: calculated for a scene that grows by 50 surfaces per frame to 60,000: the surface buffer is created 17 times instead of 235, the surface material buffer 11 times instead of 59, and the two prefix sums 8 times instead of 1,200. Cold compile time on an RTX 5080: `update_nee_cache` 0.77 to 0.78 s, `update_nee_cache_layers` 0.76 to 0.77 s, the other shaders are the same.
+- Commits: the commit that adds this entry.
+
+### Opacity micromaps can be baked from a small min/max copy of the texture
+A bake read every texel under every micro-triangle, up to 64 each, so in scenes with much foliage the bake budget finished only a few triangles per frame and most cutouts never got a micromap. With `rtx.opacityMicromap.building.minMaxBake.enable`, Remix first builds a copy of the opacity texture that holds the lowest and highest opacity of every 4x4 texels, and of 2x2 cells of that and so on. One look at a few cells settles a micro-triangle in an even area. The texels are read only at the edges, by the same code as before, and a micro-triangle over the texel tap limit now gets a state too.
+- A 4-state micromap baked this way gets at most subdivision level 6 (`minMaxBake.maxSubdivisionLevel`). Without the copy this level would leave most micro-triangles unknown. 2-state micromaps (decals) keep their level.
+- The image does not change: what the bake marks unknown is still alpha tested. The exception are the indirect rays of `rtx.foliageRays.cullNonOpaqueFromBounce` and `rtx.foliageRays.cullNonOpaqueOnDiffuseRays` (both off by default), which go by the micromap states alone.
+- Ray portals, split billboards, opacity that depends on the texture's color, mirrored or bordered textures, repeating textures whose size is no power of two, and float textures are baked as before.
+- The copies hold at most 32 MiB at a time and are released two seconds after their last bake. If one cannot be allocated, the bake goes on without it. The budget charges the copies and the reads the new bake takes.
+- `minMaxBake.check` also bakes from the texels alone and logs the differences as `[OmmMinMaxCheck]`. `[OmmCoverage]` has the meshes baked this way and the copies.
+- Options: added `rtx.opacityMicromap.building.minMaxBake.enable` (off), `rtx.opacityMicromap.building.minMaxBake.maxSubdivisionLevel` (6), `rtx.opacityMicromap.building.minMaxBake.check` (off). The graphics presets do not set them: they change bake time, memory and ray cost, not the image.
+- Measured: not yet on a graphics card. A processor model over 339 meshes of an API host gives 11 to 24 times as many triangles for the same GPU time, micromap memory of about 0.7 KiB per triangle at level 6 instead of 10.7 KiB at level 8, and 30% of the baked area left to the alpha test instead of 14%.
+- Checked: on a software Vulkan device the new and the old shader gave the same state for every micro-triangle within the tap limit, in 1,200 random cases with 39 million micro-triangles.
+- Commits: the commit that adds this entry, and the one before it with the rules and their test.
+- Docs: [OpacityMicromap.md](../documentation/OpacityMicromap.md)
+- Tests: `tests/rtx/unit/test_opacity_chain.cpp`.
+
+### Geometry that follows the wind no longer asks for opacity micromaps
+With `rtx.windDeform.enable`, leaves with holes had a micromap baked that their swaying BLAS never binds, because a BLAS with a micromap cannot be refit. It took bake time and memory from geometry that needs one. Such an instance now asks once its geometry stands still. The picture does not change.
+- Swaying geometry in a merged BLAS and software micromaps (`rtx.alphaBake.softwareOmm`) keep theirs, because both work while it sways.
+- Log: `[OmmCoverage]` counts these triangles as `notUser` with the reason `sways`.
+- Options: none.
+- Measured: not yet.
+- Commits: the commit that adds this entry.
+- Docs: [D3D9-Performance.md](D3D9-Performance.md)
+- Tests: `tests/rtx/unit/test_omm_coverage_rules.cpp`.
+
 ## 2026-12-23
+
+### Fix: replaced surfaces in the first scene frame are no longer too dark
+A replacement texture with an sRGB format could look far too dark, near and far, for as long as its object stayed in the scene. This affects any mod whose replaced surface is in the first scene frame, or first appears while its texture is still loading. For each material the runtime notes whether the texture hardware already converts the colour, and it read that from the loaded image. Without an image yet the note was wrong. An object that is kept from frame to frame is not built again when the image arrives, so its colour was converted twice from then on. The note now comes from the texture file's format, which is known before the image is loaded.
+- Affects: D3D9 games with such a mod, because the runtime always keeps unchanged D3D9 objects from frame to frame and no option turns that off, and Remix API hosts whose material textures come from files. Emissive textures, and transmittance textures that follow the albedo, had the same fault. Objects first drawn after their texture was loaded were right.
+- Options: none. `rtx.linearizeSrgbTextures = False` still leaves every conversion to the shader.
+- Commits: 1954ee1e7e7. The commit that adds this entry extends the test.
+- Tests: `tests/rtx/unit/test_texture_srgb_formats.cpp`.
 
 ### Point instancers out of range cost nothing on the GPU
 The culling pass hides every copy of a point instancer beyond `rtx.pointInstancer.cullingRadius`, but each hidden copy still had a surface record, a material record and an acceleration structure entry, written again every frame. An instancer whose copies are all out of range is now left out as a whole. It leaves at 1.10 times the radius and returns at 1.05 times, decided with the camera position of the same frame, so the picture is the same also after a camera jump. Instancers from the Remix API are only left out with `rtx.pointInstancer.cullHostInstancers`.
@@ -293,13 +581,131 @@ Every copy of a point instancer has a slot in the surface table, and the render 
 - Commits: the commit that adds this entry.
 - Tests: `tests/rtx/unit/test_slot_ranges.cpp`.
 
+### Opacity micromaps: waiting requests are no longer thrown away
+The idle trim deleted micromap requests that had only waited too long for their bake, and most of the surfaces that wanted them never asked again. In four logs of an API host, each run lost 3,700 to 5,100 requests this way while about 500 micromaps were baked. The picture does not change. More foliage gets a micromap over time.
+- The trim and the eviction under memory pressure now only look at micromaps that hold memory. An unfinished bake that made no progress for the whole idle time gives its memory back and keeps its place in the queue.
+- A request shared by several surfaces now ends only with the surface it is baked from. The others are then found and asked again, 1,024 surfaces per frame. Failed or rejected micromaps are not asked for again.
+- Surfaces of the retained scene that ask again get the updates their bake needs. Before, the bake dropped them as idle.
+- Log: `[OmmChurn]` has `requestsDropped`, `bakesRestarted` and "dropped while queued", `[OmmCache]` has the requests waiting without memory and the longest wait, and the trim line counts the queued requests it kept.
+- Options: none. `rtx.opacityMicromap.rerequestLostMicromaps` (on) now also covers requests that ended before their bake.
+- Commits: the commit that adds this entry.
+- Docs: [OpacityMicromap.md](../documentation/OpacityMicromap.md), [D3D9-Performance.md](D3D9-Performance.md)
+- Tests: `tests/rtx/unit/test_omm_request_lifetime.cpp`.
+
+### Large alpha-tested meshes get opacity micromaps, and the log says why triangles have none
+In a 16-minute session of an API host on an RTX 5080, 90-94% of the alpha-tested instances had a micromap, but only 15-21% of their triangles. Adaptive subdivision put every mesh at level 8 (65,536 micro-triangles and 16 KiB per triangle), so the bake budget finished about 2 triangles a frame. The queue bakes the smallest meshes first and never reached one above about 500 triangles, while most of the 1,536 MiB memory budget stayed unused.
+- The size cap now lowers large meshes to a level whose micromap fits 16 MiB, but not below the level at which the mesh would fail the texel-tap check and get no micromap. A mesh so large that the whole budget could never hold it at that level is still lowered and rejected.
+- The request that has waited longest (60 frames or more) gets half of each frame's bake budget, so a large mesh finishes while new small ones keep arriving. A request that still waits for its textures or for memory is passed over.
+- Meshes of 65,533 to 65,535 triangles use 32-bit micromap indices. Their last one to three triangles had 16-bit indices that Vulkan reserves for triangles without a micromap.
+- A new `[OmmCoverage]` line (every 300 frames with `rtx.profile.detailedLogging`) gives the alpha-tested triangles by stage, the reasons for the excluded ones, the waiting triangles by mesh size, the levels picked and how much of the bake budget was spent.
+- Options: default changed `rtx.opacityMicromap.cache.maxItemSizeMB` 128 → 16. The graphics presets do not set it: it changes memory, bake time and ray cost, not the image.
+- Commits: the commit that adds this entry.
+- Docs: [OpacityMicromap.md](../documentation/OpacityMicromap.md), [D3D9-Performance.md](D3D9-Performance.md)
+- Tests: `tests/rtx/unit/test_omm_coverage_rules.cpp`.
+
 ### Fix: a rare crash when options change while the game runs
 The presenting thread and the render thread both look for changed options, to prepare the shaders for them. Both took and cleared the list of changed names without a lock, while a third place filled it. A game or plugin that changes options all the time, such as those of the sky, could crash with a damaged heap. The list, its counter and the shader preparation now have a lock.
 - Options: none.
 - Commits: the commit that adds this entry.
 - Tests: `tests/rtx/unit/test_rtx_option.cpp`.
 
+### Fix: a retained API instance notices every change of its mesh and material
+With `rtx.retainedPreciseInvalidation`, an instance on the replay path was told about the first change of its mesh, material or override material, but not about the next one. It then kept showing what it had before, for example after a mesh was refreshed in place a second time.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Fix: a hidden retained instance with a mesh replacement stays hidden when it is rebuilt
+An API instance that its host hid (`rtx.retainedHiddenPolicy` 2) became visible again at the next rebuild when a mod replaces its mesh, for example at a shift of the scene origin or after the texture cache was cleared. Instances without a mesh replacement were not affected.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Option to keep what is only out of view
+Turning away from a place threw its replacement textures, its geometry and its acceleration structures away at once and its micromaps after some seconds, even with gigabytes free, and turning back read and made them again. API instances that the host hid were the other extreme: they stayed forever, or went at once, by `rtx.retainedHiddenPolicy`. With `rtx.memory.keepOutOfView` they stay while there is room. When memory use reaches `rtx.vramBudget.elevatedPercent`, what was out of view the longest goes first, until it is `rtx.vramBudget.hysteresisPercent` below that. What was in view in the last 10 seconds never goes. What is only kept counts as free memory in every budget, so it takes nothing from what is on screen. An object that is needed again within a minute after it went makes everything of its kind stay twice as long, up to 8 times, so nothing is thrown away and made again over and over. After three minutes without that the time halves again.
+Kinds that follow the rule: replacement textures, opacity micromaps, geometry that stood still for about a second before it went out of view, with the acceleration structure it has of its own, and hidden API instances. Merged acceleration structures go as before. A hidden instance with a light, particles, a graph or a portal always stays, because that would show in the picture. The geometry of an API mesh goes at once when the host destroys or changes the mesh.
+- Options: added `rtx.memory.keepOutOfView` (default off, needs `rtx.vramBudget.enable`), in the menu under "VRAM Budget" as "Keep What Is Only Out of View". The graphics presets do not set it, because it costs no image quality. While it is on, `rtx.vramBudget.idleMicromapFrames` has no effect, `rtx.vramBudget.idleMipFrames` takes effect only when memory runs short, `rtx.retainedHiddenPolicy` 0 acts like 2, and `rtx.numFramesToKeepBLAS` is the shortest time that geometry stays.
+- The memory report shows how much is only kept, how much of it went, and how much of that was needed again within a minute. The `[VramBudget]` log line has the same figures.
+- API: `remixapi_GetMemoryPressure` leaves out what is only kept, since the runtime frees it before it asks the host for anything.
+- Measured: not yet.
+- Commits: the commits that extend this entry.
+- Tests: `tests/rtx/unit/test_out_of_view_rules.cpp`, and the testhost case `--rooms 6` (with `--rooms-retained` for retained instances), which walks through rooms that do not all fit into the memory budget. `tests/rtx/unit/test_changed_assets.cpp` checks the list of changed API meshes that tells the runtime which kept geometry has to go.
+- Docs: [RemixApi-Performance.md](RemixApi-Performance.md#9-vram)
+
+### A memory report, and warnings about what only ever grows
+Nobody could tell what filled the memory in a long session, or whether the game, a plugin or Remix kept it. The report lists each kind of content with its video memory, the part that nothing uses now and the part in system memory. It counts textures that the game released and that still take memory, among them those that an API material still names, and API meshes, materials and textures that nothing has used for 5 minutes. The menu shows it under "VRAM Budget" > "Memory Report", the log has it after two minutes, every ten minutes and when video memory runs short, and a plugin reads it with `remixapi_GetMemoryReport` (API 1.20). The report never frees anything.
+The log also warns when one of these counts grows for five minutes in a row, and once about settings that hold a lot of memory: `rtx.keepTexturesForTagging`, a high `rtx.numFramesToKeepBLAS` and a fixed texture budget above what the game may use. The D3D9 part and the 32-bit bridge client warn when the game holds 1000 references to one texture, and again each time that number doubles, which usually means that a mod or the game does not release what it asked for.
+- Options: none.
+- API: 1.20.0, `remixapi_GetMemoryReport`. The bridge forwards it and `remixapi_GetMemoryPressure`.
+- Cost: at most 128 cache entries are looked at per frame. Not measured yet.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_memory_watch.cpp`.
+- Docs: [RemixApi.md](RemixApi.md#remixapi_getmemoryreport-named-export-120)
+
+### Full video memory no longer ends or freezes the game where there is another way
+Every allocation that did not fit went to system memory without a word, which is slow, and threw when that was full too. Three kinds are told apart now. What is on screen still goes to system memory rather than disappear. What was never visible, such as a new mesh or texture, waits up to one second for room and then goes there too. What is only an improvement never goes there: sharper mips, opacity micromaps, compacted and moved acceleration structures are left out and tried again after a pause of 0.1 to 2 seconds. An object without memory for its new vertices keeps its last ones. A failed allocation also counts as critical memory pressure, so the caches make room at once (a texture that the driver cannot make at all, for example one larger than its limit, does not count), and material textures, scene geometry and acceleration structures move back to video memory when there is space again.
+A lack of system memory on the render thread used to freeze the game and now ends it with a message. A queue submit or fence wait that fails for lack of memory is repeated for a second, and is no longer reported as a graphics card crash when it still fails.
+- Options: added `rtx.memory.faultInjection.failSubmitCount` (default 0, which is off, never saved), which makes queue submits fail to test this, and `rtx.memory.faultInjection.systemMemoryHasRoom` (default off, never saved), with which the refused allocations may go to system memory. Both are in the menu under Developer Options, "Video Memory Failure Test". `[Memory]` log lines report refused and moved allocations, at most every 5 seconds each, and repeated submits. The `[VramBudget]` line shows how much lies in system memory for lack of room. "Was Demoted?" in the memory profiler now marks what asked for video memory and got system memory.
+- Not covered: the scratch and instance buffers of acceleration structures, render targets, API mesh uploads and the game's own resources still end the game when video and system memory are both full. Render targets, API mesh buffers and the game's own resources do not move back from system memory.
+- Measured: not yet.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_memory_shortage.cpp`.
+- Docs: [RemixApi.md](RemixApi.md#when-a-call-fails)
+
+### Fix: a Remix API call that runs out of memory returns an error instead of ending the game
+Allocations in the runtime throw when they fail, and only a few API functions caught that, so a failed mesh, texture or material create ended the host's process. Every exported API function now catches it, logs it and returns `REMIXAPI_ERROR_CODE_GENERAL_FAILURE`. A create that failed leaves nothing registered: a material, mesh, texture, buffer, config layer or instance is live only after its command is queued, so the host can send the same create again.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_util_rollback.cpp`.
+- Docs: [RemixApi.md](RemixApi.md#when-a-call-fails)
+
+### Fix: maps made from game textures no longer stay in video memory for the whole session
+The D3D9 path makes its own maps from some game textures: repacked gloss maps, glow maps and second views of normal maps. They stayed after the game had released the texture, and two of the three tables were emptied all at once when they were full. Now the game's texture goes as soon as the game releases it, and the map made from it stays for another 30 seconds in case the game loads the same texture again. Maps of textures that are only out of view stay, and go only when video memory is low or the table is full: the longest unused first, at most 8 every half second, and never one used in the last 10 seconds. When maps are needed again within a minute after they went, these times grow up to 8 times, and halve again after every three minutes without that. Game textures that were released right after their first draw, or brought back by a kept material, now leave the texture cache as well.
+
+Displacement maps follow the same rules, at most 2 every half second because each one is large. One that comes back is read from the disk cache instead of being made again. A map is also made again when another texture gets the address of an old one or the same texture gets new content, where a surface could show the wrong relief before. Loading pauses do not count as time without use.
+- Options: none. A `[DerivedTextures]` and an `[SCCR] Unused cone maps` log line count the maps that went and those that were made again within a minute.
+- Measured: not yet.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_derived_texture_cache.cpp`.
+
+### Fix: the material tables no longer grow for the whole session
+Every surface material that was ever built kept its place in the material table, and a material whose constants change in every frame took a new place each time. The table of extra material data grew with it and was uploaded whole in nearly every frame. Places that nothing has used for 256 to 512 frames are now freed and used again.
+- Options: none. A `[MaterialTables]` log line counts the freed materials and the places in use.
+- Measured: not yet.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_sparse_unique_cache.cpp`.
+
+### Fix: the texture list in the menu no longer keeps textures that the game released
+Every texture that the list had shown once stayed in video memory until the game was closed, also after the game had released it. Textures kept by "Preserve discarded textures" (`rtx.keepTexturesForTagging`) stayed as well after that was turned off. Now both go. While video memory is nearly full, the kept textures that were released longest ago go first, and the menu shows how many are kept and their size.
+- Options: none added. The description of `rtx.keepTexturesForTagging` says when the kept textures go.
+- Measured: not yet.
+- Commits: the commit that adds this entry.
+
+### Fix: replaced surfaces in the first scene frame are no longer too dark
+A replacement texture with an sRGB format could look far too dark, near and far, for as long as its object stayed in the scene. This affects any mod whose replaced surface is in the first scene frame, or first appears while its texture is still loading. For each material the runtime notes whether the texture hardware already converts the colour, and it read that from the loaded image. Without an image yet the note was wrong. An object that is kept from frame to frame is not built again when the image arrives, so its colour was converted twice from then on. The note now comes from the texture file's format, which is known before the image is loaded.
+- Affects: D3D9 games with such a mod, because the runtime always keeps unchanged D3D9 objects from frame to frame and no option turns that off, and Remix API hosts whose material textures come from files. Emissive textures, and transmittance textures that follow the albedo, had the same fault. Objects first drawn after their texture was loaded were right.
+- Options: none. `rtx.linearizeSrgbTextures = False` still leaves every conversion to the shader.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_texture_srgb_formats.cpp`.
+
+### Fix: mirrored copies of a PointInstancer are no longer inside out
+The front of a triangle was decided once for all copies of an instancer, from the instancer's own place in the scene. Copies that the USD stage mirrors, by a negative scale on the copies, the PointInstancer or one of its parents, showed their inside: hollow, black objects unless their mesh was double-sided. Each copy now gets its own facing, as it already did with `rtx.enableReplacementInstancerMeshRendering` off. Instance lists of the Remix API keep the facing of their base transform.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
 ## 2026-12-22
+
+### Fix: "Ignore Alpha Channel" makes cutouts solid
+The category on an instance or on a replacement mesh (`remix_category:ignore_alpha_channel`) only switched the object's opacity micromap off: the texture still cut holes, and rays read it on every hit. Textures in `rtx.ignoreAlphaOnTextures` looked solid but were traced as cutouts too. Both are fully opaque geometry now, for alpha-tested and for standard alpha-blended surfaces. Decals, particles and materials with an alpha state of their own are unchanged. A replacement material that uses the game's alpha state (`use_legacy_alpha_state`, the default) on such a texture kept its cutout before and is solid now. A mod that wants the cutout turns that setting off in the material and gives it an alpha test of its own.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Tests: `tests/rtx/unit/test_alpha_state.cpp`.
+- Docs: [RemixApi-Plugin-Guide.md](../documentation/RemixApi-Plugin-Guide.md)
+
+### Replacement meshes use less video memory
+A static USD mesh with several materials is drawn as one part per material, and every part copied all vertices of the mesh to video memory. The parts now share one copy. Skinned USD meshes were kept in video memory for as long as the mod was loaded. They now stay in system memory, with a copy in video memory only while the mesh is drawn.
+- Options: none. The picture does not change, so it is always on.
+- Measured: not yet. A static mesh saves (parts − 1) × the size of its vertices. A skinned mesh saves its indices always, and its vertices while it is not in the scene.
+- Commits: the commit that adds this entry.
 
 ### Fix: a shader compile or a capture no longer waits forever for a sleeping worker thread
 The thread pool that finishes ray tracing pipelines and writes a capture's buffers and textures woke a worker before it counted the new task. A worker that looked in between saw no work and slept again, so the task stayed in the queue until another one was scheduled. When none followed, the last compile of a start, a frame that needed the pipeline, a quit or a capture waited forever. The task is now counted first.
@@ -307,6 +713,67 @@ The thread pool that finishes ray tracing pipelines and writes a capture's buffe
 - Measured: with one task at a time, 3 of 41 to 788 tasks were not started within a second before (Wine, 1 and 8 workers, idle and busy processor), 0 of 9.9 million after.
 - Commits: the commit that adds this entry.
 - Tests: `tests/rtx/unit/test_util_threadpool.cpp`.
+
+### Capture says what it is waiting for
+A capture that was asked for while ray tracing was off, the game's camera was not found, shaders were compiling or the scene was empty just did nothing. The Remix menu and the log now name the reason, and the capture starts when it is gone. A capture scheduled with `DXVK_RTX_CAPTURE_ENABLE_ON_FRAME` also starts on the next frame that can be captured, where it was skipped when exactly that frame could not be.
+- Options: none.
+- Commits: the commit that adds this entry, partly after NVIDIA dxvk-remix 4af259dfa.
+
+### Start-up: DLSS loads in the background
+Creating the graphics device waited until NVIDIA's NGX library had loaded every DLSS feature. NGX now starts on a thread of its own while the game goes on loading, and the first 3D frame waits for whatever is left. Until then the runtime prepares shaders and presets for what the GPU and the installed DLLs should support. If NGX then refuses, for example because of an old driver, the user's saved upscaler comes back. DLSS Frame Generation starts once NGX is ready, and its status shows "starting" until then. The log says how long NGX took and whether a frame had to wait for it.
+- Options: none. Always on, because the picture does not change.
+- Measured: in logs of earlier builds, device creation spent 2.3 to 3.9 s in NGX on testers' PCs (RTX 5060 to 5070 Ti) and 1.9 to 4.5 s on an RTX 5080 Laptop. How much of that a game saves depends on how long it loads after creating the device, and has not been measured yet.
+- Commits: the commit that adds this entry, after the NGX part of NVIDIA dxvk-remix 54b144a0b.
+
+### 32-bit games: plugins can update materials and textures and fade config layers
+The bridge client now forwards `remixapi_UpdateMaterial`, `remixapi_UpdateTexture`, the config layer calls and `remixapi_GetConfigValue`, which only 64-bit hosts could use. A plugin for a 32-bit game no longer has to destroy and create a material to change its wetness, or upload a whole texture to change a corner of it. The updates and blends do not wait for the 64-bit process.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md#updates-and-config-layers-through-the-bridge)
+
+### 32-bit games: no wait for the server on display mode questions and game values
+A game that asks for the display mode every frame, as New Vegas does through its engine, waited each time until the 64-bit process had worked through everything queued before. The bridge client now asks Windows itself and keeps the answer for a quarter of a second, or until the screen size changes. `GetAdapterDisplayMode` no longer returns the mode from the game's start after a mode change. `GetRasterStatus`, which always failed through the bridge, now works. `GetDisplayModeEx` and `GetAdapterDisplayModeEx` accept a null rotation. A plugin's `SetGameValue` returns without waiting as well, and a failure on the server is in the server's log.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi-Plugin-Guide.md](../documentation/RemixApi-Plugin-Guide.md)
+
+### Performance overlay
+An overlay on top of the game shows the frame rate, a graph of the last 10 seconds with the slowest frame, the graphics card's time per frame and the video memory in use and free, without an open menu. With frame generation on, it names the rendered and the shown frame rate. A longer version lists the most expensive GPU passes under plain names. It works for D3D9 games and API games, on every card. Alt + F or a checkbox shows it, in the new first section of the Rendering tab and on the General tab of the player menu.
+- Cost: nothing while off. The pass list uses the timestamps that the runtime already takes in every 30th frame for the `[Perf]` line, so the overlay adds no GPU timer. Not measured in a game yet.
+- Options: added `rtx.perfOverlay.enable` (default off), `rtx.perfOverlay.hotkey` (Alt + F), `rtx.perfOverlay.corner` (top left), `rtx.perfOverlay.scale` (1) and `rtx.perfOverlay.showPasses` (off). No graphics preset sets them, because they do not change the picture.
+- Commits: the commit that adds this entry.
+- Docs: [PerformanceTools.md](../documentation/PerformanceTools.md)
+- Tests: `tests/rtx/unit/test_perf_overlay.cpp`.
+
+### Ray views
+The developer menu can replace the picture with colors that show where rays are expensive and why, for players who look for what costs frame rate and for mod authors who look for the mesh or texture behind it. The views are in the first section of the Rendering tab, with a legend over the picture, in D3D9 games and API games.
+- Ray Cost: how long the graphics card works on the ray of each pixel, as a heat map with a scale. It needs `VK_KHR_shader_clock`, which the runtime now enables where the driver has it. On other cards the menu says that this view does not work there.
+- Cutout Stops: how often a ray has to stop at a cutout to look for a hole in its texture. Cutouts with an opacity micromap are blue, cutouts without one are orange, and the menu says what to do about them.
+- Kind of Tree: whether each mesh shares its acceleration structure with others, has its own, is placed several times, or counts as moving, each in its own color with its share of the picture.
+- Boxes on the Way of a Ray: a button that counts how many boxes of trees and placements the camera's rays pass through, and how many the camera is inside of, with a small picture and a `[RayBoxes]` log line. It counts once for each press.
+- Write the Boxes to a File: a table of every box with its place, kind, triangle count and mesh hash, as `remix-ray-boxes-<date>-<time>.csv` in the log folder, for comparing how meshes are grouped without a graphics card.
+- The `[AccelSpatial]` log line names the same numbers. Its overlap number is gone: it compared the merged boxes with the size of the whole world, so it stayed low however much they overlapped around the camera.
+- Slow Frames: a switch for the detailed performance log, which has a new `[SpikeRest]` line after each `[Spike]` line. It says where the time of a slow frame went that no measured part covers: building shaders, waiting for the graphics card, a present or a lock, taking in the game's draws, or the game's own work.
+- Cost: nothing while off. A compute pass of its own traces the camera rays again, so no path tracing shader changed. Not measured or seen in a game yet.
+- Options: added `rtx.rayViews.view` (default 0, off), `rtx.rayViews.bounce` (off) and `rtx.rayViews.boxListFrame` (0, off). None of them is saved, and no graphics preset sets them.
+- Commits: the commit that adds this entry.
+- Docs: [PerformanceTools.md](../documentation/PerformanceTools.md)
+- Tests: `tests/rtx/unit/test_ray_views.cpp`, `tests/rtx/unit/test_frame_time.cpp`.
+
+### Wave size for ray query compute shaders on AMD GPUs
+AMD drivers choose whether a compute shader runs in waves of 32 or 64 threads, and the runtime could not ask for one. A new option requires a size for the compute shaders that trace rays. A player with a Radeon RX 9070 XT reports indirect light at 5.4 ms instead of 7.0 ms with 32. This is not measured here yet, so the driver still chooses by default.
+- Options: added `rtx.rayQueryWaveSize` (default 0, the driver chooses; restart required). No graphics preset sets it, because the picture stays the same.
+- Commits: the commit that adds this entry.
+- Docs: [PtPerformance.md](../documentation/PtPerformance.md)
+- Tests: `tests/rtx/unit/test_wave_size_choice.cpp`.
+
+### Ray tracing shaders run in smaller groups on AMD GPUs
+AMD's compilers let a compute shader that traces rays run in groups of 32 threads, unless the shader works on whole groups. The diagnostic counters of the software micromaps, the light sampling statistics and performance mode did, so the G-buffer, direct light and indirect light shaders ran in groups of 64, although the counters are off. The counters now add for each thread, and both of AMD's compilers choose 32 for these shaders by themselves.
+- Measured: compiler statistics only, not yet run in a game. On RADV (RDNA2), the SHaRC query kernel goes from 900 to 107 spilled scalar registers and its estimated run time falls by 10 %. Over six ray tracing kernels the estimate falls by 10 to 14 %. AMD's own compiler (RX 9070) also changes from 64 to 32 in all six. NVIDIA GPUs always use 32.
+- Behavior change: the `wavesMixedSunLocalPct` and `wavesSameLightPct` numbers of the `[LightSamplingStats]` log line appear only while `rtx.frameFeatures.validate` is on too. All other numbers stay.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [ShaderVariants.md](ShaderVariants.md)
 
 ### Fix: DLSS runs when only Ray Reconstruction is missing
 On a system that supports DLSS but not DLSS Ray Reconstruction, for example without `nvngx_dlssd.dll`, no upscaler ran while `rtx.enableRayReconstruction` was on, until the user opened the upscaler settings. The runtime now turns Ray Reconstruction off for the session, so DLSS upscales and NRD denoises with its own lighting settings. The log says so, and the saved user settings stay as they are.
@@ -357,6 +824,214 @@ A malformed value set through the API could end the process or set the option to
 The threads that load replacement textures, with and without RTX IO, ended at the first exception, such as a file that could not be opened or an image that found no memory. Every texture after it stayed blurry or missing until the game was restarted. Now only the texture that failed is affected. It keeps the detail it already has, and is asked for again when the failure may be temporary. The same holds for textures that are uploaded on the render thread, where running out of memory threw out of the frame.
 - Options: none.
 - Commits: the commit that adds this entry, the first part ported from NVIDIA dxvk-remix f044dbafcd4.
+
+### Fix: video memory blocks are 32 MiB, scene content gets its own memory from 4 MiB, empty blocks go back faster near the limit
+With the fixes above, a tester log still showed driver usage over the budget made of free space inside blocks in every block kind, not of content: a 128 MiB block goes back to the driver only when all of it is empty. Device-local blocks are now 32 MiB (the size scene-content, geometry and micromap blocks already had), scene content gets memory of its own from 4 MiB instead of 8 MiB, and while driver usage is above `rtx.vramBudget.highPercent`, up to 4 spare empty blocks go back every 10 frames instead of 2 every 60. Driver usage alone still never lowers quality or asks the host to release content. This changes memory behaviour for every game: more, smaller driver allocations (each own allocation stays under the guard that keeps half of the driver's allocation limit in reserve), less memory held in partly used blocks.
+- Options: default changed `dxvk.deviceLocalMemoryChunkSizeMB` 128 → 32; default changed `rtx.vramBudget.ownMemoryMinSizeMB` 8 → 4. A game that wants the old behaviour sets `dxvk.deviceLocalMemoryChunkSizeMB = 128` and `rtx.vramBudget.ownMemoryMinSizeMB = 8`. Preset-independent: it changes where memory comes from, not quality.
+- Commits: port of 1dce74e6f62 (Fallout 4 line), the block size, own-memory and faster block return parts.
+- Docs: [D3D9-Performance.md](D3D9-Performance.md)
+
+### Fix: the host is no longer asked to release content once nothing is left to release
+The VRAM pressure level holds for a while after usage falls (`rtx.vramBudget.relaxFrames`), and `requestHostRelease` stayed on with it while `bytesToRelease` was already 0. Fallout 4 hid about 970 far objects after usage was at half the budget, and brought them all back at once. `requestHostRelease` now also needs `bytesToRelease` above 0. Only hosts that read `remixapi_GetMemoryPressure` see a difference.
+- Options: none (`rtx.vramBudget.signalHost` describes the new rule).
+- Commits: port of 90ed0ff6ea3 (Fallout 4 line).
+- Docs: [RemixApi-Performance.md](RemixApi-Performance.md)
+
+### Fix: less VRAM lost to free space inside memory blocks with heavily streamed game textures
+A tester log on a large mod list reached 101 % of the driver's budget within four minutes with about 2.4 GiB free inside memory blocks: streamed 11-21 MiB 4K textures shared 32 MiB scene-content blocks with smaller textures, so freeing one left a hole that a longer-lived texture pinned, and blocks went back to the driver only when empty. Above `highPercent` new allocations also skipped draining blocks and opened new ones, and the pressure level counted all free space inside blocks as headroom, so reclaiming started late. Scene-content resources (game textures and buffers, material textures) of `rtx.vramBudget.ownMemoryMinSizeMB` or more now get device memory of their own, which goes back to the driver when they are freed; an allocation that fits no other block uses free space in a draining block before a new block is made, at every level; demand credits only free slices of 1 MiB or more (256 KiB in small-allocation blocks). A `[VramBlocks]` line at the `[VramBudget]` cadence reports blocks opened and freed, own allocations made, freed and live, and free and usable free space per block kind. This changes where memory comes from in every game.
+- Options: added `rtx.vramBudget.ownMemoryMinSizeMB` (8; 0 = only resources of 32 MiB or more), on by default against the default-off rule because it is the fix. `rtx.vramBudget.highPercent` no longer keeps allocations out of draining blocks. Preset-independent: it changes where memory comes from, not quality.
+- Measured: in an allocator model with the real free list (`test_memory_block_reuse`: 1500 live textures, 15 % of them 11-21 MiB, the rest 0.25-4 MiB, 60,000 replacements), peak allocated memory fell from 1.62-1.71x the live textures to 1.12-1.16x, and blocks opened from 588-849 to 100-103.
+- Commits: port of f317ef23b5d (Fallout 4 line), without the rule from it and 338c5ec8af2 that let driver usage alone raise the level, which 1dce74e6f62 removed again there.
+- Docs: [D3D9-Performance.md](D3D9-Performance.md), [RemixApi-Performance.md](RemixApi-Performance.md)
+
+### Pre-exposure steps only after 4.5 stops of drift (default changed for every game)
+The pre-exposure now steps to a new power of two only when the exposure has moved more than 4.5 stops from it (was 1.5). Every step restarts the histories that cannot be rescaled (NRC, the froxel radiance, the volume reservoirs) and moves the DLSS-RR input scale, so steps should be rare; 16-bit buffers have the range for several stops of drift, and the Fallout 4 line has run with 4 since 2026-12-13. This is a default change for every game that runs with pre-exposure (`rtx.preExposure.enable`, on by default): fewer steps, the same final brightness. The old behaviour: `rtx.preExposure.hysteresisStops = 1` in the game's `rtx.conf`.
+- Options: default changed `rtx.preExposure.hysteresisStops` 1 → 4.
+- Commits: ported from the Fallout 4 line, the pre-exposure part of 5fe93e0f6fa.
+
+### Fix: DLSS Ray Reconstruction keeps its history when the pre-exposure steps
+DLSS-RR was reset on every pre-exposure step, so each step restarted it from sparse frames: the image lost its detail for about a second, and the auto exposure meter, which reads its output, could adapt to those frames far enough to cause the next step (the indoor brightness and green-tint cycle seen in Fallout 4 and New Vegas). DLSS-RR supports neither exposure nor pre-exposure (DLSS-RR Integration Guide, 3.7), so its history is now kept across a step and on a step its input keeps the old scale (it moves back, at 0.004 stops per frame, only when it is more than 6 stops from the pre-exposure) and its output is scaled back. Two small compute passes (a multiply of the DLSS-RR input and output, clamped to the 16-bit range) run only while DLSS-RR is active and the input scale is not exactly 1: never before the first step after a history reset, and after a step until the pre-exposure steps back, the history resets or the option is turned off. A faster return to the new scale (tried on the Fallout 4 line at about 100 frames and at 0.05 stops per frame) visibly darkened the image and wore the history down. Changes every game that runs DLSS-RR with pre-exposure (both on by default); `rtx.rayreconstruction.smoothPreExposureSteps = False` keeps the history and drops the scale passes, and the old reset on each step is not kept as an option.
+- Options: added `rtx.rayreconstruction.smoothPreExposureSteps` (default on).
+- Commits: ported from the Fallout 4 line, 66b6f0b3c9e, the Ray Reconstruction part of 606caf5b1ac and of 5fe93e0f6fa.
+
+### Fix: auto exposure no longer pumps after a pre-exposure step
+A pre-exposure step restarts the temporal histories that are not rescaled (the froxel radiance, NRC), and the auto exposure meter adapted to those restarted frames far enough to cause the next step: a repeating brightness and colour cycle indoors (seen in Fallout 4 and New Vegas; forcing the pre-exposure to 1 stopped it). The meter now holds the exposure for 8 frames after a step; a step needs at least `rtx.preExposure.hysteresisStops` + 0.5 stops of drift, so the hold is not visible, and snaps after a reset still happen. Two histories that were kept in the wrong units on a step are fixed too: the NEE cache's preserved light samples are now rescaled by the step like the other preserved radiance, and Volume ReSTIR no longer reuses its reservoirs on a step frame (their weights are in the units of the frame that wrote them; the froxel radiance was already reset there). Changes every game that runs with pre-exposure (`rtx.preExposure.enable`, on by default), only on the frames after a step.
+- Options: none.
+- Commits: ported from the Fallout 4 line, 8b81f4bb514 and the volumetric part of 606caf5b1ac.
+
+### Spec/gloss metals: optional gloss band turns dirt painted only into the gloss channel into a non-metal
+Spec/gloss content often keeps a metal's full specular level under its dirt and wear and paints the dirt only into the gloss channel, so metal-from-specular texels (`remixapi_MaterialInfoOpaqueSpecGlossEXT` with a metal ramp) render that dirt as rough metal at the clean metal's reflectance: bright grey blotches that catch the sky where the source game shows dark grime. A new gloss band blends such texels from metal to a non-metal that keeps the texture's base colour and the standard 0.04 F0. Off by default, so no game changes until it sets the two options; it also turns uniformly rough metals into non-metals, so the band should stay below the gloss of a game's intended rough metals.
+- Options: added `rtx.opaqueMaterial.specularMetalGlossLow` and `rtx.opaqueMaterial.specularMetalGlossHigh` (default 0 and 0, off; menu: next to "Material Dielectric Specular").
+- Commits: this branch, ported from the Fallout 4 line (250a6989f70).
+
+### Fix: thick translucency with subsurface scattering turned off
+With both `rtx.subsurface.enableThinOpaque` and `rtx.subsurface.enableDiffusionProfile` off, the G-buffer reads cleared the slot that holds a translucent surface's source material, so a ray entering thick translucency (glass, water) at the first hit took material 0 as its medium: wrong colour and attenuation through it. The slot is now cleared for opaque surfaces only. Both options are on by default, so only games or settings that turn both off see a change.
+- Options: none.
+- Commits: this branch, ported from the Fallout 4 line (07a4ead9072).
+
+### Fix: less light noise on opted-in thin-walled materials
+With `rtx.opaqueMaterial.energyConservingBsdf.mode` at "Opt-in materials only", RTXDI's target function treated a material with OpenPBR inputs but no coat, fuzz or metal tint as a legacy material, so for thin-walled leaves it chose lights for a diffuse reflection the final shading does not have. It now reads the material's OpenPBR flag as material creation does. Only the choice of light samples changes (less noise, the same average). The default mode "All opaque materials" renders the same as before.
+- Options: none.
+- Commits: this branch, ported from the Fallout 4 line (4de7e6d0d87).
+- Docs: [FoliageSystem.md](../documentation/FoliageSystem.md)
+
+### Fix: leaves no longer shadow their own indirect light from behind
+ReSTIR GI's final visibility test (`rtx.restirGI.useFinalVisibility`, on by default) started its ray on the viewer's side of a thin-opaque surface, so a light sample behind a leaf had to cross the leaf itself and came out shadowed, dropping the indirect light the leaf transmits. The ray now starts on the sample's side, as the direct light visibility rays already do. Changes the look of thin-opaque subsurface materials (leaves, grass, paper) in every game that has them while ReSTIR GI is on: back-lit foliage gets its transmitted indirect light. Other materials are unchanged.
+- Options: none.
+- Commits: this branch, ported from the Fallout 4 line (6c59f752923).
+- Docs: [FoliageSystem.md](../documentation/FoliageSystem.md)
+
+### Fix: thin-walled leaves keep their diffuse reflection
+Under the energy-conserving BSDF, a thin-walled material (thin-opaque subsurface with a measurement distance of at most 0.05, such as leaves and paper) splits its diffuse energy into reflection and transmission by the share s = max(t) / max(albedo). The transmission colour t did not get the albedo's later factors, so dark texels and coated leaves lost most or all of their diffuse reflection, and black texels still let the constant through. Now t follows the material's final albedo when the albedo texture is its transmission texture, takes the albedo's darkening from the coat and detail layers otherwise, and without a transmission texture is capped at the constant's largest channel times the albedo. Changes the look of thin-walled materials in every game that has them (the default mode shades all opaque materials with this BSDF): dark and coated leaves reflect more and black texels no longer glow from behind. Other materials are unchanged.
+- Options: none.
+- Commits: this branch, ported from the Fallout 4 line (49fcca0e369 without its wetness parts, 22bdd532988).
+- Docs: [FoliageSystem.md](../documentation/FoliageSystem.md)
+
+### Fix: split coat PSR reflections lost part of their ReSTIR GI light
+With `rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr` and ReSTIR GI's MIS on (`rtx.restirGI.misMode` not 0), the mirror image of a split pixel got its ReSTIR GI specular light only on the frames that picked it, so its indirect reflection came out too dark by the share of frames that lit the kept surface. It is now added on every frame, and the NEE cache's first-bounce sample on those frames gets its MIS weight instead of being counted twice. Only pixels split by that option change; it is off by default, so other games see no difference. Derived from the code; not measured in a game yet.
+- Options: none.
+- Commits: this branch, ported from the Fallout 4 line (c2adbee7a61, c4e973c4289) without its A/B switch `splitCoatPsrReSTIRGISpecularSelectedOnly`.
+- Docs: [EnergyConservingBsdf.md](../documentation/EnergyConservingBsdf.md)
+
+### Split coat PSR: less noise where the mirror lobe reflects the sky
+With `rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr` on, a split pixel whose PSR ray misses (a wet street or a lacquered surface reflecting the sky) now lights its kept surface on every frame at full weight. Before, the frames that picked the PSR surface had nothing left to light, so the kept surface was lit on only part of the frames at a higher weight: the same average, with up to 4x the noise. Only pixels split by that option change; it is off by default, so other games see no difference.
+- Options: none.
+- Commits: this branch, ported from the Fallout 4 line (d309df7cd05, 1ea9c6a9df0).
+- Docs: [EnergyConservingBsdf.md](../documentation/EnergyConservingBsdf.md)
+
+### Fog can hide the sun's reflection more than it dims the sunlight
+A glossy surface mirrors the sun so brightly that the share of it thin ground fog lets through still clips to white, so wet or polished surfaces sparkled in fog as if nothing were in front of the sun. Haze v3's fog transmittance can now be applied to the sun's and moon's reflection as a power, without changing their diffuse light. At the default of 1 the picture is unchanged.
+- Options: added `rtx.skyProvider.sunReflectionFogPower` (default 1 = off), in the sky menu under Ground fog ("Fog Hides Sun Reflections").
+- Commits: this commit (from the Fallout 4 line, c4f3d2660ed).
+
+### Add: physical brightness for blended particles
+Smoke, dust, fire and other blended effects counted their opacity twice, and a fixed factor of 4 made up for it on average. That is right only at 25% opacity: a particle of 5% opacity got a fifth of its light, and one of 100% opacity four times its light. The new option blends them as if they were sorted one over the other.
+- Options: `rtx.wboitPhysicalBrightness`, off by default, which keeps the current look ("Physical Brightness" under Weighted Blended OIT). On, thin smoke and dust get brighter, dense particles darker, and `rtx.wboitEnergyLossCompensation` is not used. Effects whose brightness was raised or lowered to suit the old result need a new look. Use it with `rtx.emissiveFollowsAlphaBlend`, or glowing cards with plain alpha blending show their whole rectangle, as they already do with `rtx.wboitEnabled` off.
+- Commits: this commit.
+
+### Add: leaves lit the same way by direct and by bounce light
+In legacy shading, very thin leaves and grass were lit in two ways that disagree. Light that reached them by bouncing was split: half reflected, half shining through. Light taken straight from lamps and the sun was reflected in full and hardly shone through at all. The new option makes light sources use the same split.
+- Options: `rtx.subsurface.matchThinOpaqueLighting`, off by default, which keeps the current look. On, leaves lit from the front get up to half as bright, and leaves lit from behind get much brighter.
+- Commits: this commit.
+- Docs: documentation/FoliageSystem.md.
+
+### Fix: one-sided emissive surfaces no longer light what is behind them
+A surface with back face culling can only be seen from its front, and bounce rays find its light only there. The NEE cache sampled such emissive triangles from both sides, so a one-sided sign, screen or lamp shade without a back also lit the floor and walls behind it. It now lights its front side only, and the samples spent on its back go to other emissive triangles.
+- Options: none. Only with `rtx.neeCache.enable`. Surfaces without back face culling, particles and `rtx.enableCulling` off are unchanged.
+- Commits: this commit.
+
+### Fix: very dark colors keep their light
+Before denoising, the light on a surface is divided by its color, and afterwards multiplied by it again. The division used at least 0.01, the multiplication did not, so a color channel below 0.01 came out too dark: 0.005 showed half of its light, 0.002 a fifth. This also hit single channels of strong colors, such as the blue of a pure yellow. The limit is now 0.001.
+- Options: none. With every denoiser and with DLSS Ray Reconstruction, whose color inputs are unchanged. Visible on near-black surfaces in strong light.
+- Commits: this commit.
+
+### Fix: the NEE cache drops lights that are gone
+A light that was switched off or removed stayed in the NEE cache for a frame under an index past the end of the light list, and the next frame looked that index up past the end of the light mapping. Such lights now leave the cache at once, so their share of the samples goes to the lights that are left.
+- Options: none. Only with `rtx.neeCache.enable`.
+- Commits: this commit.
+
+### Fix: cylinder lights reach every surface that sees part of them
+The test that skips a light behind a surface looked at the middle of the tube and at a point one full length further along its axis, not at its two ends. A surface that could see only the other half of the tube got no light from it. The test now uses both ends, and the light's weight uses the nearest point of the tube.
+- Options: none. Only cylinder lights, when lights are picked with RTXDI or RIS. The light BVH already used the right ends.
+- Commits: this commit.
+
+### Fix: the stronger of two overlapping decals wins in reflections and bounce light
+A bounce ray keeps one of the decals that overlap where it hits, picked at random by opacity. The pick was reversed, so the more transparent decal won: of two decals with opacity 0.9 and 0.1 the strong one was kept 10% of the time instead of 90%.
+- Options: none. Only where two or more decals overlap and none of them is nearly opaque. The camera's own view was not affected.
+
+### Option to keep the color of bright indirect reflections
+The limit on bright spots in indirect reflections, `rtx.restirGI.fireflyThreshold`, cuts red, green and blue one by one, so bright colored reflections turn paler. It also applies in every indirect lighting mode, not only with ReSTIR GI. A new option limits the brightness instead and keeps the color. The default keeps the image as it was.
+- Strong blue and red reflections can get brighter with the new settings. The third setting leaves the limit out without ReSTIR GI, which can add noise and flicker.
+- The graphics presets do not set the option, because it does not change performance.
+- Options: `rtx.integrateIndirect.specularFireflyFilterMode` (0: Per Channel, 1: Keep Color, 2: Keep Color, ReSTIR GI Only; default 0), in the menu under Integrator.
+- Commits: this commit.
+
+### Fix: the sky no longer shines through water and glass that has no far side
+A bounce ray that leaves the scene while it is inside water or thick glass saw the sky at full brightness, although the material absorbs light over distance. This happens where a water surface or pane has no bottom or back, for example at the edge of a lake. The sky is now absorbed there, as it already was for what the camera sees directly or in reflections. Materials that absorb nothing are unchanged.
+- Windows built from a single sheet of thick tinted glass let no sky light through in bounces any more. Give such glass the thin-walled setting.
+- Options: none.
+- Commits: this commit.
+
+### Fix: sharp reflections and emissive light with Russian roulette on the first bounce
+With `rtx.pathMinBounces` at 0, the chance that Russian roulette gives a first bounce was mixed into its solid angle PDF. Mirror reflections then read blurry textures, because the ray no longer counted as a mirror ray, and up to 13 % of the light from emissive surfaces was missing. The chance is now kept apart from the PDF, and only ReSTIR GI, which needs the product, combines them.
+- Options: none. The Medium and Low graphics presets set `rtx.pathMinBounces` to 0. Nothing changes with the default of 1, which the High and Ultra presets use.
+- Commits: this commit.
+
+### Fix: no flash of light after an emissive mesh is rebuilt
+When an emissive mesh is rebuilt, the NEE cache lights surfaces from the samples it saved before, for up to `rtx.neeCache.reshuffleMaxAge` frames. Bounce rays that hit the same mesh did not know about those samples and added all of its light as well, so it counted up to twice until the cache had caught up. Such hits now find the saved sample nearest to them and share the light with it.
+- A new emissive surface that appears right beside a known one can light its surroundings too little for those frames.
+- Options: none. Only with `rtx.neeCache.enableReshuffleResilience` (on by default).
+- Commits: this commit.
+
+### Fix: highlights of the first bounce have the right strength with lobe dithering
+The dithering that spreads diffuse and specular bounces over neighbouring pixels rounded the chance of each kind to steps of 1/16, but the light was balanced for the exact chance. Specular light of the first bounce came out up to 25 % too bright and diffuse light up to 8 % too dark, depending on the material, and the diffuse light of some materials with very strong reflections was missing. A small random part now fills the steps, so both are right on average.
+- Indirect highlights and reflections on some materials are a little darker, and diffuse bounce light is a little brighter.
+- Options: none. Only with `rtx.enableFirstBounceLobeProbabilityDithering` (on by default). The DLSS Ray Reconstruction preset and sparse rendering turn it off.
+- Commits: this commit.
+
+### Fix: Russian roulette no longer keeps very dark paths too often
+Russian roulette ends most bounce paths that carry little light and makes the survivors brighter to balance that. Its random number had steps of 1/256, so paths with a smaller chance than that survived far more often than the balance assumed. They added a little too much light, mostly as rare bright dots on dark materials. The number now has full precision.
+- Options: none. Dark scenes can be very slightly darker and have fewer stray bright dots.
+- Commits: this commit.
+
+### Fix: every light can be picked in scenes with more than 255 lights
+Bounces pick lights from the whole light list with a random number that had only 255 values. With 400 lights about a third was never picked, and the ones that were counted too much. Lights were then missing from bounce light until the NEE cache had found them some other way. The triangles of emissive objects with more than 255 triangles had the same fault. These picks now use random numbers with full precision.
+- Options: none. Scenes with few lights look the same.
+- Commits: this commit.
+
+### Fix: hit distances of bounce rays include the pieces before cutouts, portals and glass
+A bounce ray that passes a cutout, a clipped triangle or a portal goes on as a new piece, and only the length of the last piece was used. Reflections seen past foliage or fences told the denoiser a distance that was too short. The sharing of emissive light between bounce ray and NEE cache used the same length, so emissive surfaces behind foliage, fences or glass lit other surfaces up to twice as much as they should. Both now use the whole distance from the surface the ray left.
+- Surfaces lit by emissive surfaces behind foliage, fences or glass can be darker.
+- Options: none. The ray payload does not grow.
+- Commits: this commit.
+
+### Fix: glass, water and mirrors in front of the sky were too bright
+A reflection or refraction ray (PSR) that left the scene added the light the pixel already held to it a second time. The surface's own glow and its diffuse layer counted twice, four times where both rays of a glass pixel left the scene, and the reflected sky then counted twice as well. The miss now replaces the stored light, as a hit does. Such glass, water and mirrors get darker; surfaces without a glow or a diffuse layer change only where both rays miss.
+- Options: none.
+- Commits: this commit. Port of upstream `ac50e03b2ee` (REMIX-6708).
+
+### A way to make video memory run out on purpose
+Settings that make allocations of chosen kinds fail, or limit how much video memory Remix uses, to test how the runtime handles a full graphics card. They are in the menu under Developer Options, "Video Memory Failure Test", and are never saved.
+- Options: added `rtx.memory.faultInjection.failCategoryMask`, `failAfterCount` and `deviceLocalHeapLimitMB` (default 0, which is off), and `failProbability` (default 1, only used with a mask).
+- Commits: the commit that adds this entry.
+
+### Wavy water and textured glass: steadier guides for Ray Reconstruction
+Behind glass and water, Ray Reconstruction is told the depth, motion and normal of whatever is seen through the surface. Where the surface is wavy, neighbouring pixels look at quite different things behind it, so that information is noise and the picture smears. A small new pass measures how much the surface's normals change from pixel to pixel, and where that is too much the surface keeps its own depth, motion and normal. Flat glass is unchanged. Small, strongly curved glass such as bottles keeps its own guides as well. It only runs with Ray Reconstruction and transmission PSR, and not with the neural radiance cache or raytraced render targets, which keep the old behaviour. The new debug view "PSR Transmission Guide Perceptual Roughness" shows the measured value.
+- Options: new `rtx.psr.transmissionGuidePerceptualRoughnessThreshold` (default 0.1, 1 turns it off), in the menu under PSR. All graphics presets use the same value.
+- Commits: ported from NVIDIA dxvk-remix 17d81d12533.
+
+### Decals: the decal pass no longer builds the materials of smoke and other particles
+With decal blending on, a pass after the primary rays walks everything see-through between the camera and the surface to find the decals. It built the full material of every particle it met on the way, all texture reads included, and then used none of it. It now skips anything that is not a decal before building it. The particle walks also test for decals first, instead of building a decal's surface and then dropping it. The image is the same. The GPU time saved depends on how much smoke, fire and dust is on screen and has not been measured yet.
+- Options: none.
+- Measured: shader code size changes by at most 0.2%.
+- Commits: ported from NVIDIA dxvk-remix 4a121594d35.
+
+### Eyes: the eyeball's normal no longer points into the head
+With `rtx.eye.enable` the shader builds the normal of a sphere for the eye. Its depth part had the wrong sign, so the lit side and the shadowed side were swapped around the iris, and the iris moved the wrong way behind the cornea when the view changed. The normal now also keeps tilting past the edge of the sphere set by the two radius options instead of turning fully sideways, which made grazing reflections and dark whites towards the corners of the eye. Nothing changes with the option off, which is the default.
+- Options: none new. `rtx.eye.eyeballSphereOffset` and `rtx.eye.corneaSphereOffset` keep their meaning.
+- Commits: ported from NVIDIA dxvk-remix b1f1618b0.
+
+### Particles: every random property is random on its own
+One random number per particle set its lifetime, rotation, rotation speed, colour, size, sprite frame, texture flip and spawn time, so all of them moved together: big particles always lived long and had the same colour. Each now has its own number, derived from the seed the particle already stores. A continuous emitter's particles also start as far along their path as their spawn time within the frame says, so fast streams no longer come out in one clump per frame at low frame rates. That start respects locked axes and the speed limit. Bursts still spawn at one moment. Existing effects keep their ranges and rates but look slightly different.
+- Options: none.
+- Commits: ported from NVIDIA dxvk-remix 6a14cd21bb1.
+
+### A mesh drawn both solid and alpha tested no longer mixes the two up
+When a game draws the same mesh and texture once with and once without alpha testing, the draws share their ray tracing geometry, and it was built as solid or as cutout depending on which draw came first. The cutouts could then turn solid, or the solid ones paid for alpha tests they do not need. Every instance now has its own setting: in merged geometry through its own copy of the flags, and on a mesh's own acceleration structure through the instance flags of the scene structure, without rebuilding or duplicating it.
+- Options: none.
+- Commits: own fix, prompted by NVIDIA dxvk-remix bb049623461 and 30ba63b461f.
+
+### Sparse rendering no longer brightens the image
+With the blue noise source, the default, one noise value too many counted as active, so the inactive pixels were made up for with slightly too much light: 0.7 % at the High preset's base rate (0.357), 1.3 % at Medium's (0.228), 2.7 % at Low's (0.125) and 5.8 % at the lowest rate. The share of active pixels and the brightness correction now use the same number, exactly, for every rate. The noise is also read at a new position every 64 frames, because a pixel is not active for exactly the requested share of one 64 frame cycle, and that error used to stay at the same pixels for good.
+- Options: none.
+- Measured: counted offline over all 256 stored rates and the shipped noise texture (`tests/rtx/unit/test_sparse_activity.cpp`). No image measurement yet.
+- Commits: ported in parts from NVIDIA dxvk-remix 65c7ce3ed14, 9a4ee406b58 and 1689afa9c95.
+
+### A D3D9 game's own particles drawn without ray tracing
+Particles a Direct3D 9 game draws itself can go to the raster particle pass instead of the path tracer, by mode for every particle-tagged texture and by list for single textures. The pass draws the game's own geometry with its texture stage, sampler, alpha test and blending, lit and hidden like host particle batches, and the draw costs no acceleration structure or ray work. Such particles light nothing, cast no shadows and are missing from reflections, scene captures and picking. A draw the pass cannot reproduce stays path traced, and the log says why once per texture.
+- Options: added `rtx.rasterParticles.taggedParticles` (default 0: path traced, 1: automatic, 2: all), `rtx.rasterParticles.taggedParticlesInReflections` (default off), `rtx.rasterParticleTextures` and `rtx.pathTracedParticleTextures` (default empty). With the defaults nothing changes. No graphics preset sets them, because whether a particle has to light the scene depends on the game and its effects, not on the GPU.
+- Commits: this PR.
+- Docs: [RasterParticles.md](../documentation/RasterParticles.md)
 
 ### Specular occlusion texture map
 Opaque materials can now supply a per-pixel linear micro-occlusion map via USD `inputs:specular_occlusion_texture` (declared in `AperturePBR_Opacity.mdl`) or `remixapi_MaterialInfoSpecularOcclusionEXT` revision 2 (`occlusionTexture`). Its red channel multiplies `specular_occlusion_constant` per pixel in the shader (carried in BSDF entry word 29, `SURFACE_MATERIAL_BSDF_ENTRY_FLAG_SPECULAR_OCCLUSION_TEXTURE`), letting mixed-surface materials such as soil with rocks vary specular occlusion per texel while keeping existing material keys unchanged when unset.
@@ -612,6 +1287,14 @@ A presenter that recreates its own swap chain (a resize, a lost swap chain, or t
 The list of game textures that the Remix menu shows had no lock, so a texture added on one thread while another thread released one or the menu read the list could crash the runtime. It happened in New Vegas while a save loaded, when the plugin imported textures through the Remix API. Every read and change of the list now takes one lock.
 - Commits: the commit that adds this entry.
 
+### RTXDI: shadow ray for the distant light candidate
+RTXDI's initial candidates rank lights without visibility, so a sun that is blocked everywhere, as in an interior that keeps the outdoor sun, wins against the lamps in many pixels, the shadow ray then leaves those pixels dark, and the lost lamp sample also leaves the temporal history. With the new option the distant lights are sampled apart from the local lights in initial sampling, and a blocked distant candidate (or best light) is dropped before it can replace a local one. In a lamp-lit interior with the sun present (sun chosen for 38% of the primary samples, all of them blocked), lamp light was sparse specks; with the option RTXDI matches the light BVH there.
+- Options: added `rtx.di.distantLightVisibility` (default off), under the RTXDI settings as Distant Light Visibility. Preset-independent: it fixes a sampling failure rather than trading quality for speed, and costs at most one shadow ray per pixel only where a distant and a local light both reach the pixel.
+- Measured: that interior on the Medium preset (performance mode), RTXDI with the option off / on / light BVH: final image mean luma 24.5 / 27.4 / 27.9, frame-to-frame p99 change 1.7 / 1.0 / 1.0, pixels lit in the noisy direct diffuse view 10% / 26% / 28%.
+- Compile time: the initial sampling pass traces all its shadow rays from one call site, so the option adds little shader code. Cold compile on an RTX 5080, base / with the option: `rtxdi_initial_sampling` 0.53 / 0.63 s, `rtxdi_initial_sampling_layers` 0.78 / 0.94 s, all 28 RTXDI and light BVH pipelines 10.7 / 11.2 s. With a separate trace for each case it had been 1.38 s and 2.14 s.
+- Compile time, all 702 pipelines: 655 timed on the RTX 5080 under Linux, 2270.0 / 2269.6 s in total. The other 47 crash that Linux driver on both sides and were timed on an RTX 5080 Laptop GPU under Windows, 681.6 / 680.8 s. No pipeline is more than 20 % or 2 s slower than base. The pipelines over 30 s (`integrate_direct` ray-query variants, 31-51 s) are as slow at base.
+- Commits: the commit that adds this entry, and the commit that moves the shadow rays to one call site.
+
 ## 2026-12-13
 
 ### MathLib matrices are copied, not cast
@@ -635,6 +1318,47 @@ Light that a bounce ray finds on an emissive surface is shared with the NEE cach
 A glass or water pixel picks at random between the surface it reflects and the surface behind it, and that surface then picks its diffuse or specular bounce. Both picks used the same random number, so on the reflected surface the diffuse bounce was too dark and the specular one too bright, and the surface behind lost specular bounces. The pick between the two surfaces, and between a raytraced render target's screen and its picture, now has its own random numbers.
 - Options: none. Visible mostly with the first bounce lobe dithering off (`rtx.enableFirstBounceLobeProbabilityDithering`), which the DLSS Ray Reconstruction preset and sparse rendering do.
 - Commits: this commit.
+
+### Material hints from D3D9 render states (legacy material protocol)
+A game wrapper that turns shader draws into fixed-function draws can name the stages of the diffuse, normal, glow and height maps, a glossiness, a metallic value, a glow tint and extra categories in D3D9 render states 42, 149, 169 and 177, and the D3D9 frontend builds the draw's material from them. RGB normal maps, gloss in a normal map's alpha, glow and height maps reach the path tracer for wrapped draws that had only an albedo before. Same render states and meanings as New Vegas RTX, mapped onto inputs the opaque material already has, so no material record or shader changed. Not carried over: the specular-mask reading of normal alpha, `glossRoughnessMax` below 1 on D3D9 draws and the hue of a coloured glow tint (see the document).
+- Options: added `rtx.fnvProtocol.enable` (default off), `rtx.fnvProtocol.glowEmissiveIntensity` (1) and `rtx.fnvProtocol.heightDisplaceIn` (0.05), under Material Options, Material Hints From the Game, together with the normal map alpha options, which moved there from Host Integration and now also apply to these draws. Preset-independent: they describe a game's materials, not a quality trade.
+- Commits: the commit that adds this entry.
+- Docs: [LegacyMaterialProtocol.md](../documentation/LegacyMaterialProtocol.md)
+
+### Terrain layers for API materials
+`remixapi_MaterialInfoTerrainLayersEXT` (sType 0x4E560106) lets a host describe a terrain material as up to 8 texture layers that the path tracer blends per hit by two weight textures: albedo, normal and, for displaced materials, the parallax height. A layer normal map's alpha can be read as gloss. The layers live in their own extension entry after the material's entry, so no material record changed shape and materials without layers are untouched. From New Vegas RTX, with a new layout for dev.
+- Options: added `rtx.displacement.terrainMaxLayers` (default 0, all layers), and `rtx.fnvProtocol.normalAlphaMode` (default 0, alpha ignored), `rtx.fnvProtocol.glossRoughnessMin` (0) and `rtx.fnvProtocol.glossRoughnessMax` (1). Preset-independent: they shape a host's terrain look, and a material without layers never reads them.
+- The surface material extension gets entry T and a height entry after it (flag bit 15 of entry A). See `documentation/SurfaceMaterialExtension.md`, "Entry T". The 32-bit bridge forwards the struct for clients of 1.5 or later, and `rtx.apiRecord` records it.
+- Commits: the commit that adds this entry.
+
+### Auto exposure: steady when the first-person weapon fills the view
+The Halo meter now ignores first-person surfaces even without view model copies, holds the exposure for a moment when the weapon's share of the frame spikes (aiming, recoil, reloading, looking down) instead of jumping, and meters before the lens overlay so a scope's own darkening does not count. Walking into a dark building with a weapon out still adapts. From New Vegas RTX.
+- Options: added `rtx.autoExposure.halo.excludeViewModelHoldThreshold` and `rtx.autoExposure.halo.excludeViewModelSpikeMargin`, both default 1 (never hold). New Vegas RTX sets 0.85 and 0.15. Preset-independent: a behaviour setting, not a quality trade.
+- Auto exposure now runs once per frame, right after upscaling, instead of inside DLSS-NR or the tone mapper. The first-person mark is a bit of the surface's index stride byte (`SURFACE_FIRST_PERSON_FLAG`) and bit 4 of the primary surface flags.
+- Commits: the commit that adds this entry.
+
+### Save thumbnails, world space UI brightness and coplanar cutouts
+Three small features from New Vegas RTX. A game integration can ask for a thumbnail of the last ray traced frame without its interface by writing a new value to `rtx.screenshot.thumbnailRequest`; the runtime writes `rtx-remix\thumbnail.rgb` at the next present. The emissive intensity of world space UI, fixed at 2 before, is now an option with the same default. A resolver ray that continues past a cutout texel can skip only the triangle it passed, so a surface lying in the same plane (the wall under a poster or sign) is still hit instead of showing through. Defaults keep other games unchanged.
+- Options: added `rtx.screenshot.thumbnailRequest` (empty, not saved), `rtx.screenshot.thumbnailWidth` (512), `rtx.worldSpaceUiEmissiveIntensity` (2, the old fixed value), `rtx.resolveKeepsCoplanarSurfaces` (default off). Preset-independent: none trades quality for speed.
+- Commits: the commit that adds this entry.
+
+### Lenses: path-traced scopes, sights and binoculars
+Camera rays that hit a lens are traced as magnified rays, so a scope, reflex sight or binocular shows a magnified, path-traced view with its own motion vectors and history. Hosts send lenses with the main camera (`remixapi_CameraInfoLensEXT`), and mods place them on replacement meshes in USD (`RemixLensAPI`). Reticles, markings, night and thermal vision, glare, dirt, parallax and binocular apertures are part of the lens, and a dark eyepiece has no bright rim. From New Vegas RTX. Off unless `rtx.lens.enable` is set, so other games are unchanged.
+- Options: added `rtx.lens.*` (`rtx.lens.enable` default off), `rtx.highlightHostileTextures`, `rtx.heatSourceTextures`.
+- Commits: the commit that adds this entry.
+- Docs: [Lens.md](../documentation/Lens.md), [RemixApi.md](RemixApi.md#lenses-remixapi_camerainfolensext), [RemixApiChangelog.md](../documentation/RemixApiChangelog.md)
+
+### Remix API: fallback camera for frames without a draw camera
+A host can send its view with `REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`. The runtime uses it as the main camera only in a frame whose D3D9 draws set none, so a game that sends its whole world through the API still gets ray traced, and the camera never competes with the game's own draws. From New Vegas RTX.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md#camera-frame-events-remixapi_camerainfoframeeventsext), [RemixApiChangelog.md](../documentation/RemixApiChangelog.md)
+
+### World origin for hosts whose camera comes from D3D9 draws
+With `rtx.worldOrigin.enable`, the origin a host publishes in `__mcrtx.world_origin.*` also moves the camera and instance history when the main camera comes from the host's D3D9 draws, not only when it comes from `SetupCamera`. A 32-bit game that draws its world through D3D9 and its objects through the API needed this to keep motion vectors steady across origin moves. From New Vegas RTX.
+- Options: `rtx.worldOrigin.enable` description only (default unchanged, off).
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi-Migration.md](RemixApi-Migration.md#49-game-values)
 
 ### Bridge: GetUIState answers, and the client reports its CPU copies
 `GetUIState` through the 32-bit bridge says whether a Remix menu is open instead of always saying none. The client exports `BridgeClient_GetMemoryStats`, the size and number of its CPU copies of surfaces and buffers, for hosts that watch the address space of a 32-bit game.
@@ -681,6 +1405,7 @@ Textures tagged "Hide Texture Repetition" are shown as random patches that fade 
 - Measured: offline only. SPIR-V of 16 variants: G-buffer +1.9 to 2.3% (19 to 20 KB), indirect integration +0.4 to 0.5% (6 KB), NEE integration +1.6%, NEE cache update +3.0% (5 KB), direct integration, ray generation and raster first hit unchanged. No GPU record or payload grows. Frame time and pipeline compile time are not measured yet.
 - Commits: this commit.
 - Docs: [HexTiling.md](../documentation/HexTiling.md), [RtxOptions.md](../RtxOptions.md), [RemixApi.md](RemixApi.md)
+
 ### Fix: a failed texture read no longer shows uninitialized memory
 When a mip could not be read from disk, the texture manager still swapped in a new image with nothing copied into it. The texture now keeps the mips it has and asks again later, and the log names up to 64 such files instead of one. From New Vegas RTX 1.2.0.
 - Options: none.

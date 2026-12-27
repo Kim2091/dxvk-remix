@@ -29,8 +29,10 @@
 #include "rtx_asset_replacer.h"
 #include "rtx_fork_hooks.h"
 #include "rtx_game_capturer.h"
+#include "rtx_geometry_utils.h"
 #include "rtx_option_manager.h"
 #include "rtx_options.h"
+#include "rtx_render_origin.h"
 #include "rtx_retained_scene.h"
 #include "rtx_texture_manager.h"
 #include "translator/rtx_translator_lifetime.h"
@@ -76,30 +78,10 @@ namespace dxvk {
     return XXH3_64bits(&key, sizeof(key));
   }
 
-  // Everything of a draw that decides its instance, except its transform and bones.
   XXH64_hash_t TransientLane::descriptionHash(const ExternalDrawState& state) {
-    struct {
-      XXH64_hash_t legacyMaterial;
-      uint32_t drawCallId;
-      uint16_t doubleSided;
-      uint16_t sortOrder;  // 0x100 when unset
-      XXH64_hash_t instancing;
-      XXH64_hash_t instanceWind;
-    } data {};
-    data.legacyMaterial = state.drawCall.getMaterialData().getHash();
-    data.drawCallId = state.drawCall.drawCallID;
-    data.doubleSided = state.doubleSided ? 1u : 0u;
-    data.sortOrder = state.sortOrder.has_value() ? uint16_t(*state.sortOrder) : uint16_t(0x100);
-    if (!state.gpuInstancingTransforms.empty()) {
-      data.instancing = XXH3_64bits(state.gpuInstancingTransforms.data(), state.gpuInstancingTransforms.size() * sizeof(Matrix4));
-    }
-    // rtx.windDeform.instanceShear: the wind changes every frame, and only a full update carries it to the instance.
-    const std::optional<PointInstancerWind>& instanceWind = state.drawCall.getTransformData().instanceWind;
-    if (instanceWind.has_value()) {
-      data.instanceWind = XXH3_64bits(&*instanceWind, sizeof(PointInstancerWind));
-    }
-    const Matrix4& textureTransform = state.drawCall.getTransformData().textureTransform;
-    return XXH3_64bits_withSeed(&data, sizeof(data), XXH3_64bits(&textureTransform, sizeof(textureTransform)));
+    // The kept instance holds the picking value of its last build, so the value is part of the description here.
+    const uint32_t drawCallId = state.drawCall.drawCallID;
+    return XXH3_64bits_withSeed(&drawCallId, sizeof(drawCallId), state.computeDescriptionHash());
   }
 
   bool TransientLane::accepts(const ExternalDrawState& state, const std::vector<RasterGeometry>& submeshes) const {
@@ -217,6 +199,7 @@ namespace dxvk {
     entry.subs.assign(submeshes.size(), Submesh {});
     entry.cameraType = state.cameraType;
     entry.plainMain = state.cameraType == CameraType::Main || state.cameraType == CameraType::ViewModel;
+    bool isOutOfMemory = false;
 
     for (size_t i = 0; i < submeshes.size(); ++i) {
       std::shared_ptr<MaterialData> keepAlive;
@@ -236,9 +219,14 @@ namespace dxvk {
       } else {
         key.material = drawCall.materialIndependentGeometry ? drawCall.geometryShareKey : drawCall.getMaterialData().getHash();
       }
-      bool jumped = false;
-      Geometry* geometry = m_retained.acquireGeometry(ctx, key, drawCall, &jumped);
+      const bool isOnScreen = i < previous.size() && previous[i].instance != nullptr;
+      RetainedScene::AcquireNotes notes;
+      Geometry* geometry = m_retained.acquireGeometry(ctx, key, drawCall, isOnScreen, notes);
       sub.geometry = geometry;
+      isOutOfMemory |= notes.isOutOfMemory;
+      if (geometry == nullptr) {
+        continue;
+      }
       if (state.deforming) {
         geometry->blas.deforming = true;
       }
@@ -260,7 +248,7 @@ namespace dxvk {
       if (instance == nullptr) {
         continue;
       }
-      if (jumped) {
+      if (notes.jumped) {
         instance->teleport(instance->surface.objectToWorld, instance->surface.objectToWorld);
       }
       if (key.owner != 0) {
@@ -284,6 +272,10 @@ namespace dxvk {
         m_retained.releaseGeometry(static_cast<Geometry*>(old.geometry));
       }
     }
+    if (isOutOfMemory) {
+      // No description matches this hash, so the next draw builds the entry again.
+      entry.descHash = kEmptyHash;
+    }
     return true;
   }
 
@@ -303,6 +295,60 @@ namespace dxvk {
         m_scene.trackObjectPickingMeta(sub.pickingTextureHash, sub.instance->surface.objectPickingValue);
       }
     }
+  }
+
+  bool TransientLane::updateWind(Entry& entry, const ExternalDrawState& state, uint32_t frame) {
+    // rtx.wind.retainedUpdate: the draw differs from the entry's last one by its wind alone (same description, assets,
+    // transform, no bones). Its geometry is moved by the batched deform and its BLAS refit (RetainedScene::
+    // updateWindInPlace); the instances stay as they are, as on a kept draw, so the frame neither rebuilds the entry
+    // nor changes the scene.
+    using Geometry = RetainedScene::Geometry;
+    const SkinningData& skinning = state.drawCall.getSkinningState();
+    if (!RtxOptions::Wind::retainedUpdate() || !skinning.wind.has_value() || skinning.numBones != 0 || entry.skinned ||
+        !m_scene.device()->getCommon()->metaGeometryUtils().windBatchSupported()) {
+      return false;
+    }
+    bool any = false;
+    for (const Submesh& sub : entry.subs) {
+      if (sub.geometry == nullptr) {
+        continue;  // an ignored material
+      }
+      if (sub.instance == nullptr || sub.instance->isMarkedForGC() ||
+          !m_retained.windInPlaceReady(*static_cast<const Geometry*>(sub.geometry), frame)) {
+        return false;
+      }
+      any = true;
+    }
+    if (!any) {
+      return false;
+    }
+    for (const Submesh& sub : entry.subs) {
+      if (sub.geometry != nullptr) {
+        m_retained.updateWindInPlace(*static_cast<Geometry*>(sub.geometry), *skinning.wind);
+      }
+    }
+    keep(entry, state.frontendResolved);
+    // What the full update gives the instance of a refit geometry: the previous positions for its motion vectors
+    // (InstanceManager::updateInstance, hasPreviousPositions).
+    for (const Submesh& sub : entry.subs) {
+      if (sub.instance == nullptr || sub.geometry == nullptr) {
+        continue;
+      }
+      RtInstance& instance = *sub.instance;
+      const RaytraceGeometry& geo = static_cast<const Geometry*>(sub.geometry)->blas.modifiedGeometryData;
+      const bool motionUnstable = instance.getMaterialType() == MaterialDataType::Translucent ||
+                                  instance.testCategoryFlags(InstanceCategories::Particle) ||
+                                  instance.testCategoryFlags(InstanceCategories::WorldUI);
+      const bool isStatic = motionUnstable || instance.getMaterialType() == MaterialDataType::RayPortal;
+      if (instance.surface.previousPositionBufferIndex != geo.previousPositionBufferIndex || instance.surface.isStatic != isStatic) {
+        // Surfaces are uploaded on the full path only (unchanged scenes keep last frame's).
+        instance.surface.previousPositionBufferIndex = geo.previousPositionBufferIndex;
+        instance.surface.isStatic = isStatic;
+        m_retained.notifySceneChanged();
+      }
+    }
+    entry.boneHash = skinning.boneHash;
+    return true;
   }
 
   void TransientLane::release(Entry& entry) {
@@ -379,6 +425,10 @@ namespace dxvk {
       const bool sameDescription = !blocked && descriptionMatches && assetsMatch;
       const bool samePose = state.drawCall.getSkinningState().boneHash == entry->boneHash;
       bool done = false;
+      if (sameDescription && !samePose && !moved && updateWind(*entry, state, frame)) {
+        ++m_stats.wind;
+        done = true;
+      }
       if (sameDescription && samePose) {
         if (!moved) {
           keep(*entry, state.frontendResolved);
@@ -452,6 +502,15 @@ namespace dxvk {
     }
     entry->frameLastSeen = frame;
     return true;
+  }
+
+  void TransientLane::shiftOrigin(const Vector3d& delta) {
+    const uint32_t frame = m_scene.device()->getCurrentFrameId();
+    for (auto& [id, entry] : m_entries) {
+      if (entry.frameLastSeen != frame) {
+        entry.objectToWorld = render_origin::shift(entry.objectToWorld, delta);
+      }
+    }
   }
 
   void TransientLane::collect(RtCamera& camera, bool antiCullingSupported) {

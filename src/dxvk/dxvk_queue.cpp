@@ -36,6 +36,7 @@
 // NV-DXVK start: Nsight Graphics capture
 #include "rtx_render/rtx_nsight_capture.h"
 // NV-DXVK end
+#include "rtx_render/rtx_env.h"
 #include "rtx_render/rtx_gpu_breadcrumbs.h"
 #include "rtx_render/rtx_perf_log.h"
 
@@ -81,6 +82,8 @@ namespace dxvk {
 
   void DxvkSubmissionQueue::submit(DxvkSubmitInfo submitInfo, DxvkSubmitStatus* status) {
     ScopedCpuProfileZone();
+    // A full queue holds the caller until the graphics card has finished a command list.
+    const perf::SpentScope spent { perf::Spent::Gpu };
     std::unique_lock<dxvk::mutex> lock(m_mutex);
 
     // rtx.present.maxQueuedCommandLists: 0 keeps the built-in limit.
@@ -128,6 +131,7 @@ namespace dxvk {
   void DxvkSubmissionQueue::synchronizeSubmission(
           DxvkSubmitStatus*   status) {
     ScopedCpuProfileZone();
+    const perf::SpentScope spent { perf::Spent::Present };
     std::unique_lock<dxvk::mutex> lock(m_mutex);
 
     m_submitCond.wait(lock, [status] {
@@ -160,7 +164,7 @@ namespace dxvk {
 
   void DxvkSubmissionQueue::lockDeviceQueue() {
     ScopedCpuProfileZone();
-    m_mutexQueue.lock();
+    perf::lockAndBook(m_mutexQueue);
   }
 
 
@@ -836,8 +840,7 @@ namespace dxvk {
 
         // NV-DXVK start: GPU crash diagnostics and handling on any submission failure
         // A dropped command list never signals its fence or semaphores, so later waits on them would hang.
-        onGpuCrash("queue submission");
-        handleDeviceLost();
+        handleQueueError(status, "queue submission");
         // NV-DXVK end
       }
 
@@ -883,8 +886,7 @@ namespace dxvk {
 
         // NV-DXVK start: GPU crash diagnostics and handling on any fence wait failure
         // The command list's completion is unknown, so its resources cannot be released safely.
-        onGpuCrash("fence synchronization");
-        handleDeviceLost();
+        handleQueueError(status, "fence synchronization");
         // NV-DXVK end
       }
 
@@ -960,14 +962,8 @@ namespace dxvk {
   }
 
   void DxvkSubmissionQueue::handleDeviceLost() {
-    // Both the submit and finish threads can observe a fatal queue error. Only the first one performs
-    // crash handling. Any other thread blocks here until the process is terminated below.
-    static std::atomic<bool> s_handlingDeviceLoss(false);
-    if (s_handlingDeviceLoss.exchange(true)) {
-      while (true) {
-        Sleep(1000);
-      }
-    }
+    // Both the submit and finish threads can observe a fatal queue error.
+    enterFatalErrorHandling();
 
     // Notify the bridge client immediately so it can disable the Windows ghost dialog and
     // prepare the crash dialog window before the Aftermath wait below.
@@ -983,4 +979,40 @@ namespace dxvk {
     env::killProcess(kRemixGpuCrashExitCode);
   }
   // NV-DXVK end
+
+
+  void DxvkSubmissionQueue::handleQueueError(VkResult status, const char* reason) {
+    if (isOutOfMemoryResult(status)) {
+      handleOutOfMemory(reason);
+    } else {
+      onGpuCrash(reason);
+      handleDeviceLost();
+    }
+  }
+
+
+  void DxvkSubmissionQueue::handleOutOfMemory(const char* reason) {
+    enterFatalErrorHandling();
+
+    const char* what = describeOutOfMemory(m_lastError == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    Logger::err(str::format("[Memory] ", what, " (", reason, "). Exiting."));
+    const DxvkAdapterMemoryInfo memory = m_device->adapter()->getMemoryHeapInfo();
+    for (uint32_t i = 0; i < memory.heapCount; i++) {
+      Logger::err(str::format("[Memory] Heap ", i, ": ", memory.heaps[i].memoryAllocated >> 20, " MB used, ",
+                              memory.heaps[i].memoryBudget >> 20, " MB available to the game"));
+    }
+
+    messageBox(str::format(what, ". The game will exit now.").c_str(), "RTX Remix", MB_OK);
+    env::killProcess(1);
+  }
+
+
+  void DxvkSubmissionQueue::enterFatalErrorHandling() {
+    static std::atomic<bool> s_isHandling(false);
+    if (s_isHandling.exchange(true)) {
+      while (true) {
+        Sleep(1000);
+      }
+    }
+  }
 }

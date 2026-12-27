@@ -22,6 +22,7 @@
 #pragma once
 
 #include "rtx_asset_resolver.h"
+#include "rtx_changed_assets.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,9 @@
 #include "rtx_mod_manager.h"
 #include "rtx_utils.h"
 #include "rtx_lights_data.h"
+#include "rtx_lens_types.h"
+
+#include "rtx_point_instancer_distances.h"
 #include "rtx_zone.h"
 
 namespace dxvk {
@@ -61,6 +65,7 @@ namespace dxvk {
       eMesh,
       eLight,
       eGraph,
+      eLens,
       eNone,
     };
     Categorizer categories;
@@ -70,6 +75,7 @@ namespace dxvk {
 
     std::optional<RtxParticleSystemDesc> particleSystem;
     std::optional<LightData> lightData;
+    std::optional<LensReplacement> lensData;
     // Shared pointer because multiple AssetReplacements can use the same material.
     // Set to null if the mesh should use the original material instead
     std::shared_ptr<MaterialData> materialData;
@@ -84,6 +90,7 @@ namespace dxvk {
     // Stored as shared_ptr so downstream consumers (DrawCallTransforms, RtSurface,
     // PointInstancerBatch) can safely reference the data across frame boundaries.
     std::shared_ptr<std::vector<Matrix4>> instancesToObject;
+    PointInstancerDistances instancerDistances;
     // If this replacement represents a single instance from a pointInstancer, then this will 
     // contain the index of the instance in the pointInstancer.
     uint32_t pointInstanceIndex = kInvalidPointInstanceIndex; 
@@ -659,6 +666,8 @@ namespace dxvk {
   };
 
   struct AssetReplacer {
+    friend class RtxMemoryReport; // Counts the API meshes and materials that nothing uses.
+
     // Host asset keys and aliases of API meshes and materials.
     AssetResolver& assetResolver() { return m_assetResolver; }
     const AssetResolver& assetResolver() const { return m_assetResolver; }
@@ -727,22 +736,11 @@ namespace dxvk {
     uint64_t getExternalAssetEpoch() const { return m_externalAssetEpoch; }
     // rtx.retainedPreciseInvalidation: the same changes split into those that can affect any
     // external draw (mods, reload, secret replacements, variants; this epoch) and those that affect
-    // only draws using a given API mesh or material handle (registered, refreshed or destroyed;
-    // collected until taken). Mesh and material handles are distinct objects, so one list holds both.
+    // only draws using a given API mesh or material handle (registered, refreshed or destroyed).
+    // Mesh and material handles are distinct objects, so one list holds both.
     uint64_t getExternalAssetGlobalEpoch() const { return m_externalAssetGlobalEpoch; }
-    void takeChangedExternalAssets(std::vector<uint64_t>& out) {
-      out.swap(m_changedExternalAssets);
-      m_changedExternalAssets.clear();
-    }
-    void noteChangedExternalAsset(uint64_t handle) {
-      // Nobody may be taking them (no retained replay): past this many, treat it as a global change.
-      if (m_changedExternalAssets.size() >= 65536) {
-        m_changedExternalAssets.clear();
-        ++m_externalAssetGlobalEpoch;
-        return;
-      }
-      m_changedExternalAssets.push_back(handle);
-    }
+    ChangedAssets& changedExternalAssets() { return m_changedExternalAssets; }
+    void noteChangedExternalAsset(uint64_t handle) { m_changedExternalAssets.note(handle); }
 
     void markVariantStatus(const XXH64_hash_t assetHash,
                            const size_t variantId,
@@ -771,6 +769,48 @@ namespace dxvk {
     void noteTextureReplaced(const TextureRef& ref);
     // Returns the number of material texture refs re-pointed.
     uint32_t applyTextureRefreshes();
+
+    // Calls fn(TextureRef&) for every texture slot of the material, also for empty ones. The terrain layers are shared
+    // between copies of a material and have their own TerrainLayersMaterialData::forEachTexture.
+    template<typename Fn> static void forEachTexture(MaterialData& material, const Fn& fn) {
+      switch (material.getType()) {
+      case MaterialDataType::Opaque: {
+        OpaqueMaterialData& m = material.getOpaqueMaterialData();
+        fn(m.getAlbedoOpacityTexture());
+        fn(m.getNormalTexture());
+        fn(m.getTangentTexture());
+        fn(m.getHeightTexture());
+        fn(m.getRoughnessTexture());
+        fn(m.getMetallicTexture());
+        fn(m.getEmissiveColorTexture());
+        fn(m.getSubsurfaceTransmittanceTexture());
+        fn(m.getSubsurfaceThicknessTexture());
+        fn(m.getSubsurfaceSingleScatteringAlbedoTexture());
+        fn(m.getSubsurfaceRadiusTexture());
+        fn(m.getSecondaryTexture());
+        fn(m.getCoatWeightTexture());
+        fn(m.getSpecularOcclusionTexture());
+        fn(m.getLayers().detailNormalTexture);
+        fn(m.getLayers().layerMaskTexture);
+        break;
+      }
+      case MaterialDataType::Translucent: {
+        TranslucentMaterialData& m = material.getTranslucentMaterialData();
+        fn(m.getNormalTexture());
+        fn(m.getTransmittanceTexture());
+        fn(m.getEmissiveColorTexture());
+        break;
+      }
+      case MaterialDataType::RayPortal: {
+        RayPortalMaterialData& m = material.getRayPortalMaterialData();
+        fn(m.getMaskTexture());
+        fn(m.getMaskTexture2());
+        break;
+      }
+      default:
+        break;
+      }
+    }
 
     // refreshGeometry: replace the geometry of an already-registered handle in place
     // (remixapi_MeshInfoRefreshGeometryEXT) instead of ignoring the repeated registration. The previous
@@ -805,7 +845,7 @@ namespace dxvk {
     fast_unordered_cache<VariantInfo> m_variantInfos;
     uint64_t m_externalAssetEpoch = 0;
     uint64_t m_externalAssetGlobalEpoch = 0;
-    std::vector<uint64_t> m_changedExternalAssets;
+    ChangedAssets m_changedExternalAssets;
     AssetResolver m_assetResolver;
     SecretReplacements m_secretReplacements;
 

@@ -30,6 +30,7 @@
 #include "rtx/concept/camera/camera.slangh"
 #include "rtx/concept/ray_portal/ray_portal.slangh"
 #endif
+#include "rtx/concept/lens/lens.h"
 
 #include "rtx/pass/nrd_args.h"
 #include "rtx/pass/nrc_args.h"
@@ -91,7 +92,8 @@ struct NeeCacheArgs {
   float triangleExplorationProbability;
   float triangleExplorationAcceptRangeRatio;
 
-  uint padding;
+  // The number of surfaces in the previous frame's primitive ID prefix sum.
+  uint previousSurfaceCount;
   uint enableReshuffleResilience;
   uint reshuffleMaxAge;
   uint enableSpatialReuse;
@@ -138,6 +140,17 @@ struct EyeArgs {
   uint  pad0;
 };
 
+// The linear part of the view-model perspective correction and its inverse (rtx.viewModel.perspectiveCorrection).
+// The correction stretches view-model geometry in the main camera's world, and its normals with it.
+// View-model surfaces are therefore lit in the view-model camera's world, which has no stretch:
+// a normal goes there with mul(normal, viewModelToWorld) and a direction with mul(worldToViewModel, direction).
+struct ViewModelArgs {
+  mat3 viewModelToWorld;
+  mat3 worldToViewModel;
+  // Keeps the size a multiple of 16 bytes, which C++ aligns the camera that follows to.
+  vec2 pad0;
+};
+
 struct ShadowTerminatorArgs
 {
   uint  enableOffset;
@@ -154,6 +167,13 @@ struct ShadowTerminatorArgs
 // Opaque surfaces at indirect and cache update hits are shaded from the albedo, opacity and emission textures only
 // (resolveSimplifySecondaryHit).
 #define SECONDARY_RAY_FLAG_SIMPLE_SHADING (1u << 1)
+
+// RaytraceArgs::indirectSpecularFireflyFilter, how reSTIRGIFireflyThreshold limits the first bounce's specular radiance.
+#define INDIRECT_SPECULAR_FIREFLY_FILTER_OFF 0u
+// Each color channel on its own, which desaturates bright colors.
+#define INDIRECT_SPECULAR_FIREFLY_FILTER_PER_CHANNEL 1u
+// The luminance, with the channels scaled together.
+#define INDIRECT_SPECULAR_FIREFLY_FILTER_LUMINANCE 2u
 
 // Values of RaytraceArgs::underwaterEnable.
 #define UNDERWATER_OFF 0
@@ -194,6 +214,7 @@ struct RaytraceArgs {
   SharcArgs sharcArgs;
   SssArgs sssArgs;
   EyeArgs eyeArgs;
+  ViewModelArgs viewModelArgs;
   ShadowTerminatorArgs shadowTerminatorArgs;
 
   Camera renderTargetCamera;
@@ -201,6 +222,8 @@ struct RaytraceArgs {
   SparseRenderingArgs sparseRenderingArgs;
 
   LightGoboArgs lightGoboArgs;
+  // The first kMaxLenses lenses are for this frame, the second kMaxLenses are for the previous frame (see lens.h).
+  LensArgs lenses[kMaxLenses * 2];
 
   // ------------------------- Structs above this line, non structs below this line -----------------------------------
 
@@ -505,7 +528,7 @@ struct RaytraceArgs {
   float vertexColorStrength;
   float alphaBlendSurfacePackMult; // for packing/unpacking hitT into Float16 in AlphaBlendSurface
 
-  float wboitEnergyLossCompensation;
+  float wboitEnergyLossCompensation; // Negative: rtx.wboitPhysicalBrightness, see oitResolve.
   float wboitDepthWeightTuning;
   uint wboitEnabled;
   uint wboitAdditiveBlending;
@@ -639,12 +662,16 @@ struct RaytraceArgs {
   uint emissiveFollowsAlphaBlend;
 
   // rtx.shadowRays.firstHitSubsurface: 1 = the diffusion-profile subsurface shadow rays end at the first confirmed
-  // opaque hit (visibility.slangh). Last in the struct, so the offsets of the other members do not move.
+  // opaque hit (visibility.slangh).
   uint shadowRayFirstHitSubsurface;
 
   // Mean linear scale of the view-model correction applied this frame (1 without view models), for distances
   // authored at the original size, such as subsurface radii.
   float viewModelDistanceScale;
+
+  // The weight of the v3 haze's fog on the sky light of indirect rays (rtx.skyProvider.indirectHaze), see
+  // skyProviderHazeSky (sky_provider.slangh). 0 skips the fog, 1 is the full fog.
+  float indirectHazeWeight;
 
   // rtx.unorderedResolve.skipTransparentHits: an unordered (particle) hit whose opacity times soft-particle fade is at or
   // below this value is skipped before its material is fully evaluated (resolve.slangh, unorderedHitIsTransparent).
@@ -658,6 +685,12 @@ struct RaytraceArgs {
   // rtx.hostCalibration.exposureRelativeViewModelEmissive: the emission of view model surfaces is multiplied by this
   // (viewModelEmissiveReferenceExposure / exposure), see resolve.slangh. 0 = off.
   float viewModelEmissiveExposureScale;
+
+  // rtx.skyProvider.sunReflectionFogPower, see skyProviderCloudShadowAndReflectionShare (sky_provider.slangh). 1 = off.
+  float sunReflectionFogPower;
+
+  // INDIRECT_SPECULAR_FIREFLY_FILTER_* from rtx.integrateIndirect.specularFireflyFilterMode.
+  uint indirectSpecularFireflyFilter;
 
   // rtx.displacement.enableIndirectHit: 1 = the rays of the indirect passes march the relief of the displaced surfaces
   // they hit (opaqueSurfaceMaterialInteractionCreate). 0 while pomMode is Off.
@@ -682,6 +715,21 @@ struct RaytraceArgs {
   // (opaqueSurfaceMaterialCalcEmissiveRadiance). 1 = unchanged.
   float seenEmissiveScale;
 
+  // Bit i of lensMask is set when lens slot i is active this frame.
+  // Bit i of previousLensMask is set when lens slot i was active on the previous frame.
+  uint lensMask;
+  uint previousLensMask;
+  // Bit i is set when lens slot i needs per-pixel lens features: it is thermal or highlights.
+  // The G-buffer pass writes the features for every pixel while it is nonzero.
+  uint lensFeatureMask;
+
+  // rtx.resolveKeepsCoplanarSurfaces. 1 = a ray query resolve iteration after a cut-out texel skips only the
+  // triangle passed instead of starting behind its plane (resolve_expanded.slangh).
+  uint resolveKeepsCoplanarSurfaces;
+
+  // rtx.displacement.terrainMaxLayers: the most terrain layers a hit blends. 0 = all.
+  uint terrainMaxLayers;
+
   // rtx.di.distantLightVisibility: 1 = RTXDI initial sampling traces the distant light candidate before it competes with
   // the local lights (rtxdi_distant_lights.slangh).
   uint enableRtxdiDistantLightVisibility;
@@ -693,6 +741,18 @@ struct RaytraceArgs {
   // rtx.hostCalibration.emissiveBlendsFollowExposure: with emissiveBlendsKeepShading, the emissive intensity from which
   // a blended emitter's white is at emissiveBlendExposureScale, whether that brightens or dims it. 0 = only dimmed.
   float emissiveBlendReferenceIntensity;
+
+  // Render position + this offset = position in cache space, which does not move when the render origin does
+  // (render_origin.slangh). Zero until the host moves the origin.
+  vec3 renderToCacheOffset;
+
+  // rtx.particleSoftnessMaxMeters in world units: the longest distance over which a particle fades in front of a surface
+  // (particleSoftBlendFactor, resolve.slangh). 0 = no limit.
+  float particleSoftnessMaxDistance;
+
+  // rtx.psrFadeStartMeters in world units: between this and psrMaxDistance the share of pixels with PSR falls from all
+  // to none. Equal to psrMaxDistance = a hard border. Unused while psrMaxDistance is 0.
+  float psrFadeStart;
 
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.

@@ -151,4 +151,11 @@ struct CompositeArgs {
   // The disocclusion mask value that makes Ray Reconstruction drop a sky pixel's history after something see-through
   // has moved off it (rtx.rayreconstruction.clearSkyHistoryBehindParticles). 0 turns this off.
   float skyHistoryClearValue;
+
+  // The lenses of this frame and the previous frame (RaytraceArgs::lenses), for the functions in lens.slangh.
+  LensArgs lenses[kMaxLenses * 2];
+  uint lensMask;
+  uint previousLensMask;
+  uint lensFeatureMask;
+  uint lensPad;
 };

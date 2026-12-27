@@ -81,6 +81,9 @@ bool indirectCachePassFinishPath(RayHitInfo rayHitInfo, inout PathState pathStat
       return false;
     }
 
+    // rtx.profile.countIndirectMisses
+    ptPerformanceCounterAdd(PT_PERFORMANCE_COUNTER_INDIRECT_MISSES, true);
+
     if (cb.enableDenoiserMissHitDistance)
     {
       pathState.firstBounceHitDistance = float16_t(float16Max);

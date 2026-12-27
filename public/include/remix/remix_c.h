@@ -66,7 +66,7 @@
 // The runtime writes only the part of remixapi_Interface that the caller's
 // version knows. See docs/RemixApi-Migration.md, "Version and compatibility".
 #define REMIXAPI_VERSION_MAJOR 1
-#define REMIXAPI_VERSION_MINOR 19
+#define REMIXAPI_VERSION_MINOR 21
 #define REMIXAPI_VERSION_PATCH 0
 
 // The oldest version of the Remix Plus 1.x line. A caller that passes it loads on every 1.x runtime
@@ -205,6 +205,9 @@ extern "C" {
     // 1.18 and 0x4E56100E are reserved for mesh levels of detail; never give them to another struct.
     // Added in 1.19. A flat struct.
     REMIXAPI_STRUCT_TYPE_LIGHT_INFO_INDIRECT_EXT              = 0x4E56100F,
+    // Added in 1.21. Neither is a flat struct.
+    REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT                 = 0x4E560107,
+    REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT     = 0x4E560106,
     // NOTE: if adding a new struct, register it in 'rtx_remix_specialization.inl'
     //       and only extend this enum by appending, never adjust the order of these 
     //       as that will break backwards compatibility.
@@ -418,6 +421,46 @@ extern "C" {
   // (currently 1). Optional named export; absent on older runtimes.
   typedef uint32_t(REMIXAPI_PTR* PFN_remixapi_GetMaterialAlbedoTintVersion)(void);
   REMIXAPI uint32_t REMIXAPI_CALL remixapi_GetMaterialAlbedoTintVersion(void);
+
+#define REMIXAPI_TERRAIN_MAX_LAYERS 8
+
+  // Up to 8 texture layers blended per ray hit, as a terrain shader blends them. Valid only if remixapi_MaterialInfo
+  // contains remixapi_MaterialInfoOpaqueEXT in its pNext chain. Added in 1.21.
+  // Per hit, with uv the mesh texture coordinate and weightUV = uv * weightUvScale + weightUvOffset:
+  //   w0123 = sample(weightTextures[0], weightUV), w4567 = sample(weightTextures[1], weightUV)   (bilinear, clamped to the edge)
+  //   albedo = sum_i w_i * sample(albedoTextures[i], uv)                                         (not renormalized)
+  //   albedo *= sample(tintTexture, weightUV).rgb                                                (when there is one)
+  //   albedo = max(albedo, 0)                                                                    (layers and the tint may be float textures)
+  //   normal = normalize(sum_i w_i * decode(sample(normalTextures[i], uv)))                      (a missing normal map counts as (0, 0, 1))
+  // Roughness is the OpaqueEXT roughness constant. A layer normal map whose format has an alpha channel (not BC1)
+  // gives its layer a roughness from that alpha, read as gloss, when rtx.fnvProtocol.normalAlphaMode is 1.
+  // Metallic comes from OpaqueEXT. Set MaterialInfo.albedoTexture to layer 0: opacity comes from it, and a runtime
+  // without this struct shows it.
+  // Parallax, when any heightTextures[i] is set and OpaqueEXT.displaceIn or displaceOut is above 0, marches the
+  // blended height field depth(uv) = sum_i w_i * (1 - sample(heightTextures[i], uv).r) / sum_i w_i, with the weights read
+  // once where the march starts. A layer without a height map counts as flat. It is always the raymarched POM.
+  // Textures: "0x%016llX" of a remixapi_TextureInfo.hash passed to CreateTexture, or file paths. NULL or "" means none.
+  // The 32-bit bridge forwards every field, so client, bridge and runtime must be built from the same header.
+  // QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT)
+  // returns 1 when the runtime has it.
+  typedef struct remixapi_MaterialInfoTerrainLayersEXT {
+    remixapi_StructType sType;
+    void*               pNext;
+    // 1 to REMIXAPI_TERRAIN_MAX_LAYERS.
+    uint32_t            layerCount;
+    remixapi_Path       albedoTextures[REMIXAPI_TERRAIN_MAX_LAYERS];
+    remixapi_Path       normalTextures[REMIXAPI_TERRAIN_MAX_LAYERS];
+    // RGBA UNORM: [0] weights layers 0-3, [1] weights layers 4-7.
+    remixapi_Path       weightTextures[2];
+    // An optional RGB multiplier (UNORM).
+    remixapi_Path       tintTexture;
+    remixapi_Float2D    weightUvScale;
+    remixapi_Float2D    weightUvOffset;
+    // 1: RGB tangent-space normal maps, 0.5-biased, DirectX convention. 0: octahedral.
+    remixapi_Bool       normalsRgbTangentSpace;
+    // Optional per-layer height maps, red channel, white = top.
+    remixapi_Path       heightTextures[REMIXAPI_TERRAIN_MAX_LAYERS];
+  } remixapi_MaterialInfoTerrainLayersEXT;
 
   // Valid only if remixapi_MaterialInfo contains remixapi_MaterialInfoOpaqueEXT in its pNext chain. Two layers over
   // the base material, both read with the mesh's second texture coordinate set (remixapi_MeshInfoSecondaryTexcoordEXT).
@@ -832,18 +875,145 @@ extern "C" {
   //   CAMERA_CUT / HISTORY_INVALID: temporal history (denoiser, upscaler, ReSTIR) restarts this frame. The scene
   //     is never cleared for it.
   //   ORIGIN_SHIFT: every render-space position moved by originShift this frame (new = old + originShift), because
-  //     the host moved its render origin. The camera history is shifted with it, so the move is neither camera
-  //     motion nor a camera cut. (Retained instances follow the origin given to DrawRetainedInstances.)
+  //     the host moved its render origin. Everything the runtime keeps from earlier frames is shifted with it, so the
+  //     move is neither camera motion nor a camera cut. What the host sends in this frame is relative to the new
+  //     origin. (Retained instances follow the origin given to DrawRetainedInstances, or this shift without one.)
+  //   FALLBACK: the camera only states the frame's view, for a frame whose draws may give the runtime no Main camera of
+  //     their own (a D3D9 host that sent its world through the API). WORLD type only. The runtime holds it and, at the
+  //     frame's ray tracing, makes it the Main camera as a D3D9 draw's camera would be, only if no draw set one this
+  //     frame. A Main or view-model draw with another field of view that comes first finds the held camera already
+  //     applied. It never replaces a draw's camera. It carries no origin, and the other flags are ignored with it.
+  //     A held camera expires after one frame. Runtimes report revision 2 of this struct for SETUP_CAMERA in
+  //     QueryStructSupport when they know the flag. Older ones treat the camera as an ordinary one, so check first.
   // A runtime that predates the struct ignores it.
   #define REMIXAPI_CAMERA_FRAME_EVENT_CAMERA_CUT      0x1u
   #define REMIXAPI_CAMERA_FRAME_EVENT_HISTORY_INVALID 0x2u
   #define REMIXAPI_CAMERA_FRAME_EVENT_ORIGIN_SHIFT    0x8u
+  #define REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK        0x10u
   typedef struct remixapi_CameraInfoFrameEventsEXT {
     remixapi_StructType sType;
     void*               pNext;
     uint32_t            flags;        // REMIXAPI_CAMERA_FRAME_EVENT_*
     remixapi_Float3D    originShift;  // ORIGIN_SHIFT only
   } remixapi_CameraInfoFrameEventsEXT;
+
+  // Remix Plus scene interface. Chain on remixapi_CameraInfo for the main camera: a lens, a disc through which camera
+  // rays are traced as magnified rays, as through a telescopic sight (documentation/Lens.md). Several may be chained.
+  // A lens exists only for the frames whose SetupCamera carries it. Positions and directions are world space, lengths
+  // world units. The runtime keeps each id's pose of the previous frame for motion vectors and denoiser history.
+  // A lens with id 0 or a non-finite value is skipped. A zero magnification, field stop, tint, reticle line width or
+  // aperture aspect takes its default (1, 18 degrees, white, 0.004, 1). Lenses need rtx.lens.enable. A runtime that
+  // predates the struct ignores it.
+  //   TELESCOPIC: camera rays through the eyepiece are traced as magnified rays from the objective, with the exit
+  //     pupil, field stop and vignette.
+  //   REFLEX: no exit pupil, field stop or vignette, and the reticle is drawn at infinity inside the window, as in
+  //     holographic and red-dot sights. With an objectiveDistance above 0, camera rays restart at the objective with
+  //     the magnification (usually 1), so geometry inside the sight's housing is skipped. With 0 they pass unchanged.
+  //     fieldStopDegrees sets only the reticle's angular size. The reticle radiance is a displayed value, and a
+  //     reticle without color and radiance is red and emissive.
+  //   RECTANGLE: the window is a rectangle with half height eyepieceRadius and width apertureAspect times its height.
+  //   NIGHT: the lens image is amplified to its own exposure, in phosphor green with bloom and grain.
+  //   THERMAL: the lens image shows heat from REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE, emissive surfaces and the sun.
+  //   HIGHLIGHT_HOSTILES: directly visible REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE surfaces are outlined.
+  // minMagnification is for the host's zoom range and is not read by the runtime.
+  // The accent color draws the mil-dot dots and center dots. It is unlit ink while reticleAccentRadiance is 0, and its
+  // radiance is a displayed value. Toward the field stop (the window edge of a reflex lens), edgeShade (0..1) darkens
+  // the image, edgeTint multiplies it (zero means none) and edgeGlowColor * edgeGlowStrength adds a ring at the stop.
+  // nightTint (zero means the runtime's phosphor color) and nightGain (a multiplier on the metered night vision gain,
+  // zero means 1) shape NIGHT.
+  // With a markingColor, the markings are drawn in it instead of the accent: emitted at markingRadiance when that is
+  // above 0, otherwise lit or ink as the accent is. markingOpacity scales the markings' coverage either way.
+  // parallaxDistance puts the reticle's focus at that distance: with the eye off the axis, the reticle and its labels
+  // shift against a target at another distance, measured at the reticle center one frame late. 0 keeps the reticle at
+  // infinity without parallax. glareStrength and dirtStrength add subtle glass effects to lenses without a vision mode:
+  // a veiling lift and a faint ghost from bright light near the axis, and procedural dirt fixed to the eyepiece that
+  // the glare lights.
+  // markings adds text to the reticle, drawn with a small built-in font in the second focal plane:
+  //   LABELS: the reticle style's numbers, the range labels of GRID and the scale numbers of FRAME.
+  //   RANGEFINDER: the distance in meters along the axis to the surface at the reticle center, below the center in
+  //     the accent color, one frame late. "---" when the center sees the sky.
+  #define REMIXAPI_CAMERA_LENS_RETICLE_NONE      0u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_CROSSHAIR 1u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_DUPLEX    2u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_DOT       3u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_CIRCLE_DOT 4u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_MIL_DOT   5u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_GERMAN    6u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_DROP      7u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_STADIA    8u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_FRAME     9u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_GRID      10u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_DIAL      11u
+  #define REMIXAPI_CAMERA_LENS_RETICLE_TEXTURE   12u
+  #define REMIXAPI_CAMERA_LENS_KIND_TELESCOPIC   0u
+  #define REMIXAPI_CAMERA_LENS_KIND_REFLEX       1u
+  #define REMIXAPI_CAMERA_LENS_APERTURE_CIRCLE   0u
+  #define REMIXAPI_CAMERA_LENS_APERTURE_RECTANGLE 1u
+  // BINOCULAR: the union of two circles of radius eyepieceRadius whose centers sit apertureAspect * eyepieceRadius to
+  // the left and right of the axis (below 1 they overlap). One magnified image, centered on the axis, fills both.
+  #define REMIXAPI_CAMERA_LENS_APERTURE_BINOCULAR 2u
+  #define REMIXAPI_CAMERA_LENS_VISION_NONE       0u
+  #define REMIXAPI_CAMERA_LENS_VISION_NIGHT      1u
+  #define REMIXAPI_CAMERA_LENS_VISION_THERMAL    2u
+  #define REMIXAPI_CAMERA_LENS_FLAG_HIGHLIGHT_HOSTILES 0x1u
+  // While a lens with this flag is active, everything outside every lens is black, as behind a binocular or scope
+  // mask, and the lens windows get a soft edge that fades into it. The HUD drawn after the frame stays visible.
+  #define REMIXAPI_CAMERA_LENS_FLAG_OCCLUDE_OUTSIDE   0x2u
+  // The reticle is in the first focal plane: it grows with the magnification, by magnification over the reference
+  // magnification (referenceMagnification, else minMagnification). Without either, it keeps its size. The rangefinder
+  // readout keeps its size.
+  #define REMIXAPI_CAMERA_LENS_FLAG_FIRST_FOCAL_PLANE 0x4u
+  // The lens' vision mode draws no grain. Everything else about the mode stays.
+  #define REMIXAPI_CAMERA_LENS_FLAG_NO_GRAIN          0x8u
+  // TEXTURE: the reticle is the image at reticleTexture, a file path the runtime loads in the background and keeps,
+  // or "0x<16 hex digits>" for a texture made with remixapi_CreateTexture. The image covers the square from -1 to 1 of
+  // reticle space (the field stop's radius is 1), or from -apertureAspect to apertureAspect across for a rectangle.
+  // Its alpha is the ink, drawn like the other reticles in reticleColor (unlit) or emitted (lit). Its color is not used.
+  // Nothing is drawn until the image is loaded.
+  #define REMIXAPI_CAMERA_LENS_MARKING_LABELS      0x1u
+  #define REMIXAPI_CAMERA_LENS_MARKING_RANGEFINDER 0x2u
+  typedef struct remixapi_CameraInfoLensEXT {
+    remixapi_StructType sType;            // REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT
+    void*               pNext;
+    uint64_t            id;               // nonzero, the same for the same lens across frames
+    remixapi_Float3D    eyepieceCenter;
+    remixapi_Float3D    axis;             // the optical axis, from the eye toward the objective
+    remixapi_Float3D    up;               // the reticle's up direction, need not be perpendicular to the axis
+    float               eyepieceRadius;
+    float               objectiveDistance; // from the eyepiece to the objective along the axis
+    float               objectiveRadius;
+    float               magnification;
+    float               fieldStopDegrees; // the apparent field stop half-angle
+    float               eyeRelief;        // the ideal eye distance behind the eyepiece
+    remixapi_Float3D    tint;             // the transmission tint of the glass
+    uint32_t            reticle;          // REMIXAPI_CAMERA_LENS_RETICLE_*
+    remixapi_Float3D    reticleColor;     // emitted when reticleRadiance is above 0, else ink transmittance
+    float               reticleRadiance;  // 0 draws a black reticle
+    float               reticleLineWidth; // the half-width of a line, as a fraction of the field stop radius
+    uint32_t            kind;             // REMIXAPI_CAMERA_LENS_KIND_*
+    uint32_t            aperture;         // REMIXAPI_CAMERA_LENS_APERTURE_*
+    float               apertureAspect;   // the rectangle's width over its height, or a binocular circle's offset in radii
+    uint32_t            visionMode;       // REMIXAPI_CAMERA_LENS_VISION_*
+    uint32_t            lensFlags;        // REMIXAPI_CAMERA_LENS_FLAG_*
+    float               minMagnification; // the host's zoom range, 0 for a fixed zoom
+    remixapi_Float3D    reticleAccentColor;    // mil-dot dots and center dots
+    float               reticleAccentRadiance; // 0 draws the accent as unlit ink
+    remixapi_Float3D    edgeGlowColor;         // the glow ring at the field stop
+    float               edgeGlowStrength;      // 0 for no ring
+    float               edgeShade;             // 0..1, the darkening toward the field stop
+    remixapi_Float3D    edgeTint;              // multiplied in toward the field stop, zero for none
+    remixapi_Float3D    nightTint;             // the night vision phosphor color, zero for the runtime's
+    float               nightGain;             // a multiplier on the metered night vision gain, 0 for 1
+    uint32_t            markings;              // REMIXAPI_CAMERA_LENS_MARKING_*
+    float               referenceMagnification; // the magnification a first focal plane reticle has its size at
+    remixapi_Path       reticleTexture;        // REMIXAPI_CAMERA_LENS_RETICLE_TEXTURE's image, null for none
+    remixapi_Float3D    markingColor;          // the labels' and rangefinder's color, zero for the accent's
+    float               markingRadiance;       // 0 follows the accent (lit or ink), above 0 a displayed radiance
+    float               markingOpacity;        // 0..1, the markings' coverage multiplier, 0 for 1
+    float               parallaxDistance;      // world units at which the reticle has no parallax, 0 for none
+    float               glareStrength;         // 0..1, veiling glare and a faint flare from bright light, 0 for none
+    float               dirtStrength;          // 0..1, dirt and smudges on the glass, lit mainly by glare, 0 for none
+  } remixapi_CameraInfoLensEXT;
 
   // Remix Plus scene interface. Chain on remixapi_MeshInfo or remixapi_MaterialInfo: the asset
   // key mods, captures and caches use for this asset instead of the default (the mesh hash / the material's runtime
@@ -957,8 +1127,13 @@ extern "C" {
     REMIXAPI_INSTANCE_CATEGORY_BIT_SMOOTH_NORMALS            = 1 << 24,
     REMIXAPI_INSTANCE_CATEGORY_BIT_HAIR_CARDS                = 1 << 25,
     REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL                = 1 << 26,
-    // Hides the visible repetition of the instance's textures (rtx.hexTiling). Ignored before version 1.13. Upstream
-    // assigns its bits upward, so this one leaves the bits from 27 free for it.
+    // Remix Plus categories are taken from the top of the field down, so upstream additions from the bottom never
+    // collide with them. A runtime that predates them ignores them.
+    // Directly visible surfaces of the instance are outlined in lenses that highlight (documentation/Lens.md).
+    REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE         = 1 << 28,
+    // The instance is hot in thermal lens images.
+    REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE               = 1 << 29,
+    // Hides the visible repetition of the instance's textures (rtx.hexTiling). Ignored before version 1.13.
     REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING                = 1 << 30,
   } remixapi_InstanceCategoryBit;
 
@@ -2361,8 +2536,8 @@ extern "C" {
   //
   // REMIXAPI_WIND_MODEL_FO4_GRASS (revision 2, body 104 bytes), per placement of the draw's GPU instancing, with F the
   // placement's object-to-world transform (instance transform times the draw's), t its translation (the placement's
-  // render position), o the render origin (__mcrtx.world_origin while rtx.worldOrigin.enable is on, else the origin
-  // of the last DrawRetainedInstances, else 0; t + o is the absolute position), and (c, g) = weight:
+  // render position), o the render origin (told by __mcrtx.world_origin while rtx.worldOrigin.enable is on, by
+  // DrawRetainedInstances or by ORIGIN_SHIFT, else 0; t + o is the absolute position), and (c, g) = weight:
   //   ph  = (time - ((t.x + t.y + o.x + o.y) * gameScale / 128 - phaseOffset)) * speed
   //   f   = (sin(pi sin ph) + sin(2 pi sin ph)) * 0.3 + cos(pi cos ph) * 0.2 + 1
   //   amp = f * ampHalf + ampMin
@@ -3187,7 +3362,8 @@ typedef remixapi_ErrorCode (REMIXAPI_CALL* PFN_remixapi_UpdateRetainedInstances)
 typedef remixapi_ErrorCode (REMIXAPI_CALL* PFN_remixapi_DestroyRetainedInstances)(
   const uint64_t* handles, uint32_t count);
 // sceneOrigin: 3 floats subtracted from every retained transform at replay.
-// Null = no rebase. The host must rebase camera and lights to match.
+// Null = no rebase. The host sends camera and lights relative to the same
+// origin. When it moves, everything kept from earlier frames moves with it.
 typedef remixapi_ErrorCode (REMIXAPI_CALL* PFN_remixapi_DrawRetainedInstances)(
   const float* sceneOrigin);
 
@@ -3282,9 +3458,12 @@ typedef struct remixapi_InstanceInfoDecalOrderEXT {
 // (rtx.vramBudget). budgetBytes is the driver's budget for the whole process
 // (VK_EXT_memory_budget). usageBytes is the driver's usage for the whole process,
 // so the host's own D3D11 resources on the shared device are included, minus the
-// free space inside the runtime's memory blocks: new allocations fill that space
-// first, and memory the host releases only adds to it. level is the runtime's own
-// pressure level, computed from usageBytes. The runtime reacts first (frees idle BLAS and
+// free space inside the runtime's memory blocks that new allocations can fill (gaps
+// of 1 MiB or more): new allocations fill that space first, and memory the host
+// releases only adds to it. It also leaves out what the runtime only keeps for a
+// quick return (rtx.memory.keepOutOfView), which goes before the host is asked for
+// anything. level is the runtime's own pressure level, computed from
+// usageBytes. The runtime reacts first (frees idle BLAS and
 // scratch, shrinks caches, lowers the resolution of new texture copies); when
 // requestHostRelease is set it has run out of cheap levers and asks the host to
 // release content it can rebuild later, far content first, about
@@ -3300,13 +3479,80 @@ typedef struct remixapi_InstanceInfoDecalOrderEXT {
 typedef struct remixapi_MemoryPressureInfo {
   uint32_t structSize;          // in: sizeof(remixapi_MemoryPressureInfo)
   uint32_t level;               // REMIXAPI_MEMORY_PRESSURE_*
-  uint32_t requestHostRelease;  // 1 = please release far content now
+  uint32_t requestHostRelease;  // 1 = please release far content now; 0 whenever bytesToRelease is 0
   uint32_t frame;               // runtime frame of the sample
-  uint64_t usageBytes;          // device-local usage, whole process, minus free space inside runtime chunks
+  uint64_t usageBytes;          // device-local usage, whole process, minus usable free space inside runtime chunks
   uint64_t budgetBytes;         // device-local budget
   uint64_t bytesToRelease;      // usage above the level-1 release point
 } remixapi_MemoryPressureInfo;
 typedef remixapi_ErrorCode (REMIXAPI_CALL* PFN_remixapi_GetMemoryPressure)(
   remixapi_MemoryPressureInfo* out_info);
+
+// What fills the memory: how much each kind of content takes, how much of it
+// the runtime only keeps for later, and what still takes memory although the
+// host or the game no longer uses it. The Remix menu and remix-dxvk.log show
+// the same figures. Use it to find a leak in a host: counts of unused or
+// released objects that keep growing are objects the host never destroys.
+// The video memory figures are current. The figures about use come from a pass
+// over the runtime's caches that starts about every 5 seconds, so they are a
+// few seconds old, and 0 until the first pass is complete (frame is 0 then).
+// Set structSize = sizeof(remixapi_MemoryReport) before the call. Any thread,
+// but not every frame: once a second is enough. Added in 1.20. Optional named
+// export ("remixapi_GetMemoryReport"). The 32-bit bridge forwards it, and the
+// system memory figures are those of its 64-bit process then.
+
+// Indices into remixapi_MemoryReport::contents.
+#define REMIXAPI_MEMORY_CONTENT_GAME_TEXTURES           0u // Textures and render targets of the game's own device
+#define REMIXAPI_MEMORY_CONTENT_GAME_BUFFERS            1u
+#define REMIXAPI_MEMORY_CONTENT_MATERIAL_TEXTURES       2u // Replacement textures and textures made through this API
+#define REMIXAPI_MEMORY_CONTENT_MESHES                  3u // Replacement meshes and meshes made through this API
+#define REMIXAPI_MEMORY_CONTENT_SCENE_GEOMETRY          4u // The runtime's own copies of what is in the scene
+#define REMIXAPI_MEMORY_CONTENT_ACCELERATION_STRUCTURES 5u
+#define REMIXAPI_MEMORY_CONTENT_OPACITY_MICROMAPS       6u
+#define REMIXAPI_MEMORY_CONTENT_RENDER_TARGETS          7u // The runtime's own render targets
+#define REMIXAPI_MEMORY_CONTENT_OTHER_BUFFERS           8u
+#define REMIXAPI_MEMORY_CONTENT_SLOTS                  16u // The other entries are 0
+
+typedef struct remixapi_MemoryContent {
+  uint64_t videoMemoryBytes;
+  uint64_t keptBytes;       // part of videoMemoryBytes that nothing in the scene uses now
+  uint64_t displacedBytes;  // lies in system memory now, because video memory was full
+  uint64_t movedBytes;      // went to system memory for lack of room since the start
+  uint64_t refusedCount;    // allocations left out for lack of room since the start
+} remixapi_MemoryContent;
+
+typedef struct remixapi_MemoryAmount {
+  uint64_t bytes;
+  uint32_t count;
+  uint32_t reserved;        // 0
+} remixapi_MemoryAmount;
+
+typedef struct remixapi_MemoryReport {
+  uint32_t structSize;                 // in: sizeof(remixapi_MemoryReport)
+  uint32_t frame;                      // runtime frame of the last pass over the caches
+  uint64_t videoMemoryBudgetBytes;     // what the driver lets the whole process use
+  uint64_t videoMemoryUsedBytes;       // the driver's figure for the whole process
+  uint64_t unusedBlockBytes;           // free space inside the runtime's memory blocks, part of the used bytes
+  uint64_t processSystemMemoryBytes;   // private system memory of the process
+  uint64_t availableSystemMemoryBytes; // system memory that no process uses
+  remixapi_MemoryContent contents[REMIXAPI_MEMORY_CONTENT_SLOTS];
+  // Textures that the game released and that still take memory. The next two are parts of it.
+  remixapi_MemoryAmount releasedTextures;
+  remixapi_MemoryAmount releasedTexturesInMaterials;  // named by materials made through this API
+  remixapi_MemoryAmount releasedTexturesForTagging;   // kept by rtx.keepTexturesForTagging
+  // D3D11 textures that the game released and that only a token of PrepareD3D11Texture keeps.
+  remixapi_MemoryAmount releasedImportTextures;
+  // Scene geometry without an object in the scene, with its acceleration structures.
+  remixapi_MemoryAmount unusedGeometry;
+  // Objects made through this API that nothing has used for 5 minutes. Materials have no bytes of their own.
+  remixapi_MemoryAmount unusedMeshes;
+  remixapi_MemoryAmount unusedMaterials;
+  remixapi_MemoryAmount unusedTextures;
+  // What the runtime dropped to free memory, and how many of these objects it needed again soon after.
+  uint64_t droppedCount;
+  uint64_t returnedCount;
+} remixapi_MemoryReport;
+typedef remixapi_ErrorCode (REMIXAPI_CALL* PFN_remixapi_GetMemoryReport)(
+  remixapi_MemoryReport* out_report);
 
 #endif // REMIX_C_H_

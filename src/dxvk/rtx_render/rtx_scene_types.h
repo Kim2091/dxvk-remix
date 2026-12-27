@@ -29,6 +29,7 @@
 
 #include "rtx_frontend_interface.h"
 #include "rtx_hashing.h"
+#include "rtx_point_instancer_distances.h"
 #include "rtx_utils.h"
 #include "rtx/concept/surface/surface_shared.h"
 #include "../../util/log/log.h"
@@ -75,6 +76,11 @@ struct SkinningData {
 //          generated from has finished executing on the GPU
 struct RasterGeometry {
   GeometryHashes hashes;
+
+  // Set on USD meshes, whose vertex buffer is in system memory and never changes.
+  // All parts of a mesh hold the same one, so they find the video memory copy that an earlier part made
+  // (RtxGeometryUtils::acquireSharedVertexCopy).
+  std::shared_ptr<std::weak_ptr<const Rc<DxvkBuffer>>> sharedVertexCopy;
 
   // Actual vertex/index count (when applicable) as calculated by geo-engine
   uint32_t vertexCount = 0;
@@ -263,6 +269,7 @@ struct DrawCallTransforms {
   // instancesToObject came from the host through the Remix API (GPU-instanced draw), not from a
   // USD PointInstancer replacement. See rtx.pointInstancer.cullHostInstancers.
   bool instancesFromHost = false;
+  PointInstancerDistances instancerDistances;
   // rtx.windDeform.instanceShear: the wind that leans each host placement (instancesFromHost only).
   std::optional<PointInstancerWind> instanceWind;
 
@@ -320,6 +327,8 @@ enum class InstanceCategories : uint32_t {
   SmoothNormals,
   HairCards,
   HexTiling,
+  HighlightHostile,
+  HeatSource,
 
   Count,
 };

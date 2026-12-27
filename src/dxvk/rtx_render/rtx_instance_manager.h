@@ -127,6 +127,10 @@ public:
   // rtx.accel.originTranslation: the whole scene was translated (origin shift). Same as teleport(objectToWorld,
   // prevObjectToWorld) but the BLAS is not marked dirty: AccelManager translates the merged BLAS holding it.
   void shiftOrigin(const Matrix4& objectToWorld, const Matrix4& prevObjectToWorld);
+  // Moves the instance by a shift of the render origin (rtx_render_origin.h), which is no motion.
+  // historyOnly: this frame's draw already placed the instance around the new origin, so only its history moves.
+  // translateMergedBlas (rtx.accel.originTranslation): AccelManager moves the merged BLAS that holds the instance.
+  void shiftOrigin(const Vector3d& delta, bool historyOnly, bool translateMergedBlas);
   
   // Move to the new transform and retain previous transforms as history (call the first time a transform changes per frame)
   bool move(const Matrix4& objectToWorld);
@@ -536,6 +540,15 @@ public:
   // Whether this frame has a see-through surface of a view model that camera rays can hit, such as a scope's lens.
   bool hasSeeThroughViewModelLayers() const { return m_hasSeeThroughViewModelLayers; }
 
+  // Returns the transforms that place a view model reference instance where its view model copy is traced, this frame
+  // and the previous frame. They include the perspective correction, which can be projective.
+  // Returns false when the reference has no view model copy this frame.
+  bool getViewModelTransforms(const RtInstance& reference, Matrix4d& objectToWorld, Matrix4d& prevObjectToWorld) const;
+
+  // The linear part of this frame's view-model perspective correction and its inverse (identity without one).
+  const Matrix3& getViewModelToWorld() const { return m_viewModelToWorld; }
+  const Matrix3& getWorldToViewModel() const { return m_worldToViewModel; }
+
   void createPlayerModelVirtualInstances(Rc<DxvkContext> ctx, const CameraManager& cameraManager, const RayPortalManager& rayPortalManager);
 
   void findPortalForVirtualInstances(const CameraManager& cameraManager, const RayPortalManager& rayPortalManager);
@@ -579,6 +592,9 @@ private:
   uint32_t m_viewModelCandidatesFrameId = kInvalidFrameIndex;
   // Mean linear scale of this frame's view-model perspective correction (1 without one).
   float m_viewModelDistanceScale = 1.0f;
+  // The linear part of this frame's view-model perspective correction and its inverse (identity without one).
+  Matrix3 m_viewModelToWorld;
+  Matrix3 m_worldToViewModel;
   bool m_hasSeeThroughViewModelLayers = false;
   std::vector<RtInstance*> m_playerModelInstances;
   uint32_t m_playerModelInstancesFrameId = kInvalidFrameIndex;
@@ -598,6 +614,11 @@ private:
   std::unordered_map<RtInstance*, RtInstance*> m_persistentViewModelInstances;
   std::unordered_map<RtInstance*, RtInstance*> m_persistentVirtualViewModelInstances;
   std::unordered_map<RtInstance*, RtInstance*> m_persistentPlayerModelClones;
+
+  // The view model perspective correction of the frame m_viewModelCorrectionFrameId, and of the frame before it.
+  Matrix4d m_viewModelCorrection;
+  Matrix4d m_prevViewModelCorrection;
+  uint32_t m_viewModelCorrectionFrameId = kInvalidFrameIndex;
 
   // Removes persistent entries whose references are no longer active and
   // marks the associated derived instances for GC.
@@ -620,7 +641,7 @@ private:
   std::vector<uint8_t> m_gcMarkedScratch; // rtx.parallelScenePrepScans
 
   // Handles the case of when two (or more) identical geometries+textures draw calls have been submitted in a single frame (typically used for two-pass rendering in FF)
-  void mergeInstanceHeuristics(RtInstance& instanceToModify, const SceneDraw& drawCall, const RtSurface::AlphaState& alphaState) const;
+  void mergeInstanceHeuristics(RtInstance& instanceToModify, const SceneDraw& drawCall, const MaterialData& materialData, const RtSurface::AlphaState& alphaState) const;
 
   void registerViewModelCandidate(RtInstance& instance);
 

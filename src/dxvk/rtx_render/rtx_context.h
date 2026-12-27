@@ -60,8 +60,7 @@ namespace dxvk {
     void dispatchPostProcessingStack(
       Rc<RtxContext> ctx,
       Resources::RaytracingOutput& rtOutput,
-      bool performSRGBConversion,
-      bool updateAutoExposure);
+      bool performSRGBConversion);
     void dispatchScreenOverlay(RtxContext&, Resources::RaytracingOutput&);
     bool isFsrUpscalerActive(RtxContext&);
     void dispatchFsrUpscale(RtxContext&, const Resources::RaytracingOutput&);
@@ -96,6 +95,10 @@ namespace dxvk {
       * \param [in] upscaleExtent: New desired resolution.
       */
     void resetScreenResolution(const VkExtent3D& upscaleExtent);
+
+    // Runs a resetScreenResolution() call that was put off until NGX has started, which picks the DLSS render resolution.
+    // Everything that reads the resolution or the camera jitter while recording a scene calls it first.
+    void finishScreenResolutionReset();
 
     /**
       * \brief Triggers the RTX renderer.  Writes to targetImage (if specified) 
@@ -139,7 +142,10 @@ namespace dxvk {
     // Blending, depth test, depth writes and stencil off, for passes that write a draw's raw output.
     void setRawOutputState();
     void commitExternalGeometryToRT(std::unique_ptr<ExternalDrawState> state);
-    void commitRetainedExternalGeometry(const Vector3& sceneOrigin);
+    void commitRetainedExternalGeometry();
+    // Moves what the GPU keeps in render positions from the last frame after a shift of the render origin
+    // (rtx_origin_shift_history.cpp). Does nothing in other frames.
+    void dispatchOriginShiftHistory();
     // Applies every retained command queued by the API threads, in order; a frame marker
     // among them runs commitRetainedExternalGeometry. CS thread.
     // Applies the retained commands queued up to `bound`, a SceneCommandQueue::issued() value taken on the API thread
@@ -190,7 +196,6 @@ namespace dxvk {
     SceneManager& getSceneManager();
     Resources& getResourceManager();
   
-    static void triggerUsdCapture() { s_triggerUsdCapture = true; }
 
     void bindCommonRayTracingResources(const Resources::RaytracingOutput& rtOutput);
 
@@ -360,7 +365,8 @@ namespace dxvk {
     // Changes of the GPU work kind timed per frame. The last one is Untracked and takes the rest.
     static constexpr uint32_t kMaxGpuWorkMarks = 4096;
     // The most GPU stage timestamps one frame records. The readback arrays use the same size.
-    static constexpr size_t kMaxGpuStageStamps = 80;
+    // rtx.profile.splitSkyStages adds about two per NUMOS pass.
+    static constexpr size_t kMaxGpuStageStamps = 192;
     struct GpuStageFrame {
       std::array<Rc<DxvkGpuQuery>, kMaxGpuStageStamps> queries;
       std::array<const char*, kMaxGpuStageStamps> labels = {};
@@ -463,7 +469,7 @@ namespace dxvk {
     void dispatchXeSS(const Resources::RaytracingOutput& rtOutput);
     void dispatchTemporalAA(const Resources::RaytracingOutput& rtOutput);
     bool dispatchDlssNR(const Resources::RaytracingOutput& rtOutput);
-    void dispatchToneMapping(const Resources::RaytracingOutput& rtOutput, bool updateAutoExposure = true);
+    void dispatchToneMapping(const Resources::RaytracingOutput& rtOutput);
     void dispatchBloom(const Resources::RaytracingOutput& rtOutput);
     void dispatchPostFxMotionBlur(Resources::RaytracingOutput& rtOutput);
     void dispatchPostFxDof(Resources::RaytracingOutput& rtOutput);
@@ -513,11 +519,11 @@ namespace dxvk {
     bool shouldUseXeSS() const;
     bool shouldUseUpscaler() const { return shouldUseDLSS() || shouldUseNIS() || shouldUseTAA() || shouldUseXeSS() || RtxOptions::isFSREnabled(); }
 
-    inline static bool s_triggerUsdCapture = false;
     inline static const bool s_capturePrePresentTestScreenshot = env::getEnvVar("RTX_TAKE_PRE_PRESENT_SCREENSHOT_FRAME") != "";
 
     bool m_rayTracingSupported;
     bool m_dlssSupported;
+    std::optional<VkExtent3D> m_pendingScreenResolution;
     bool m_submitContainsInjectRtx = false;
     // rtx.present.presentWaitPreGateFlush point resolved for the frame being recorded (0 = no split).
     uint32_t m_preGatePoint = 0;

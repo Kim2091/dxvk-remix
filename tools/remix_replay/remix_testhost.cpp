@@ -4,8 +4,10 @@
 //
 //   remix_testhost --runtime <dir> [--frames N] [--d3d11] [--show] [--origin-shift [--camera-events] [--instanced]]
 //                  [--skinned N [--reorder] [--skinned-dense]] [--particles] [--usd-mod [--mod-edit-frame F]] [--light-updates N]
+//                  [--replaced-draws N]
 //                  [--asset-key] [--clusters N [--stream K [--create-first]]] [--bad-values [--clean]] [--lifecycle] [--config-layers] [--material-update] [--texture-update] [--event-frame F]
-//                  [--caller-threads T] [--light-resend] [--light-recreate K] [--vram-budget M]
+//                  [--caller-threads T] [--light-resend] [--light-recreate K] [--vram-budget M] [--rooms N [--rooms-retained]]
+//                  [--far-world X Y Z [--origin-door gamevalue|retained|event|both] [--origin-grid G] [--origin-step K]] [--fly]
 //                  [--mesh-buffers [--mesh-buffers-reference]] [--mesh-deform [--mesh-deform-reference]]
 //                  [--mesh-skin [--mesh-skin-reference]] [--instance-ids [--instance-ids-reference]]
 //                  [--instance-streams [--instance-streams-reference]] [--conventions [--conventions-reference]]
@@ -49,10 +51,29 @@
 // remixapi_GetMemoryPressure and from the runtime log's last [VramBudget] line. Prints PASS or FAIL per check and exits
 // with 1 on a failure.
 //
+// --rooms N: instead of the default scene, N rooms (at least 5) of 36 meshes with 97200 triangles each, of which the host
+// draws only one at a time, at 60 frames per second. It walks through all rooms, then sets a memory budget 5% below what
+// is in use, so rtx.memory.keepOutOfView has to drop rooms. Then it goes back to a room it left a few seconds ago, to the
+// room it left first, to and fro between two rooms, three times through three rooms (which fit into the budget) and once
+// through all (which do not). It prints for every stay what the log's last [VramBudget] line says and the longest frame
+// after entering, and PASS or FAIL per check. Without
+// rtx.memory.keepOutOfView it prints only the figures. --vram-budget M then sets the budget, to compare the two at the
+// same one. --frames has no effect. With --rooms-retained the meshes are retained instances that the host hides and shows.
+//
 // --usd-mod: writes <runtime>/rtx-remix/mods/testhost_usd/mod.usda before startup, replacing the cube mesh (hash
 // 0x8000000000000002) with a pyramid plus a sphere light prim, and removes it at exit. Retained cube 0 moves every
 // frame, so the replacement's prims and light must follow it. The GPU-instanced row of three and one more per-frame
 // DrawInstance at (0, 0.5, 3.5) draw the same mesh, so they show pyramids with lights too.
+//
+// --replaced-draws N: the scene of --usd-mod, plus N cubes of one more mesh around the ground, each drawn with
+// DrawInstance every frame and replaced by the mod with eight small pyramids. Nothing about them changes, so with
+// rtx.enableExternalPreservePath the runtime should keep them ([ExternalPreserve] lines) and spend less time on API draws
+// ([Perf] lines of rtx.profile.detailedLogging). Six more cubes in a row at y = 2.2, z = 0 change:
+//   1 and 2: replaced, both tinted red, the second one only from frame 120 on.
+//   3 and 4: the same with a mesh that the mod leaves alone.
+//   5: replaced, moves up and down until frame 200.
+//   6: replaced, drawn in bursts of 20 frames until frame 200, then every frame.
+// At the end 1, 2 must look the same, 3, 4 must look the same, and the picture must match a run without the option.
 //
 // --particles: two more retained cubes, one with remixapi_InstanceInfoParticleSystemEXT (spawning, emitter hidden),
 // one with the PARTICLE_EMITTER category (global particle settings), and one with the VIEW_MODEL category.
@@ -72,6 +93,26 @@
 // With --instanced the field is 40 GPU-instanced retained instances (one per row of 40 cubes) instead of 1600.
 // With --distinct-meshes every cube of the field has its own mesh, so the field goes into merged BLASes (a shared
 // mesh gets one BLAS of its own); the runtime log's [AccelMem] lines then show what the shift rebuilds.
+//
+// --far-world X Y Z: the scene the host sends is moved by (X, Y, Z), as a game far from its world origin sends it. It
+// works with the default scene and --skinned, --particles, --light-updates, --clusters, --stream and --usd-mod (the
+// instance, camera and light positions move; instance streams do not). Without --origin-door every position goes out as
+// an absolute float, which is how the precision loss far from the origin shows. With --origin-door the host keeps a
+// render origin on a grid of --origin-grid G units (default 4096) near the camera, re-homed when the camera is more than
+// one step away on any axis, and sends everything relative to it through one of the runtime's origin doors:
+//   gamevalue: the __mcrtx.world_origin.x/y/z game values (%.17g) before SetupCamera (sets rtx.worldOrigin.enable).
+//   retained: DrawRetainedInstances(origin), with absolute retained transforms.
+//   event: remixapi_CameraInfoFrameEventsEXT ORIGIN_SHIFT on the frame the origin moves.
+//   both: the game values and DrawRetainedInstances(origin) with absolute retained transforms, as a host that sends
+//     the same origin through two doors does.
+// Each origin move prints "far-world: origin (x, y, z) at frame F", to compare with the runtime's [RenderOrigin] lines.
+// Run the same arguments with X Y Z = 0 0 0 for the reference: with an offset that is a multiple of G, every render
+// position matches the reference bit for bit, so screenshots must match at the replay floor.
+// --origin-step K: nothing in the default scene moves, the camera neither, and every K frames the origin goes one grid
+// step along +x or back. Every frame must look like the same frame of a run with --origin-step K and without
+// --origin-door, whose origin stays: a change of the lighting after a move is history or a cache left behind.
+// --fly: the camera of the default scene and of --clusters travels along +x through the scene instead of orbiting, so a
+// small --origin-grid (8, or 5.85143 for a grid that is not a power of two) moves the origin a few times in one run.
 //
 // --bad-values: the default scene, plus broken values through the Remix API at --event-frame F (default 400) and the
 // nine frames after it, from the bad-values case of docs/frontend-conformance.md. --clean sends the same calls with
@@ -169,6 +210,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -373,6 +415,296 @@ namespace {
   LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(hwnd, msg, wParam, lParam);
   }
+
+  // --far-world: wrappers around the API calls that carry positions. They move each position from the host's scene
+  // coordinates to absolute (+ offset) or render coordinates (+ offset - origin) in place, make the call, and put the
+  // host's values back.
+  namespace far_world {
+    enum class Door { None, GameValue, Retained, Event, Both };
+
+    struct State {
+      double offset[3] = { 0.0, 0.0, 0.0 };
+      double grid = 4096.0;
+      // --origin-step: the frames between two moves, 0 to follow the camera instead.
+      int step = 0;
+      Door door = Door::None;
+      double origin[3] = { 0.0, 0.0, 0.0 };
+      // The origin the runtime was last told about through the door.
+      double published[3] = { 0.0, 0.0, 0.0 };
+      bool publishedValid = false;
+      int frame = 0;
+    };
+    State g;
+
+    PFN_remixapi_SetupCamera realSetupCamera = nullptr;
+    PFN_remixapi_DrawInstance realDrawInstance = nullptr;
+    PFN_remixapi_CreateLight realCreateLight = nullptr;
+    PFN_remixapi_CreateLightBatched realCreateLightBatched = nullptr;
+    PFN_remixapi_UpdateLightDefinition realUpdateLight = nullptr;
+    PFN_remixapi_CreateRetainedInstance realCreateRetained = nullptr;
+    PFN_remixapi_UpdateRetainedInstance realUpdateRetained = nullptr;
+    PFN_remixapi_UpdateRetainedInstances realUpdateRetainedMany = nullptr;
+    PFN_remixapi_DrawRetainedInstances realDrawRetained = nullptr;
+
+    struct ChainHeader {
+      remixapi_StructType sType;
+      void* pNext;
+    };
+
+    struct Saved {
+      float* value;
+      float original;
+    };
+    std::vector<Saved> g_saved;
+
+    void set(const float& value, float to) {
+      float& target = const_cast<float&>(value);
+      g_saved.push_back(Saved { &target, target });
+      target = to;
+    }
+
+    void restore() {
+      for (auto it = g_saved.rbegin(); it != g_saved.rend(); ++it) {
+        *it->value = it->original;
+      }
+      g_saved.clear();
+    }
+
+    float toAbsolute(float local, int axis) {
+      return float(double(local) + g.offset[axis]);
+    }
+
+    float toRender(float local, int axis) {
+      return float(double(local) + g.offset[axis] - g.origin[axis]);
+    }
+
+    // Retained transforms are absolute when the host passes its origin to DrawRetainedInstances.
+    bool retainedAbsolute() {
+      return g.door == Door::Retained || g.door == Door::Both;
+    }
+
+    void placePoint(const remixapi_Float3D& p, bool absolute) {
+      set(p.x, absolute ? toAbsolute(p.x, 0) : toRender(p.x, 0));
+      set(p.y, absolute ? toAbsolute(p.y, 1) : toRender(p.y, 1));
+      set(p.z, absolute ? toAbsolute(p.z, 2) : toRender(p.z, 2));
+    }
+
+    // A GPU-instanced draw's copies are placed by the instance transform, so moving it moves them all.
+    void placeTransform(const remixapi_Transform& transform, bool absolute) {
+      for (int axis = 0; axis < 3; ++axis) {
+        const float local = transform.matrix[axis][3];
+        set(transform.matrix[axis][3], absolute ? toAbsolute(local, axis) : toRender(local, axis));
+      }
+    }
+
+    void placeLight(const remixapi_LightInfo* info) {
+      for (auto* c = static_cast<const ChainHeader*>(info->pNext); c != nullptr; c = static_cast<const ChainHeader*>(c->pNext)) {
+        switch (c->sType) {
+        case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_SPHERE_EXT:
+          placePoint(reinterpret_cast<const remixapi_LightInfoSphereEXT*>(c)->position, false);
+          break;
+        case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_RECT_EXT:
+          placePoint(reinterpret_cast<const remixapi_LightInfoRectEXT*>(c)->position, false);
+          break;
+        case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DISK_EXT:
+          placePoint(reinterpret_cast<const remixapi_LightInfoDiskEXT*>(c)->position, false);
+          break;
+        case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_CYLINDER_EXT:
+          placePoint(reinterpret_cast<const remixapi_LightInfoCylinderEXT*>(c)->position, false);
+          break;
+        default:
+          break;
+        }
+      }
+    }
+
+    bool sameOrigin(const double a[3], const double b[3]) {
+      return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+    }
+
+    // The origin moves to the grid point nearest the camera once the camera is more than one step away on any axis.
+    // It is rounded to float, so the float DrawRetainedInstances carries the same value as the double game values.
+    // It stays for the first 10 frames, since the lights and retained instances made at startup were sent relative to
+    // it and the runtime must have taken it as its first origin (rtx.worldOrigin.enable, which the host sets, applies
+    // a frame later).
+    void rehome(const double camera[3]) {
+      if (g.door == Door::None || !g.publishedValid || g.frame < 10) {
+        return;
+      }
+      if (g.step > 0) {
+        if (g.frame % g.step != 0) {
+          return;
+        }
+        const double steps = (g.frame / g.step) % 2 != 0 ? 1.0 : 0.0;
+        g.origin[0] = double(float((std::round(g.offset[0] / g.grid) + steps) * g.grid));
+      } else {
+        bool moves = false;
+        for (int axis = 0; axis < 3; ++axis) {
+          moves = moves || std::abs(camera[axis] - g.origin[axis]) > g.grid;
+        }
+        if (!moves) {
+          return;
+        }
+        for (int axis = 0; axis < 3; ++axis) {
+          g.origin[axis] = double(float(std::round(camera[axis] / g.grid) * g.grid));
+        }
+      }
+      std::printf("far-world: origin (%.17g, %.17g, %.17g) at frame %d\n", g.origin[0], g.origin[1], g.origin[2], g.frame);
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL setupCamera(const remixapi_CameraInfo* info) {
+      remixapi_CameraInfoParameterizedEXT* camera = nullptr;
+      for (auto* c = static_cast<ChainHeader*>(info->pNext); c != nullptr; c = static_cast<ChainHeader*>(c->pNext)) {
+        if (c->sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT) {
+          camera = reinterpret_cast<remixapi_CameraInfoParameterizedEXT*>(c);
+        }
+      }
+      if (camera == nullptr) {
+        static bool s_warned = false;
+        if (!s_warned) {
+          s_warned = true;
+          std::printf("far-world: a camera without CameraInfoParameterizedEXT is sent unchanged\n");
+        }
+        return realSetupCamera(info);
+      }
+      const double absolute[3] = { double(camera->position.x) + g.offset[0], double(camera->position.y) + g.offset[1],
+                                   double(camera->position.z) + g.offset[2] };
+      rehome(absolute);
+      placePoint(camera->position, false);
+
+      remixapi_CameraInfo chained = *info;
+      remixapi_CameraInfoFrameEventsEXT events {};
+      if (g.door == Door::GameValue || g.door == Door::Both) {
+        static const char* const kKeys[3] = { "__mcrtx.world_origin.x", "__mcrtx.world_origin.y", "__mcrtx.world_origin.z" };
+        for (int axis = 0; axis < 3; ++axis) {
+          char value[48];
+          std::snprintf(value, sizeof(value), "%.17g", g.origin[axis]);
+          g_remix.SetGameValue(kKeys[axis], value);
+        }
+      } else if (g.door == Door::Event && g.publishedValid && !sameOrigin(g.origin, g.published)) {
+        // New render position = old render position + shift.
+        events.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT;
+        events.pNext = info->pNext;
+        events.flags = REMIXAPI_CAMERA_FRAME_EVENT_ORIGIN_SHIFT;
+        events.originShift = { float(g.published[0] - g.origin[0]), float(g.published[1] - g.origin[1]),
+                               float(g.published[2] - g.origin[2]) };
+        chained.pNext = &events;
+      }
+      if (g.door != Door::Retained) {
+        std::memcpy(g.published, g.origin, sizeof(g.origin));
+        g.publishedValid = true;
+      }
+      const remixapi_ErrorCode result = realSetupCamera(&chained);
+      restore();
+      return result;
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL drawInstance(const remixapi_InstanceInfo* info) {
+      placeTransform(info->transform, false);
+      const remixapi_ErrorCode result = realDrawInstance(info);
+      restore();
+      return result;
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL createLight(const remixapi_LightInfo* info, remixapi_LightHandle* out) {
+      placeLight(info);
+      const remixapi_ErrorCode result = realCreateLight(info, out);
+      restore();
+      return result;
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL createLightBatched(const remixapi_LightInfo* info, remixapi_LightHandle* out) {
+      placeLight(info);
+      const remixapi_ErrorCode result = realCreateLightBatched(info, out);
+      restore();
+      return result;
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL updateLight(remixapi_LightHandle handle, const remixapi_LightInfo* info) {
+      placeLight(info);
+      const remixapi_ErrorCode result = realUpdateLight(handle, info);
+      restore();
+      return result;
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL createRetained(const remixapi_InstanceInfo* info, uint64_t* out) {
+      placeTransform(info->transform, retainedAbsolute());
+      const remixapi_ErrorCode result = realCreateRetained(info, out);
+      restore();
+      return result;
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL updateRetained(uint64_t handle, const remixapi_InstanceInfo* info) {
+      placeTransform(info->transform, retainedAbsolute());
+      const remixapi_ErrorCode result = realUpdateRetained(handle, info);
+      restore();
+      return result;
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL updateRetainedMany(const remixapi_RetainedInstanceUpdate* updates, uint32_t count) {
+      for (uint32_t i = 0; i < count; ++i) {
+        if (updates[i].flags & REMIXAPI_RETAINED_UPDATE_TRANSFORM) {
+          placeTransform(updates[i].transform, retainedAbsolute());
+        }
+      }
+      const remixapi_ErrorCode result = realUpdateRetainedMany(updates, count);
+      restore();
+      return result;
+    }
+
+    remixapi_ErrorCode REMIXAPI_CALL drawRetained(const float* sceneOrigin) {
+      ++g.frame;
+      if (!retainedAbsolute()) {
+        return realDrawRetained(sceneOrigin);
+      }
+      const float origin[3] = { float(g.origin[0]), float(g.origin[1]), float(g.origin[2]) };
+      std::memcpy(g.published, g.origin, sizeof(g.origin));
+      g.publishedValid = true;
+      return realDrawRetained(origin);
+    }
+
+    // Replaces the calls in g_remix and the retained exports the host looked up.
+    template<typename CreateRetained, typename UpdateRetained, typename UpdateRetainedMany, typename DrawRetained>
+    void install(CreateRetained& createRetainedFn, UpdateRetained& updateRetainedFn, UpdateRetainedMany& updateRetainedManyFn,
+                 DrawRetained& drawRetainedFn) {
+      for (int axis = 0; axis < 3; ++axis) {
+        g.origin[axis] = g.door == Door::None ? 0.0 : double(float(std::round(g.offset[axis] / g.grid) * g.grid));
+      }
+      realSetupCamera = g_remix.SetupCamera;
+      realDrawInstance = g_remix.DrawInstance;
+      realCreateLight = g_remix.CreateLight;
+      realCreateLightBatched = g_remix.CreateLightBatched;
+      realUpdateLight = g_remix.UpdateLightDefinition;
+      realCreateRetained = createRetainedFn;
+      realUpdateRetained = updateRetainedFn;
+      realUpdateRetainedMany = updateRetainedManyFn;
+      realDrawRetained = drawRetainedFn;
+      g_remix.SetupCamera = setupCamera;
+      g_remix.DrawInstance = drawInstance;
+      g_remix.CreateLight = createLight;
+      if (realCreateLightBatched != nullptr) {
+        g_remix.CreateLightBatched = createLightBatched;
+      }
+      if (realUpdateLight != nullptr) {
+        g_remix.UpdateLightDefinition = updateLight;
+      }
+      createRetainedFn = createRetained;
+      updateRetainedFn = updateRetained;
+      updateRetainedManyFn = updateRetainedMany;
+      drawRetainedFn = drawRetained;
+      if (g.door == Door::GameValue || g.door == Door::Both) {
+        g_remix.SetConfigVariable("rtx.worldOrigin.enable", "True");
+      }
+      std::printf("far-world: offset (%.17g, %.17g, %.17g), grid %.17g, origin (%.17g, %.17g, %.17g)\n", g.offset[0],
+                  g.offset[1], g.offset[2], g.grid, g.origin[0], g.origin[1], g.origin[2]);
+    }
+  } // namespace far_world
+
+  // --fly: the camera's x along a straight path through the scene, from -span to +span over the moving frames.
+  float flyX(int t, int frames, float span) {
+    const int moving = std::max(1, frames - 30);
+    return -span + 2.f * span * float(std::min(t, moving)) / float(moving);
+  }
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -388,6 +720,7 @@ int wmain(int argc, wchar_t** argv) {
   bool skinnedDense = false;
   bool particles = false;
   bool usdMod = false;
+  int replacedDraws = 0;
   int lightUpdates = -1;
   bool lightResend = false;
   int lightRecreate = 0;
@@ -395,6 +728,8 @@ int wmain(int argc, wchar_t** argv) {
   bool assetKey = false;
   int modEditFrame = -1;
   int clustersCount = 0;
+  int roomsCount = 0;
+  bool roomsRetained = false;
   bool distinctMeshes = false;
   int streamPerFrame = 0;
   bool createFirst = false;
@@ -429,6 +764,8 @@ int wmain(int argc, wchar_t** argv) {
   bool bcTexturesReference = false;
   int caseFrame = 400;
   int callerThreads = 0;
+  bool farWorld = false;
+  bool fly = false;
   std::wstring d3d9Scenario;
   D3D9ScenarioArgs d3d9Args;
   bool framesGiven = false;
@@ -459,6 +796,9 @@ int wmain(int argc, wchar_t** argv) {
       particles = true;
     } else if (a == L"--usd-mod") {
       usdMod = true;
+    } else if (a == L"--replaced-draws" && i + 1 < argc) {
+      replacedDraws = std::max(_wtoi(argv[++i]), 0);
+      usdMod = true;
     } else if (a == L"--light-updates" && i + 1 < argc) {
       lightUpdates = _wtoi(argv[++i]);
     } else if (a == L"--light-resend") {
@@ -475,6 +815,10 @@ int wmain(int argc, wchar_t** argv) {
       distinctMeshes = true;
     } else if (a == L"--clusters" && i + 1 < argc) {
       clustersCount = _wtoi(argv[++i]);
+    } else if (a == L"--rooms" && i + 1 < argc) {
+      roomsCount = std::max(_wtoi(argv[++i]), 5);
+    } else if (a == L"--rooms-retained") {
+      roomsRetained = true;
     } else if (a == L"--stream" && i + 1 < argc) {
       streamPerFrame = _wtoi(argv[++i]);
     } else if (a == L"--create-first") {
@@ -553,6 +897,32 @@ int wmain(int argc, wchar_t** argv) {
     } else if (a == L"--bc-textures-reference") {
       bcTextures = true;
       bcTexturesReference = true;
+    } else if (a == L"--far-world" && i + 3 < argc) {
+      farWorld = true;
+      for (int axis = 0; axis < 3; ++axis) {
+        far_world::g.offset[axis] = _wtof(argv[++i]);
+      }
+    } else if (a == L"--origin-door" && i + 1 < argc) {
+      const std::wstring door = argv[++i];
+      far_world::g.door = door == L"gamevalue" ? far_world::Door::GameValue
+                        : door == L"retained" ? far_world::Door::Retained
+                        : door == L"event" ? far_world::Door::Event
+                        : door == L"both" ? far_world::Door::Both
+                        : far_world::Door::None;
+      if (far_world::g.door == far_world::Door::None) {
+        std::printf("--origin-door takes gamevalue, retained, event or both\n");
+        return 2;
+      }
+    } else if (a == L"--origin-grid" && i + 1 < argc) {
+      far_world::g.grid = _wtof(argv[++i]);
+      if (!(far_world::g.grid > 0.0)) {
+        std::printf("--origin-grid takes a positive size\n");
+        return 2;
+      }
+    } else if (a == L"--origin-step" && i + 1 < argc) {
+      far_world::g.step = std::max(_wtoi(argv[++i]), 0);
+    } else if (a == L"--fly") {
+      fly = true;
     } else if (a == L"--caller-threads" && i + 1 < argc) {
       callerThreads = std::max(_wtoi(argv[++i]), 1);
     } else if (a == L"--event-frame" && i + 1 < argc) {
@@ -577,6 +947,10 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("--conventions changes the content of the other v-next cases, so it runs on its own\n");
     return 2;
   }
+  if (roomsCount > 0 && d3d11) {
+    std::printf("--rooms presents through the Remix API, so it cannot run with --d3d11\n");
+    return 2;
+  }
   if (d3d9Buffers && d3d11) {
     std::printf("--d3d9-buffers needs the D3D9 device, so it cannot run with --d3d11\n");
     return 2;
@@ -587,6 +961,27 @@ int wmain(int argc, wchar_t** argv) {
     fs::create_directories(usdModDir);
     FILE* f = _wfopen((usdModDir / "mod.usda").wstring().c_str(), L"wb");
     if (f) {
+      // --replaced-draws: eight pyramids in the place of the cube.
+      std::string parts;
+      if (replacedDraws > 0) {
+        parts = "\n        def Xform \"mesh_8000000000000070\"\n        {\n";
+        for (int p = 0; p < 8; ++p) {
+          const auto at = [p](int axis) { return std::string((p >> axis) & 1 ? "0.25" : "-0.25"); };
+          parts += "            def Mesh \"part" + std::to_string(p) + "\"\n            {\n"
+            "                int[] faceVertexCounts = [3, 3, 3, 3, 3, 3]\n"
+            "                int[] faceVertexIndices = [0, 2, 1, 0, 3, 2, 0, 4, 3, 0, 1, 4, 1, 2, 3, 1, 3, 4]\n"
+            "                point3f[] points = [(0, 0.25, 0), (-0.22, -0.2, -0.22), (0.22, -0.2, -0.22), (0.22, -0.2, 0.22), (-0.22, -0.2, 0.22)]\n"
+            "                normal3f[] normals = [(0, 1, 0), (-0.577, -0.577, -0.577), (0.577, -0.577, -0.577), (0.577, -0.577, 0.577), (-0.577, -0.577, 0.577)] (\n"
+            "                    interpolation = \"vertex\"\n                )\n"
+            "                texCoord2f[] primvars:st = [(0.5, 1), (0, 0), (1, 0), (1, 1), (0, 1)] (\n"
+            "                    interpolation = \"vertex\"\n                )\n"
+            "                uniform token subdivisionScheme = \"none\"\n"
+            "                double3 xformOp:translate = (" + at(0) + ", " + at(1) + ", " + at(2) + ")\n"
+            "                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+            "            }\n";
+        }
+        parts += "        }\n";
+      }
       const std::string text = std::string(
         "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\n"
         "def Xform \"RootNode\"\n{\n    def Xform \"meshes\"\n    {\n        def Xform \"mesh_8000000000000002\"\n        {\n"
@@ -606,7 +1001,7 @@ int wmain(int argc, wchar_t** argv) {
         "                float inputs:radius = 0.1\n"
         "                double3 xformOp:translate = (0, 1.2, 0)\n"
         "                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
-        "            }\n        }\n    }\n}\n");
+        "            }\n        }\n") + parts + "    }\n}\n";
       std::fputs(text.c_str(), f);
       std::fclose(f);
     }
@@ -734,6 +1129,12 @@ int wmain(int argc, wchar_t** argv) {
   }
   g_remix.SetConfigVariable("rtx.fallbackLightMode", "0");
   g_remix.SetConfigVariable("rtx.hostImport.enableInPlaceTextureReplace", "True");
+  if (farWorld) {
+    far_world::install(createRetained, updateRetained, updateRetainedMany, drawRetained);
+  } else if (far_world::g.door != far_world::Door::None || far_world::g.step > 0) {
+    std::printf("--origin-door and --origin-step need --far-world (0 0 0 leaves the scene where it is)\n");
+    return 2;
+  }
 
   // --vram-budget: the budget, a short relax time so the case does not wait 600 frames per level, and a log line
   // every 60 frames.
@@ -749,11 +1150,11 @@ int wmain(int argc, wchar_t** argv) {
     bool failed = false;
     bool done = false;
   } vram;
-  // The runtime's own pressure level, from the last [VramBudget] line of its log, or -1 without one.
-  const auto loggedVramLevel = [&]() {
+  // The last [VramBudget] line of the runtime's log, or an empty text without one.
+  const auto loggedVramLine = [&]() {
     FILE* f = _wfopen((runtime / "rtx-remix" / "logs" / "remix-dxvk.log").wstring().c_str(), L"rb");
     if (!f) {
-      return -1;
+      return std::string();
     }
     std::string text;
     char buf[65536];
@@ -762,11 +1163,18 @@ int wmain(int argc, wchar_t** argv) {
       text.append(buf, n);
     }
     std::fclose(f);
-    const size_t line = text.rfind("[VramBudget] frame ");
-    const size_t level = line == std::string::npos ? line : text.find(" level ", line);
-    return level == std::string::npos ? -1 : std::atoi(text.c_str() + level + 7);
+    // Without the line break the runtime has not finished writing the line.
+    const size_t end = text.rfind('\n');
+    const size_t line = end == std::string::npos ? end : text.rfind("[VramBudget] frame ", end);
+    return line == std::string::npos ? std::string() : text.substr(line, text.find('\n', line) - line);
   };
-  if (vramBudgetMB > 0) {
+  // The runtime's own pressure level, or -1 without a line.
+  const auto loggedVramLevel = [&]() {
+    const std::string line = loggedVramLine();
+    const size_t level = line.find(" level ");
+    return level == std::string::npos ? -1 : std::atoi(line.c_str() + level + 7);
+  };
+  if (vramBudgetMB > 0 && roomsCount == 0) {
     if (!getPressure) {
       std::printf("FAILED: no remixapi_GetMemoryPressure export\n");
       return 1;
@@ -1064,6 +1472,262 @@ int wmain(int argc, wchar_t** argv) {
     }
   }
 
+  if (roomsCount > 0) {
+    constexpr int kSide = 6;
+    constexpr int kMeshes = kSide * kSide;
+    constexpr int kFramesPerSecond = 60;
+    // What was in view this recently never goes (rtx.memory.keepOutOfView).
+    constexpr double kNeverGoesSeconds = 10;
+    g_remix.SetConfigVariable("rtx.vramBudget.logIntervalFrames", "15");
+
+    std::vector<remixapi_HardcodedVertex> shape;
+    std::vector<uint32_t> indices;
+    denseCube(shape, indices, 90);
+    std::vector<remixapi_MeshHandle> meshes(size_t(roomsCount) * kMeshes);
+    std::vector<remixapi_Transform> transforms(kMeshes);
+    std::vector<uint64_t> retained(meshes.size(), 0);
+    for (int i = 0; i < kMeshes; ++i) {
+      transforms[i] = translate(1.5f * float(i % kSide) - 3.75f, 0.5f, 1.5f * float(i / kSide) - 3.75f, 0.9f);
+    }
+    for (int room = 0; room < roomsCount; ++room) {
+      // Every room has a colour of its own, so a picture shows which one is drawn.
+      remixapi_MaterialInfoOpaqueEXT opaque {};
+      opaque.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
+      opaque.albedoConstant = { room & 1 ? 0.8f : 0.2f, room & 2 ? 0.8f : 0.2f, room & 4 ? 0.8f : 0.2f };
+      opaque.opacityConstant = 1;
+      opaque.alphaTestType = 7;
+      opaque.useDrawCallAlphaState = 1;
+      opaque.roughnessConstant = 0.6f;
+      remixapi_MaterialInfo material {};
+      material.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
+      material.pNext = &opaque;
+      material.hash = 0x7100000000000000ull + uint64_t(room);
+      material.filterMode = 1;
+      remixapi_MaterialHandle roomMat = nullptr;
+      check(g_remix.CreateMaterial(&material, &roomMat), "CreateMaterial room");
+      for (int i = 0; i < kMeshes; ++i) {
+        const size_t m = size_t(room) * kMeshes + i;
+        // No two meshes have the same content.
+        std::vector<remixapi_HardcodedVertex> vertices = shape;
+        for (remixapi_HardcodedVertex& v : vertices) {
+          v.position[1] *= 1.f + 0.001f * float(m);
+        }
+        remixapi_MeshInfoSurfaceTriangles s {};
+        s.vertices_values = vertices.data(); s.vertices_count = vertices.size();
+        s.indices_values = indices.data(); s.indices_count = indices.size();
+        s.material = roomMat;
+        remixapi_MeshInfo mi {};
+        mi.sType = REMIXAPI_STRUCT_TYPE_MESH_INFO;
+        mi.hash = 0x9100000000000000ull + uint64_t(m);
+        mi.surfaces_values = &s;
+        mi.surfaces_count = 1;
+        check(g_remix.CreateMesh(&mi, &meshes[m]), "CreateMesh room");
+      }
+    }
+    const auto show = [&](int room, bool visible) {
+      std::vector<remixapi_RetainedInstanceUpdate> updates;
+      for (int i = 0; i < kMeshes; ++i) {
+        const size_t m = size_t(room) * kMeshes + i;
+        if (retained[m] == 0) {
+          remixapi_InstanceInfo ii {};
+          ii.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+          ii.mesh = meshes[m];
+          ii.transform = transforms[i];
+          check(createRetained(&ii, &retained[m]), "CreateRetainedInstance room");
+          continue;
+        }
+        remixapi_RetainedInstanceUpdate update {};
+        update.handle = retained[m];
+        update.flags = REMIXAPI_RETAINED_UPDATE_VISIBILITY;
+        update.visible = visible;
+        updates.push_back(update);
+      }
+      if (!updates.empty()) {
+        check(updateRetainedMany(updates.data(), uint32_t(updates.size())), "UpdateRetainedInstances room");
+      }
+    };
+
+    struct Memory {
+      double demandMiB = 0;
+      double keptMiB = 0;
+      long long dropped = -1;  // -1 while rtx.memory.keepOutOfView is off.
+      long long returned = -1;
+    };
+    const auto memory = [&]() {
+      const std::string line = loggedVramLine();
+      const auto after = [&](const char* text, double without) {
+        const size_t at = line.find(text);
+        return at == std::string::npos ? without : std::atof(line.c_str() + at + std::strlen(text));
+      };
+      Memory out;
+      out.demandMiB = after(" demand ", 0);
+      out.keptMiB = line.find(" only kept") == std::string::npos ? 0 : after(" free inside chunks and ", 0);
+      out.dropped = (long long) after("kept objects so far: dropped ", -1);
+      out.returned = (long long) after("needed again within a minute ", -1);
+      return out;
+    };
+
+    enum class Check { None, SetBudget, Dropped, NotDropped, CameBack, ToAndFro, RoomsLoaded, RoomsThatFit, AllRooms };
+    struct Stay {
+      int room;
+      double seconds;
+      Check check;
+      const char* what;
+    };
+    const int last = roomsCount - 1;
+    std::vector<Stay> stays;
+    stays.push_back({ 0, 6, Check::None, "start" });
+    for (int room = 1; room < roomsCount; ++room) {
+      stays.push_back({ room, 4, room == last ? Check::SetBudget : Check::None, "first walk" });
+    }
+    stays.push_back({ last, 3, Check::Dropped, "budget set" });
+    stays.push_back({ last - 1, 3, Check::NotDropped, "left a few seconds ago" });
+    stays.push_back({ 0, 4, Check::CameBack, "left first" });
+    for (int i = 0; i < 16; ++i) {
+      stays.push_back({ i & 1 ? 0 : last - 1, 1, i == 15 ? Check::ToAndFro : Check::None, "to and fro" });
+    }
+    // Long enough in each room that the other two could go.
+    for (int i = 0; i < 9; ++i) {
+      stays.push_back({ 1 + i % 3, 6, i == 2 ? Check::RoomsLoaded : i == 8 ? Check::RoomsThatFit : Check::None, "round through three rooms" });
+    }
+    for (int room = 0; room < roomsCount; ++room) {
+      stays.push_back({ room, 3, room == last ? Check::AllRooms : Check::None, "round through all rooms" });
+    }
+
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point start = Clock::now();
+    const auto secondsSince = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
+    std::vector<Clock::time_point> leftAt(roomsCount, start);
+    bool failed = false;
+    const auto result = [&](bool passed, const char* text) {
+      std::printf("%s rooms: %s\n", passed ? "PASS" : "FAIL", text);
+      failed |= !passed;
+    };
+    Memory mark;
+    int frame = 0;
+    int drawnRoom = -1;
+    for (const Stay& stay : stays) {
+      if (stay.room != drawnRoom) {
+        if (roomsRetained) {
+          if (drawnRoom >= 0) {
+            show(drawnRoom, false);
+          }
+          show(stay.room, true);
+        }
+        if (drawnRoom >= 0) {
+          leftAt[drawnRoom] = Clock::now();
+        }
+      }
+      const bool isReturn = stay.room != drawnRoom;
+      const double awaySeconds = secondsSince(leftAt[stay.room]);
+      drawnRoom = stay.room;
+      const int firstFrame = frame;
+      double longestMs = 0;
+      for (const int end = frame + int(stay.seconds * kFramesPerSecond); frame < end; ++frame) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+          TranslateMessage(&msg);
+          DispatchMessageW(&msg);
+        }
+        const Clock::time_point frameStart = Clock::now();
+        remixapi_CameraInfoParameterizedEXT cam {};
+        cam.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT;
+        cam.position = { 0.f, 7.f, -7.f };
+        cam.forward = { 0.f, -0.707f, 0.707f };
+        cam.right = { 1.f, 0.f, 0.f };
+        cam.up = { 0.f, 0.707f, 0.707f };
+        cam.fovYInDegrees = 60;
+        cam.aspect = float(width) / float(height);
+        cam.nearPlane = 0.1f;
+        cam.farPlane = 1000;
+        remixapi_CameraInfo cinfo {};
+        cinfo.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO;
+        cinfo.pNext = &cam;
+        cinfo.type = REMIXAPI_CAMERA_TYPE_WORLD;
+        check(g_remix.SetupCamera(&cinfo), "SetupCamera");
+        remixapi_InstanceInfo ii {};
+        ii.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+        ii.mesh = groundMesh;
+        ii.transform = translate(0, 0, 0, 1.f);
+        ii.doubleSided = 1;
+        check(g_remix.DrawInstance(&ii), "DrawInstance ground");
+        if (roomsRetained) {
+          check(drawRetained(nullptr), "DrawRetainedInstances");
+        } else {
+          ii.doubleSided = 0;
+          for (int i = 0; i < kMeshes; ++i) {
+            ii.mesh = meshes[size_t(drawnRoom) * kMeshes + i];
+            ii.transform = transforms[i];
+            check(g_remix.DrawInstance(&ii), "DrawInstance room");
+          }
+        }
+        check(g_remix.DrawLightInstance(sunLight), "DrawLightInstance sun");
+        remixapi_PresentInfo pi {};
+        pi.sType = REMIXAPI_STRUCT_TYPE_PRESENT_INFO;
+        check(g_remix.Present(&pi), "Present");
+        longestMs = std::max(longestMs, 1000.0 * secondsSince(frameStart));
+        std::this_thread::sleep_until(start + std::chrono::microseconds(int64_t(frame + 1) * 1000000 / kFramesPerSecond));
+      }
+
+      const Memory now = memory();
+      std::printf("rooms %5.1f s, frames %d-%d: room %d, %s", secondsSince(start), firstFrame, frame - 1, drawnRoom, stay.what);
+      if (isReturn && firstFrame > 0) {
+        std::printf(", after %.1f s", awaySeconds);
+      }
+      std::printf(": demand %.0f MiB, only kept %.0f MiB, dropped %lld, needed again %lld, longest frame %.1f ms\n",
+                  now.demandMiB, now.keptMiB, now.dropped, now.returned, longestMs);
+      std::fflush(stdout);
+
+      if (stay.check == Check::SetBudget) {
+        const int budgetMB = vramBudgetMB > 0 ? vramBudgetMB : int((now.demandMiB + now.keptMiB) / 1.05);
+        std::printf("rooms: memory budget %d MiB from now on\n", budgetMB);
+        g_remix.SetConfigVariable("rtx.vramBudget.budgetOverrideMB", std::to_string(budgetMB).c_str());
+      }
+      if (now.dropped >= 0) {
+        switch (stay.check) {
+        case Check::SetBudget:
+          result(now.keptMiB > 0 && now.dropped == 0, "with room to spare every room stays");
+          break;
+        case Check::Dropped:
+          result(now.dropped > 0, "over the budget something goes");
+          break;
+        case Check::NotDropped:
+          if (awaySeconds < kNeverGoesSeconds) {
+            result(now.returned == mark.returned, "a room left a few seconds ago is still there");
+          } else {
+            std::printf("rooms: this machine is too slow for this check\n");
+          }
+          break;
+        case Check::CameBack:
+          result(now.returned > mark.returned, "the room left first went, and is made again");
+          break;
+        case Check::ToAndFro:
+          result(now.returned == mark.returned, "nothing is made again while the host goes to and fro between two rooms");
+          break;
+        case Check::RoomsThatFit:
+          result(now.returned == mark.returned, "rooms that fit together stay while the host goes round them");
+          break;
+        case Check::AllRooms:
+          result(now.returned - mark.returned <= (long long) roomsCount * kMeshes, "nothing is made more than once per visit when the rooms do not fit");
+          break;
+        default:
+          break;
+        }
+      }
+      if (stay.check != Check::None) {
+        mark = now;
+      }
+    }
+    for (uint64_t& handle : retained) {
+      if (handle != 0) {
+        destroyRetained(&handle, 1);
+      }
+    }
+    g_remix.Shutdown();
+    std::printf("testhost: %d frames done (rooms %d%s)\n", frame, roomsCount, roomsRetained ? ", retained" : "");
+    return failed ? 1 : 0;
+  }
+
   if (clustersCount > 0) {
     std::vector<remixapi_HardcodedVertex> cv;
     std::vector<uint32_t> ci;
@@ -1210,7 +1874,7 @@ int wmain(int argc, wchar_t** argv) {
       remixapi_CameraInfoParameterizedEXT cam {};
       cam.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT;
       const float h = 0.9f * float(side);
-      cam.position = { 0.f, h, -h };
+      cam.position = { fly ? flyX(frame, frames, h) : 0.f, h, -h };
       cam.forward = { 0.f, -0.707f, 0.707f };
       cam.right = { 1.f, 0.f, 0.f };
       cam.up = { 0.f, 0.707f, 0.707f };
@@ -3721,6 +4385,57 @@ int wmain(int argc, wchar_t** argv) {
     check(g_remix.DrawInstance(&ii), "DrawInstance tint");
   };
 
+  // --replaced-draws: see the top of this file.
+  remixapi_MeshHandle replacedMesh = nullptr;
+  remixapi_MeshHandle unreplacedMesh = nullptr;
+  std::vector<remixapi_Transform> replacedPlaces;
+  if (replacedDraws > 0) {
+    replacedMesh = createCubeMesh(0x8000000000000070ull, cubeMat, 0xFFFFFFFFu);
+    unreplacedMesh = createCubeMesh(0x8000000000000071ull, cubeMat, 0xFFFFFFFFu);
+    // Rows from the outside in, around the ground of 20 x 20 units.
+    constexpr float kSpacing = 1.2f;
+    for (int ring = 9; int(replacedPlaces.size()) < replacedDraws; ++ring) {
+      for (int k = 0; k < 8 * ring && int(replacedPlaces.size()) < replacedDraws; ++k) {
+        const int side = k / (2 * ring);
+        const int along = k % (2 * ring) - ring;
+        const int x = side == 0 ? along : side == 1 ? ring : side == 2 ? -along : -ring;
+        const int z = side == 0 ? -ring : side == 1 ? along : side == 2 ? ring : -along;
+        replacedPlaces.push_back(translate(kSpacing * float(x), 0.4f, kSpacing * float(z), 0.8f));
+      }
+    }
+  }
+  const auto replacedDrawsFrame = [&](int t) {
+    if (replacedDraws == 0) {
+      return;
+    }
+    remixapi_InstanceInfo ii {};
+    ii.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+    ii.mesh = replacedMesh;
+    for (const remixapi_Transform& place : replacedPlaces) {
+      ii.transform = place;
+      check(g_remix.DrawInstance(&ii), "DrawInstance replaced draws");
+    }
+    remixapi_InstanceTintEXT red {};
+    red.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_TINT_EXT;
+    red.bodySize = uint32_t(sizeof(red) - offsetof(remixapi_InstanceTintEXT, bodySize));
+    red.revision = 1;
+    red.tint[0] = 1.f;
+    red.tint[1] = 0.25f;
+    red.tint[2] = 0.2f;
+    red.tint[3] = 1.f;
+    for (int k = 0; k < 6; ++k) {
+      if (k == 5 && t < 200 && (t / 20) % 2 == 1) {
+        continue;
+      }
+      const bool tinted = k == 0 || k == 2 || ((k == 1 || k == 3) && t >= 120);
+      const float height = k == 4 && t < 200 ? 0.4f * std::sin(0.1f * float(t)) : 0.f;
+      ii.pNext = tinted ? &red : nullptr;
+      ii.mesh = k == 2 || k == 3 ? unreplacedMesh : replacedMesh;
+      ii.transform = translate(-3.75f + 1.5f * float(k), 2.2f + height, 0.f, 0.8f);
+      check(g_remix.DrawInstance(&ii), "DrawInstance changing replaced draws");
+    }
+  };
+
   // --bc-textures: six cubes in a row at y = 4.8, z = 0, from block-compressed textures uploaded as they are: BC1
   // (REMIXAPI_FORMAT_BC1_RGB_UNORM), BC1 with punch-through alpha (VkFormat 133), BC2 (135), BC3
   // (REMIXAPI_FORMAT_BC3_UNORM), BC4 (139) as the albedo, and the BC4 texture as a smoothness map (roughness from R
@@ -4582,8 +5297,9 @@ int wmain(int argc, wchar_t** argv) {
     }
   };
 
-  // --material-update proves that an update reaches the GPU while nothing else changes.
-  const bool staticScene = materialUpdate;
+  // --material-update proves that an update reaches the GPU while nothing else changes, --origin-step the same for a
+  // move of the origin.
+  const bool staticScene = materialUpdate || far_world::g.step > 0;
   for (int frame = 0; frame < frames; ++frame) {
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -4597,6 +5313,9 @@ int wmain(int argc, wchar_t** argv) {
     remixapi_CameraInfoParameterizedEXT cam {};
     cam.sType = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT;
     cam.position = { 9.f * std::sin(angle), 3.5f, -9.f * std::cos(angle) };
+    if (fly) {
+      cam.position = { flyX(t, frames, 12.f), 3.5f, -9.f };
+    }
     const float fx = -cam.position.x, fy = -cam.position.y + 0.5f, fz = -cam.position.z;
     const float fl = std::sqrt(fx * fx + fy * fy + fz * fz);
     cam.forward = { fx / fl, fy / fl, fz / fl };
@@ -4667,6 +5386,7 @@ int wmain(int argc, wchar_t** argv) {
     conventionsFrame(frame, t);
     instanceStreamsFrame(t);
     instanceTintFrame(t);
+    replacedDrawsFrame(t);
 
     if (!staticScene) {
       remixapi_RetainedInstanceUpdate up {};

@@ -139,6 +139,7 @@ nav:
       - Installing Remix mods: documentation/RemixModsForPlayers.md
       - The Alt+X menu: players/alt-x-menu.md
       - Presets and performance: players/presets-and-performance.md
+      - Performance overlay and ray views: documentation/PerformanceTools.md
       - HDR, color and screenshots: players/hdr-color-screenshots.md
       - Sky and weather: players/sky-and-weather.md
       - Linux and Proton: players/linux-proton.md
@@ -152,6 +153,7 @@ nav:
       - Captures and replacements: modders/captures-and-replacements.md
       - Decals in mesh replacements: documentation/MeshReplacementDecals.md
       - Tints of mesh replacements: documentation/MeshReplacementTints.md
+      - Point instancers: documentation/PointInstancers.md
       - Mod order: documentation/RemixModOrder.md
       - Packaging mods: documentation/RemixModPackaging.md
       - Materials:
@@ -174,6 +176,7 @@ nav:
           - Texture categories: modders/texture-categories.md
           - Remix Config: documentation/RemixConfig.md
           - D3D9 performance for content: docs/D3D9-Performance.md
+          - Legacy material protocol: documentation/LegacyMaterialProtocol.md
       - Shader games (world-space capture):
           - Setting up a game: documentation/WorldSpaceShaderCaptureGuide.md
           - Writing a capture proxy: documentation/WorldSpaceCaptureProxyGuide.md
@@ -191,6 +194,7 @@ nav:
       - Opacity micromaps: documentation/OpacityMicromap.md
       - Subsurface shadow rays: documentation/SubsurfaceShadowRays.md
       - Free camera: documentation/FreeCamera.md
+      - Lenses (scopes, sights and binoculars): documentation/Lens.md
       - Anti-culling: documentation/AntiCullingSystem.md
       - Terrain: documentation/TerrainSystem.md
       - Hiding texture repetition: documentation/HexTiling.md

@@ -133,8 +133,8 @@ client forwards:
 
 | Table slot | Through the bridge |
 | :-- | :-- |
-| `CreateMaterial`, `DestroyMaterial`, `CreateTexture`, `DestroyTexture`, `CreateMesh`, `CreateMeshBatched`, `DestroyMesh`, `SetupCamera`, `SetCameraMediumMaterial`, `DrawInstance`, `CreateLight`, `DestroyLight`, `DrawLightInstance`, `UpdateLightDefinition`, `AutoInstancePersistentLights`, `SetConfigVariable` | Forwarded. The client checks a few arguments and returns without waiting for the server, so a failure on the server shows only in the server's log. `UpdateLightDefinition` forwards every light shape, as `CreateLight` does. |
-| `SetGameValue`, `GetGameValue`, `GetVramStats` | Forwarded, and they wait for the server's answer. A value longer than 4096 bytes reads as `GENERAL_FAILURE`. |
+| `CreateMaterial`, `DestroyMaterial`, `CreateTexture`, `DestroyTexture`, `CreateMesh`, `CreateMeshBatched`, `DestroyMesh`, `SetupCamera`, `SetCameraMediumMaterial`, `DrawInstance`, `CreateLight`, `DestroyLight`, `DrawLightInstance`, `UpdateLightDefinition`, `AutoInstancePersistentLights`, `SetConfigVariable`, `SetGameValue` | Forwarded. The client checks a few arguments and returns without waiting for the server, so a failure on the server shows only in the server's log. `UpdateLightDefinition` forwards every light shape, as `CreateLight` does. |
+| `GetGameValue`, `GetVramStats`, and the named exports `remixapi_GetMemoryPressure` and `remixapi_GetMemoryReport` | Forwarded, and they wait for the server's answer. A value longer than 4096 bytes reads as `GENERAL_FAILURE`. |
 | `GetUIState` | Answered by the client without a wait: `REMIXAPI_UI_STATE_ADVANCED` while any Remix menu is open, and `REMIXAPI_UI_STATE_NONE` otherwise. |
 | `SetUIState` | A stub that logs a warning once and returns `GENERAL_FAILURE`. |
 | `dxvk_CreateD3D9`, `dxvk_RegisterD3D9Device` | Return `GENERAL_FAILURE`: the server registers the game's device itself. The other `dxvk_` slots are null. `dxvk_GetExternalSwapchain`, `dxvk_GetVkImage` and `dxvk_GetSharedD3D11TextureHandle` could not work through the bridge, because the handles they return belong to the server's process. |
@@ -145,7 +145,9 @@ client forwards:
 The client also exports `remixapi_RegisterCallbacks` and the color grading functions (`remixapi_SetColorGradePreset`
 and the rest, see [RemixApi.md](../docs/RemixApi.md#color-grading-named-exports)), the
 [retained-instance calls](../docs/RemixApi.md#retained-instances-through-the-bridge) and the
-[host-settings calls](../docs/RemixApi.md#host-settings-through-the-bridge). It exports none of the other named exports.
+[host-settings calls](../docs/RemixApi.md#host-settings-through-the-bridge), and
+[`remixapi_UpdateMaterial`, `remixapi_UpdateTexture` and the config layer calls](../docs/RemixApi.md#updates-and-config-layers-through-the-bridge).
+It exports none of the other named exports.
 
 Chained structs: the client forwards the opaque, subsurface, translucent, portal, albedo tint and sky-lit particle
 (`remixapi_MaterialInfoOpaqueSkyLitParticleEXT`) extensions of a material; the geometry refresh and asset key of a mesh;
@@ -879,7 +881,8 @@ bits:
 | `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY` | The player's own body, kept out of the primary view but in shadows and reflections. |
 | `HIDDEN` | Kept in the scene for captures but not rendered. |
 | `IGNORE` | Skipped entirely. |
-| `IGNORE_LIGHTS`, `IGNORE_ANTI_CULLING`, `IGNORE_MOTION_BLUR`, `IGNORE_OPACITY_MICROMAP`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL` | Turn one treatment off for this instance. |
+| `IGNORE_LIGHTS`, `IGNORE_ANTI_CULLING`, `IGNORE_MOTION_BLUR`, `IGNORE_OPACITY_MICROMAP`, `IGNORE_BAKED_LIGHTING` | Turn one treatment off for this instance. |
+| `IGNORE_ALPHA_CHANNEL` | The alpha channel counts as 1: a cutout or an alpha-blended surface is solid, and rays do not read its texture. Decals and particles keep their blending, and a material that sets its own alpha state keeps that. |
 
 The meanings are those of the texture categories in [RtxOptions.md](../RtxOptions.md) (`rtx.skyBoxTextures`,
 `rtx.decalTextures` and so on). You can also put a texture into such a category: `AddTextureHash("rtx.skyBoxTextures",
@@ -926,6 +929,10 @@ lights at once.
 **Per-frame instances** are the simple model: every frame, `DrawInstance` everything that exists. An instance you do
 not draw is gone from that frame on. That suits a few hundred objects, and anything that changes every frame:
 skinned characters, the view model, short effects.
+
+The runtime recognizes a per-frame instance that did not change and reuses what it built. An instance whose mesh a mod
+replaces is built again from all its parts every frame, unless `rtx.enableExternalPreservePath` is on. With mods that
+replace many static objects, turn that option on, or better, register those objects as retained instances.
 
 **Retained instances** are for everything static. Register each placed object once, report only what changed, and
 draw the whole set with one call per frame. They are named exports, so look them up first:
@@ -1024,8 +1031,8 @@ Keep identities stable and motion vectors and the denoiser's history follow. The
   `REMIXAPI_CAMERA_FRAME_EVENT_CAMERA_CUT` when the view jumps (a teleport, a cutscene cut, the end of a loading
   screen), so history restarts instead of smearing the old view into the new one. The scene is kept.
 - **State origin shifts.** If your engine moves its render origin, set `REMIXAPI_CAMERA_FRAME_EVENT_ORIGIN_SHIFT`
-  with the shift, so the move is neither camera motion nor a cut. Retained instances follow the origin you pass to
-  `DrawRetainedInstances`.
+  with the shift, so the move is neither camera motion nor a cut. Everything Remix keeps from earlier frames moves with
+  it. An origin that you pass to `DrawRetainedInstances` does the same.
 - **Send transforms only when they change.** A matrix rebuilt every frame with tiny float differences looks like
   motion.
 
@@ -1061,6 +1068,8 @@ matter most:
 - **Do not cull for the camera.** Keep objects by area or distance, and hide them only for gameplay reasons.
 - **Use alpha only where it is needed.** Alpha-tested and blended materials cost more in every ray pass.
 - **Follow memory pressure.** `remixapi_GetMemoryPressure` says when the runtime wants you to release content.
+- **Look for leaks.** `remixapi_GetMemoryReport` counts the meshes, materials and textures that nothing has used for
+  5 minutes. A count that only rises names objects you never destroy.
 - **Watch your own work.** Make your per-frame cost follow what changed, not the scene size.
 
 ---

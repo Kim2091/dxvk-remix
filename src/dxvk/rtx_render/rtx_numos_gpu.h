@@ -47,13 +47,9 @@ namespace dxvk {
     // True while every pass's SPIR-V loaded (false: the library and the deployed shaders disagree).
     bool shadersValid() const { return !m_shaderLoadFailed; }
 
-    // Creates the shader of every pass a frame can dispatch. Creating a shader registers it for compilation on the
-    // state cache workers. Of the cloud render variants only `cloudRender` is created, the one the settings select.
-    // Another variant is created when the settings first select it.
-    void prewarmShaders(numos::PassId cloudRender);
-
-    // The pass's shader, created on first use. Its pipeline compiles in the background
-    // (DxvkShader::markBackgroundCompile), so RtxNumos checks that it is ready before a frame dispatches the pass.
+    // The pass's shader, created on first use. Creating it registers it for compilation on the state cache workers.
+    // Its pipeline compiles in the background (DxvkShader::markBackgroundCompile), so RtxNumos checks that it is ready
+    // before a frame dispatches the pass.
     // Returns null when the pass's SPIR-V did not load.
     Rc<DxvkShader> shaderFor(uint32_t pass);
 
@@ -106,6 +102,8 @@ namespace dxvk {
     numos::GpuHandle add(Resource&& resource);
     Rc<DxvkImageView> viewFor(Texture& texture, uint32_t mip, uint32_t mipCount, numos::BindingDim dim, bool storage);
     Rc<DxvkImageView> placeholder(numos::BindingDim dim, bool storage, uint32_t spirvFormat);
+    // Records a [PerfGpu] stamp while rtx.profile.splitSkyStages is on.
+    void stampStage(const char* label);
 
     DxvkDevice* m_device;
     std::string m_spirvDirectory;
@@ -132,8 +130,8 @@ namespace dxvk {
     Rc<DxvkSampler> m_defaultSampler;
 
     std::vector<std::string> m_zones;
-    // The [PerfGpu] stage names of the zones (rtx.profile.splitSkyStages), which the timing keeps by address.
-    std::unordered_map<std::string, std::string> m_zoneStages;
+    // The [PerfGpu] label of each open zone, parallel to m_zones.
+    std::vector<const char*> m_zoneLabels;
   };
 
 }

@@ -28,10 +28,14 @@
 #include <rtx_shaders/gpu_skinning.h>
 #include <rtx_shaders/view_model_correction.h>
 #include <rtx_shaders/bake_opacity_micromap.h>
+#include <rtx_shaders/bake_opacity_micromap_chain.h>
+#include <rtx_shaders/bake_opacity_micromap_chain_check.h>
+#include <rtx_shaders/opacity_chain.h>
 #include <rtx_shaders/decode_and_add_opacity.h>
 #include <rtx_shaders/interleave_geometry.h>
 #include <rtx_shaders/smooth_normals.h>
 #include <rtx_shaders/wind_deform.h>
+#include <rtx_shaders/wind_deform_batched.h>
 #include <rtx_shaders/omm_class_census.h>
 #include <rtx_shaders/omm_micro_census.h>
 #include <rtx_shaders/omm_sw_pack.h>
@@ -44,6 +48,7 @@
 
 #include "rtx/pass/view_model/view_model_correction_binding_indices.h"
 #include "rtx/pass/opacity_micromap/bake_opacity_micromap_binding_indices.h"
+#include "rtx/pass/opacity_micromap/opacity_chain_shared.h"
 #include "rtx/pass/opacity_micromap/omm_class_census_args.h"
 #include "rtx/pass/opacity_micromap/omm_micro_census_args.h"
 #include "rtx/pass/opacity_micromap/omm_sw_pack_args.h"
@@ -54,6 +59,8 @@
 #include "rtx/pass/skinning.h"
 #include "rtx/pass/smooth_normals_binding_indices.h"
 #include "rtx/pass/wind_deform_binding_indices.h"
+#include "rtx_wind_deform_jobs.h"
+#include "rtx_options.h"
 #include "rtx/pass/smooth_normals.h"
 #include "rtx/pass/gen_tri_list_index_buffer.h"
 #include "rtx/pass/interleave_geometry_indices.h"
@@ -135,6 +142,56 @@ namespace dxvk {
 
     PREWARM_SHADER_PIPELINE(BakeOpacityMicromapShader);
 
+    // rtx.opacityMicromap.building.minMaxBake. Not prewarmed, since it only runs with the option on.
+    class OpacityChainShader : public ManagedShader {
+      SHADER_SOURCE(OpacityChainShader, VK_SHADER_STAGE_COMPUTE_BIT, opacity_chain)
+
+      PUSH_CONSTANTS(OpacityChainBuildArgs)
+
+      BEGIN_PARAMETER()
+        SAMPLER2D(OPACITY_CHAIN_BINDING_TEXTURE_INPUT)
+        RW_STRUCTURED_BUFFER(OPACITY_CHAIN_BINDING_CHAIN)
+      END_PARAMETER()
+    };
+
+    class BakeOpacityMicromapChainShader : public ManagedShader {
+      SHADER_SOURCE(BakeOpacityMicromapChainShader, VK_SHADER_STAGE_COMPUTE_BIT, bake_opacity_micromap_chain)
+
+      BINDLESS_ENABLED()
+
+      PUSH_CONSTANTS(OpacityChainBakeArgs)
+
+      BEGIN_PARAMETER()
+        STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_TEXCOORD_INPUT)
+        SAMPLER2D(BINDING_BAKE_OPACITY_MICROMAP_OPACITY_INPUT)
+        SAMPLER2D(BINDING_BAKE_OPACITY_MICROMAP_SECONDARY_OPACITY_INPUT)
+        STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_BINDING_SURFACE_DATA_INPUT)
+        CONSTANT_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_CONSTANTS)
+        RW_STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_ARRAY_OUTPUT)
+        STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_CHAIN_INPUT)
+      END_PARAMETER()
+    };
+
+    // rtx.opacityMicromap.building.minMaxBake.check. Not prewarmed, since it only runs with the option on.
+    class BakeOpacityMicromapChainCheckShader : public ManagedShader {
+      SHADER_SOURCE(BakeOpacityMicromapChainCheckShader, VK_SHADER_STAGE_COMPUTE_BIT, bake_opacity_micromap_chain_check)
+
+      BINDLESS_ENABLED()
+
+      PUSH_CONSTANTS(OpacityChainBakeArgs)
+
+      BEGIN_PARAMETER()
+        STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_TEXCOORD_INPUT)
+        SAMPLER2D(BINDING_BAKE_OPACITY_MICROMAP_OPACITY_INPUT)
+        SAMPLER2D(BINDING_BAKE_OPACITY_MICROMAP_SECONDARY_OPACITY_INPUT)
+        STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_BINDING_SURFACE_DATA_INPUT)
+        CONSTANT_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_CONSTANTS)
+        RW_STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_ARRAY_OUTPUT)
+        STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_CHAIN_INPUT)
+        RW_STRUCTURED_BUFFER(BINDING_BAKE_OPACITY_MICROMAP_CHAIN_CHECK_OUTPUT)
+      END_PARAMETER()
+    };
+
     class DecodeAndAddOpacityShader : public ManagedShader {
       SHADER_SOURCE(DecodeAndAddOpacityShader, VK_SHADER_STAGE_COMPUTE_BIT, decode_and_add_opacity)
 
@@ -193,6 +250,17 @@ namespace dxvk {
         RW_STRUCTURED_BUFFER(WIND_DEFORM_BINDING_POSITION_RW)
         STRUCTURED_BUFFER(WIND_DEFORM_BINDING_NORMAL_RO)
         STRUCTURED_BUFFER(WIND_DEFORM_BINDING_COLOR_RO)
+      END_PARAMETER()
+    };
+
+    // rtx.wind.batchedDeform: every wind instance of a frame in one dispatch. Not prewarmed, as above.
+    class WindDeformBatchedShader : public ManagedShader {
+      SHADER_SOURCE(WindDeformBatchedShader, VK_SHADER_STAGE_COMPUTE_BIT, wind_deform_batched)
+
+      PUSH_CONSTANTS(WindDeformBatchArgs)
+
+      BEGIN_PARAMETER()
+        STRUCTURED_BUFFER(WIND_DEFORM_BATCH_BINDING_JOBS)
       END_PARAMETER()
     };
 
@@ -385,13 +453,27 @@ namespace dxvk {
     ScopedGpuProfileZone(ctx, "performSkinning");
     ++m_skinningCommands;
 
-    const auto normalVertexFormat = drawCallState.getGeometryData().normalBuffer.vertexFormat();
+    // A USD mesh is read from its video memory copy.
+    const RasterGeometry& input = drawCallState.getGeometryData();
+    auto sourceOf = [&](const RasterBuffer& buffer) {
+      if (geo.sharedVertexCopy == nullptr || !buffer.defined()) {
+        return buffer;
+      }
+      assert(buffer.matches(input.positionBuffer));
+      return RasterBuffer(DxvkBufferSlice(*geo.sharedVertexCopy), buffer.offsetFromSlice(), buffer.stride(), buffer.vertexFormat());
+    };
+    const RasterBuffer srcPositions = sourceOf(input.positionBuffer);
+    const RasterBuffer srcNormals = sourceOf(input.normalBuffer);
+    const RasterBuffer srcBlendWeights = sourceOf(input.blendWeightBuffer);
+    const RasterBuffer srcBlendIndexes = sourceOf(input.blendIndicesBuffer);
+
+    const auto normalVertexFormat = srcNormals.vertexFormat();
 
     SkinningArgs& params = *m_skinningArgs;
 
     // Note: VK_FORMAT_R32_UINT assumed to be 32 bit spherical octahedral normals.
     assert(normalVertexFormat == VK_FORMAT_R32G32B32_SFLOAT || normalVertexFormat == VK_FORMAT_R32G32B32A32_SFLOAT || normalVertexFormat == VK_FORMAT_R32_UINT);
-    if (!drawCallState.getGeometryData().blendWeightBuffer.defined()) {
+    if (!srcBlendWeights.defined()) {
       ONCE(Logger::err("RtxGeometryUtils::dispatchSkinning: draw call has bones but no blend weight buffer, cannot apply skinning"));
       return;
     }
@@ -406,33 +488,33 @@ namespace dxvk {
     params.dstNormalStride = geo.normalBuffer.stride();
     params.dstNormalOffset = geo.normalBuffer.offsetFromSlice();
     
-    params.srcPositionStride = drawCallState.getGeometryData().positionBuffer.stride();
-    params.srcPositionOffset = drawCallState.getGeometryData().positionBuffer.offsetFromSlice();
-    params.srcNormalStride = drawCallState.getGeometryData().normalBuffer.stride();
-    params.srcNormalOffset = drawCallState.getGeometryData().normalBuffer.offsetFromSlice();
+    params.srcPositionStride = srcPositions.stride();
+    params.srcPositionOffset = srcPositions.offsetFromSlice();
+    params.srcNormalStride = srcNormals.stride();
+    params.srcNormalOffset = srcNormals.offsetFromSlice();
 
-    params.blendWeightStride = drawCallState.getGeometryData().blendWeightBuffer.stride();
-    params.blendWeightOffset = drawCallState.getGeometryData().blendWeightBuffer.offsetFromSlice();
-    params.blendIndicesStride = drawCallState.getGeometryData().blendIndicesBuffer.stride();
-    params.blendIndicesOffset = drawCallState.getGeometryData().blendIndicesBuffer.offsetFromSlice();
+    params.blendWeightStride = srcBlendWeights.stride();
+    params.blendWeightOffset = srcBlendWeights.offsetFromSlice();
+    params.blendIndicesStride = srcBlendIndexes.stride();
+    params.blendIndicesOffset = srcBlendIndexes.offsetFromSlice();
 
     params.numVertices = geo.vertexCount;
-    params.useIndices = drawCallState.getGeometryData().blendIndicesBuffer.defined() ? 1 : 0;
-    params.numBones = drawCallState.getGeometryData().numBonesPerVertex;
+    params.useIndices = srcBlendIndexes.defined() ? 1 : 0;
+    params.numBones = input.numBonesPerVertex;
     params.useOctahedralNormals = normalVertexFormat == VK_FORMAT_R32_UINT ? 1 : 0;
 
     // If we don't have a mappable vertex buffer then we need to do this on the GPU
-    bool mustUseGPU = drawCallState.getGeometryData().positionBuffer.mapPtr() == nullptr;
+    bool mustUseGPU = srcPositions.mapPtr() == nullptr;
 
     // At some point, its more efficient to do these calculations on the GPU, this limit is somewhat arbitrary however, and might require better tuning...
     const uint32_t kNumVerticesToProcessOnCPU = 256;
 
     // The early return above guarantees blendWeightBuffer is defined.
     // blendIndicesBuffer is optional, so it still needs its own check.
-    const bool pendingGpuWrite = drawCallState.getGeometryData().positionBuffer.isPendingGpuWrite() ||
-                                 drawCallState.getGeometryData().normalBuffer.isPendingGpuWrite() ||
-                                 drawCallState.getGeometryData().blendWeightBuffer.isPendingGpuWrite() ||
-                                 (drawCallState.getGeometryData().blendIndicesBuffer.defined() && drawCallState.getGeometryData().blendIndicesBuffer.isPendingGpuWrite());
+    const bool pendingGpuWrite = srcPositions.isPendingGpuWrite() ||
+                                 srcNormals.isPendingGpuWrite() ||
+                                 srcBlendWeights.isPendingGpuWrite() ||
+                                 (srcBlendIndexes.defined() && srcBlendIndexes.isPendingGpuWrite());
 
     const bool useCPU = params.numVertices <= kNumVerticesToProcessOnCPU && !pendingGpuWrite && !mustUseGPU;
 
@@ -453,13 +535,13 @@ namespace dxvk {
 
       ctx->bindResourceBuffer(BINDING_SKINNING_CONSTANTS, cb);
       ctx->bindResourceBuffer(BINDING_POSITION_OUTPUT, geo.positionBuffer);
-      ctx->bindResourceBuffer(BINDING_POSITION_INPUT, drawCallState.getGeometryData().positionBuffer);
+      ctx->bindResourceBuffer(BINDING_POSITION_INPUT, srcPositions);
       ctx->bindResourceBuffer(BINDING_NORMAL_OUTPUT, geo.normalBuffer);
-      ctx->bindResourceBuffer(BINDING_NORMAL_INPUT, drawCallState.getGeometryData().normalBuffer);
-      ctx->bindResourceBuffer(BINDING_BLEND_WEIGHT_INPUT, drawCallState.getGeometryData().blendWeightBuffer);
+      ctx->bindResourceBuffer(BINDING_NORMAL_INPUT, srcNormals);
+      ctx->bindResourceBuffer(BINDING_BLEND_WEIGHT_INPUT, srcBlendWeights);
 
-      if (drawCallState.getGeometryData().blendIndicesBuffer.defined())
-        ctx->bindResourceBuffer(BINDING_BLEND_INDICES_INPUT, drawCallState.getGeometryData().blendIndicesBuffer);
+      if (srcBlendIndexes.defined())
+        ctx->bindResourceBuffer(BINDING_BLEND_INDICES_INPUT, srcBlendIndexes);
 
       ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, SkinningShader::getShader());
 
@@ -467,10 +549,10 @@ namespace dxvk {
       ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
       ctx->getCommandList()->trackResource<DxvkAccess::Read>(cb.buffer());
     } else {
-      const float* srcPosition = reinterpret_cast<float*>(drawCallState.getGeometryData().positionBuffer.mapPtr(0));
-      const float* srcNormal = reinterpret_cast<float*>(drawCallState.getGeometryData().normalBuffer.mapPtr(0));
-      const float* srcBlendWeight = reinterpret_cast<float*>(drawCallState.getGeometryData().blendWeightBuffer.mapPtr(0));
-      const uint8_t* srcBlendIndices = reinterpret_cast<uint8_t*>(drawCallState.getGeometryData().blendIndicesBuffer.mapPtr(0));
+      const float* srcPosition = reinterpret_cast<float*>(srcPositions.mapPtr(0));
+      const float* srcNormal = reinterpret_cast<float*>(srcNormals.mapPtr(0));
+      const float* srcBlendWeight = reinterpret_cast<float*>(srcBlendWeights.mapPtr(0));
+      const uint8_t* srcBlendIndices = reinterpret_cast<uint8_t*>(srcBlendIndexes.mapPtr(0));
 
       // For CPU we are going to update a single entry at a time...
       params.dstPositionStride = 0;
@@ -480,12 +562,14 @@ namespace dxvk {
 
       float dstPosition[3];
       float dstNormal[3];
+      // An octahedral normal is one packed value, and other vertex data follows it.
+      const size_t normalSize = params.useOctahedralNormals ? sizeof(uint32_t) : sizeof(dstNormal);
 
       for (uint32_t idx = 0; idx < params.numVertices; idx++) {
         skinning(idx, &dstPosition[0], &dstNormal[0], srcPosition, srcBlendWeight, srcBlendIndices, srcNormal, params);
 
         ctx->writeToBuffer(geo.positionBuffer.buffer(), geo.positionBuffer.offsetFromSlice() + idx * geo.positionBuffer.stride(), sizeof(dstPosition), &dstPosition[0]);
-        ctx->writeToBuffer(geo.normalBuffer.buffer(), geo.normalBuffer.offsetFromSlice() + idx * geo.normalBuffer.stride(), sizeof(dstNormal), &dstNormal[0]);
+        ctx->writeToBuffer(geo.normalBuffer.buffer(), geo.normalBuffer.offsetFromSlice() + idx * geo.normalBuffer.stride(), normalSize, &dstNormal[0]);
       }
     }
   }
@@ -530,6 +614,22 @@ namespace dxvk {
       ctx->getCommandList()->trackResource<DxvkAccess::Write>(geo.normalBuffer.buffer());
   }
 
+  namespace {
+    // Returns the reads the bake budget charges a uTriangle of the triangle for.
+    float calculateChargedTexelTaps(const RtxGeometryUtils::BakeOpacityMicromapDesc& desc, uint32_t triangleIndex) {
+      const uint32_t numTexels = desc.numTexelsPerMicrotriangle[desc.triangleOffset + triangleIndex];
+      if (desc.opacityChain != nullptr) {
+        const float reads = opacityChainExpectedReads(static_cast<float>(numTexels));
+        // The check also reads all texels, up to the hard cap of the shader.
+        return desc.opacityChainCheckCounters != nullptr
+          ? reads + static_cast<float>(std::min<uint32_t>(numTexels, BAKE_OPACITY_MICROMAP_MAX_TEXEL_TAPS_HARD_CAP))
+          : reads;
+      }
+      // The shader takes no taps in a footprint over the limit.
+      return numTexels <= desc.conservativeEstimationMaxTexelTapsPerMicroTriangle ? static_cast<float>(numTexels) : 0.f;
+    }
+  }
+
   // Calculates number of uTriangles to bake considering their triangle specific cost and an available budget.
   // Expects a bakeState with non-zero remaining micro triangles to be baked.
   // Returns values 1 or greater
@@ -564,7 +664,7 @@ namespace dxvk {
       // Calculate baking cost of a uTriangle for this triangle
       const float microTriangleCost = bakingWeightScale * 
         (1 +
-         desc.numTexelsPerMicrotriangle[desc.triangleOffset + triangleIndex] * desc.costPerTexelTapPerMicroTriangleBudget);
+         calculateChargedTexelTaps(desc, triangleIndex) * desc.costPerTexelTapPerMicroTriangleBudget);
 
       // Calculate baking cost of this triangle (i.e. including all of its remaining uTriangles that still need to be baked).
       // Note: take a ceil to overestimate rather than underestimate the cost
@@ -802,7 +902,22 @@ namespace dxvk {
     ctx->bindResourceBuffer(BINDING_BAKE_OPACITY_MICROMAP_ARRAY_OUTPUT,
                             DxvkBufferSlice(opacityMicromapBuffer, 0, opacityMicromapBuffer->info().size));
 
-    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, BakeOpacityMicromapShader::getShader());
+    if (desc.opacityChain != nullptr) {
+      ctx->bindResourceBuffer(BINDING_BAKE_OPACITY_MICROMAP_CHAIN_INPUT, DxvkBufferSlice(desc.opacityChain));
+      OpacityChainBakeArgs chainArgs {};
+      chainArgs.repeatU = desc.opacityChainRepeatsU;
+      chainArgs.repeatV = desc.opacityChainRepeatsV;
+      ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
+      ctx->pushConstants(0, sizeof(OpacityChainBakeArgs), &chainArgs);
+      if (desc.opacityChainCheckCounters != nullptr) {
+        ctx->bindResourceBuffer(BINDING_BAKE_OPACITY_MICROMAP_CHAIN_CHECK_OUTPUT, DxvkBufferSlice(desc.opacityChainCheckCounters));
+        ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, BakeOpacityMicromapChainCheckShader::getShader());
+      } else {
+        ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, BakeOpacityMicromapChainShader::getShader());
+      }
+    } else {
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, BakeOpacityMicromapShader::getShader());
+    }
 
     if (!bakeState.initialized) {
       // OpacityMicromapCacheItem limits the subdivision level so that this count fits in 32 bits.
@@ -858,6 +973,7 @@ namespace dxvk {
         " subdiv ", uint32_t(desc.subdivisionLevel),
         " uTris ", numMicroTrianglesToBake, " from ", bakeState.numMicroTrianglesBaked, "/", bakeState.numMicroTrianglesToBake,
         " taps ", args.conservativeEstimationMaxTexelTapsPerMicroTriangle, args.useConservativeEstimation ? " cons" : " center",
+        desc.opacityChain != nullptr ? " chain" : "",
         " uvStride ", args.texcoordStride));
       ctx->deviceDiagnosticCheckpoint(label);
       auto& perfInfo = ctx->getCommandList()->perfInfo();
@@ -896,6 +1012,36 @@ namespace dxvk {
     // Make sure the geom buffers are tracked for liveness
     ctx->getCommandList()->trackResource<DxvkAccess::Write>(opacityMicromapBuffer);
     return true;
+  }
+
+  void RtxGeometryUtils::dispatchBuildOpacityChain(const Rc<DxvkContext>& ctx, const Rc<DxvkImageView>& opacityView,
+                                                   const Rc<DxvkBuffer>& chain) const {
+    ScopedGpuProfileZone(ctx, "Opacity Chain");
+    const VkExtent3D extent = opacityView->mipLevelExtent(0);
+    const Rc<DxvkSampler> sampler = device()->getCommon()->getResources().getSampler(
+      VK_FILTER_NEAREST, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
+
+    ctx->bindResourceView(OPACITY_CHAIN_BINDING_TEXTURE_INPUT, opacityView, nullptr);
+    ctx->bindResourceSampler(OPACITY_CHAIN_BINDING_TEXTURE_INPUT, sampler);
+    ctx->bindResourceBuffer(OPACITY_CHAIN_BINDING_CHAIN, DxvkBufferSlice(chain));
+    // The view may be replaced while the command list is in flight.
+    ctx->getCommandList()->trackResource<DxvkAccess::Read>(opacityView);
+    ctx->getCommandList()->trackResource<DxvkAccess::Read>(opacityView->image());
+    ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
+    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, OpacityChainShader::getShader());
+
+    // Every level reads the one before it, and the context places the barriers between the dispatches.
+    OpacityChainBuildArgs args {};
+    args.textureWidth = extent.width;
+    args.textureHeight = extent.height;
+    const uint32_t numLevels = opacityChainLevelCount(extent.width, extent.height);
+    for (args.level = 0; args.level < numLevels; args.level++) {
+      ctx->pushConstants(0, sizeof(OpacityChainBuildArgs), &args);
+      const VkExtent3D workgroups = util::computeBlockCount(
+        VkExtent3D { opacityChainCells(extent.width, args.level), opacityChainCells(extent.height, args.level), 1 },
+        VkExtent3D { OPACITY_CHAIN_THREADS_PER_EDGE, OPACITY_CHAIN_THREADS_PER_EDGE, 1 });
+      ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
+    }
   }
 
   void RtxGeometryUtils::decodeAndAddOpacity(
@@ -1176,6 +1322,8 @@ namespace dxvk {
     if (desc.hasColor0) 
       output.color0Buffer = RaytraceBuffer(targetSlice, desc.color0Offset, desc.stride, VK_FORMAT_B8G8R8A8_UNORM);
 
+    output.interleavedColorOffset = desc.hasColor0 ? uint32_t(desc.color0Offset) : 0;
+
     // The interleaved layout has a second texture coordinate set only as a texture cutout's mask coordinates.
     output.texcoord1Buffer = desc.hasCutout
       ? RaytraceBuffer(targetSlice, desc.texcoord1Offset, desc.stride, VK_FORMAT_R32G32_SFLOAT)
@@ -1198,6 +1346,8 @@ namespace dxvk {
 
     if (input.color0Buffer.defined())
       output.color0Buffer = RaytraceBuffer(slice, input.color0Buffer.offsetFromSlice(), input.color0Buffer.stride(), input.color0Buffer.vertexFormat());
+
+    output.interleavedColorOffset = 0;
 
     // The vertices are copied whole, so a second texture coordinate set interleaved with them is copied too.
     const bool texcoord1Interleaved = input.texcoord1Buffer.defined() && input.texcoordBuffer.defined() &&
@@ -1238,6 +1388,32 @@ namespace dxvk {
     return stride;
   }
 
+  std::shared_ptr<const Rc<DxvkBuffer>> RtxGeometryUtils::acquireSharedVertexCopy(const Rc<DxvkContext>& ctx, const RasterGeometry& input, DxvkMemoryDemand demand) {
+    if (std::shared_ptr<const Rc<DxvkBuffer>> existing = input.sharedVertexCopy->lock()) {
+      return existing;
+    }
+    ScopedCpuProfileZone();
+    assert(input.positionBuffer.offset() == 0);
+
+    // DxvkContext::copyBuffer may move a copy to the start of the command list when its source is read-only.
+    // The write access keeps copies from this buffer behind the copy that fills it.
+    const Rc<DxvkBuffer>& source = input.positionBuffer.buffer();
+    DxvkBufferCreateInfo info = source->info();
+    info.usage |= kAliasableGeometryUsage;
+    info.stages |= VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    info.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+    const Rc<DxvkBuffer> buffer = ctx->getDevice()->tryCreateBuffer(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                                                    DxvkMemoryStats::Category::RTXSceneGeometry, demand, "Shared Geometry Buffer");
+    if (buffer == nullptr) {
+      return nullptr;
+    }
+    ctx->copyBuffer(buffer, 0, source, 0, info.size);
+
+    const auto copy = std::make_shared<const Rc<DxvkBuffer>>(buffer);
+    *input.sharedVertexCopy = copy;
+    return copy;
+  }
+
   void RtxGeometryUtils::cacheVertexDataOnGPU(const Rc<DxvkContext>& ctx, const RasterGeometry& input, RaytraceGeometry& output, bool forceNormals) {
     ScopedCpuProfileZone();
     if (input.shaderWrittenVertices) {
@@ -1248,7 +1424,8 @@ namespace dxvk {
     // we need to change the vertex layout to include normal space.
     if (input.isVertexDataInterleaved() && input.areFormatsGpuFriendly() && !forceNormals) {
       const size_t vertexBufferSize = input.vertexCount * input.positionBuffer.stride();
-      ctx->copyBuffer(output.historyBuffer[0], 0, input.positionBuffer.buffer(), input.positionBuffer.offset(), vertexBufferSize);
+      const Rc<DxvkBuffer>& source = output.sharedVertexCopy != nullptr ? *output.sharedVertexCopy : input.positionBuffer.buffer();
+      ctx->copyBuffer(output.historyBuffer[0], 0, source, input.positionBuffer.offset(), vertexBufferSize);
 
       processGeometryBuffers(input, output);
     } else {
@@ -1348,9 +1525,9 @@ namespace dxvk {
       args.color0Format = input.color0Buffer.vertexFormat();
       const bool color0Supported = decode != nullptr
         ? interleaver::exactFormatWords(args.color0Format) != 0
-        : interleaver::formatConversionUintSupported(args.color0Format);
+        : interleaver::formatConversionColorSupported(args.color0Format);
       if (!color0Supported) {
-        ONCE(Logger::warn(str::format("[rtx-interleaver] Unsupported color0 buffer format (", args.color0Format, "), skipping color0")));
+        ONCE(Logger::warn(str::format("[rtx-interleaver] Unsupported color0 buffer format (", args.color0Format, "), using white")));
       }
     }
 
@@ -1414,6 +1591,10 @@ namespace dxvk {
 
       ctx->writeToBuffer(output.buffer, 0, input.vertexCount * output.stride, dst);
     }
+  }
+
+  uint32_t GeometryBufferData::getVertexColor(uint32_t index) const {
+    return interleaver::convertColor(uint32_t(vertexColorFormat), vertexColorData, uint32_t(index * vertexColorStride));
   }
 
   void RtxGeometryUtils::describeInterleavedLayout(const RasterGeometry& input, bool forceNormals, InterleavedGeometryDescriptor& output) {
@@ -1802,17 +1983,16 @@ namespace dxvk {
     geo.normalBuffer.setVertexFormat(VK_FORMAT_R32_UINT);
   }
 
-  void RtxGeometryUtils::dispatchWindDeform(const Rc<DxvkContext>& ctx, const SceneDraw& drawCallState,
-                                            const RaytraceGeometry& geo) {
+  bool RtxGeometryUtils::windDeformArgs(const SceneDraw& drawCallState, const RaytraceGeometry& geo, WindDeformArgs& args) {
     const std::optional<WindDeformState>& wind = drawCallState.getSkinningState().wind;
     if (!wind.has_value() || geo.vertexCount == 0 || !geo.positionBuffer.defined() || !geo.normalBuffer.defined() ||
         !geo.color0Buffer.defined()) {
-      return;
+      return false;
     }
     const VkFormat positionFormat = geo.positionBuffer.vertexFormat();
     if (positionFormat != VK_FORMAT_R32G32B32_SFLOAT && positionFormat != VK_FORMAT_R32G32B32A32_SFLOAT) {
       ONCE(Logger::warn("[WindDeform] positions are not 32-bit floats; the instance keeps its rest pose"));
-      return;
+      return false;
     }
     uint32_t flags = 0;
     switch (geo.normalBuffer.vertexFormat()) {
@@ -1821,7 +2001,7 @@ namespace dxvk {
     case VK_FORMAT_R32G32B32A32_SFLOAT: break;
     default:
       ONCE(Logger::warn("[WindDeform] unsupported normal format; the instance keeps its rest pose"));
-      return;
+      return false;
     }
     switch (geo.color0Buffer.vertexFormat()) {
     case VK_FORMAT_B8G8R8A8_UNORM:
@@ -1829,14 +2009,12 @@ namespace dxvk {
     case VK_FORMAT_R32G32B32A32_SFLOAT: flags |= WIND_DEFORM_FLAG_COLOR_FLOAT4; break;
     default:
       ONCE(Logger::warn("[WindDeform] unsupported color format; the instance keeps its rest pose"));
-      return;
+      return false;
     }
-
-    ScopedGpuProfileZone(ctx, "windDeform");
 
     // The geometry is in object space; the wind's direction and the bend's height axis are in world space.
     const Matrix4& m = drawCallState.getTransformData().objectToWorld;
-    WindDeformArgs args = {};
+    args = {};
     args.row0.x = m[0][0];
     args.row0.y = m[1][0];
     args.row0.z = m[2][0];
@@ -1864,6 +2042,17 @@ namespace dxvk {
     args.colorOffset = uint32_t(geo.color0Buffer.offsetFromSlice());
     args.colorStride = uint32_t(geo.color0Buffer.stride());
     args.flags = flags;
+    return true;
+  }
+
+  void RtxGeometryUtils::dispatchWindDeform(const Rc<DxvkContext>& ctx, const SceneDraw& drawCallState,
+                                            const RaytraceGeometry& geo) {
+    WindDeformArgs args;
+    if (!windDeformArgs(drawCallState, geo, args)) {
+      return;
+    }
+
+    ScopedGpuProfileZone(ctx, "windDeform");
 
     ctx->bindResourceBuffer(WIND_DEFORM_BINDING_POSITION_RW, DxvkBufferSlice(geo.positionBuffer.buffer()));
     ctx->bindResourceBuffer(WIND_DEFORM_BINDING_NORMAL_RO, DxvkBufferSlice(geo.normalBuffer.buffer()));
@@ -1876,5 +2065,182 @@ namespace dxvk {
 
     ++m_windInstances;
     m_windVertices += geo.vertexCount;
+    ++m_windDispatches;
+  }
+
+  bool RtxGeometryUtils::windBatchSupported() const {
+    const DxvkDeviceFeatures& features = m_device->features();
+    return RtxOptions::Wind::batchedDeform() && features.core.features.shaderInt64 &&
+           features.vulkan12Features.bufferDeviceAddress;
+  }
+
+  namespace {
+    bool hasDeviceAddress(const DxvkBufferSlice& slice) {
+      return slice.defined() && (slice.buffer()->info().usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0;
+    }
+
+    template<typename Buffer>
+    uint64_t vertexZeroAddress(const Buffer& buffer) {
+      return uint64_t(buffer.getDeviceAddress()) + buffer.offsetFromSlice();
+    }
+  }
+
+  bool RtxGeometryUtils::canReadRestPose(const RasterGeometry& rest, const RaytraceGeometry& geo) {
+    const VkFormat format = rest.positionBuffer.vertexFormat();
+    return rest.vertexCount == geo.vertexCount && hasDeviceAddress(rest.positionBuffer) &&
+           (format == VK_FORMAT_R32G32B32_SFLOAT || format == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+           rest.positionBuffer.stride() % 4 == 0 && rest.positionBuffer.offsetFromSlice() % 4 == 0;
+  }
+
+  bool RtxGeometryUtils::queueWindDeform(const SceneDraw& drawCallState, const RaytraceGeometry& geo,
+                                         const RasterGeometry* rest, uint32_t previousMode) {
+    WindDeformArgs args;
+    if (!windDeformArgs(drawCallState, geo, args)) {
+      return false;
+    }
+    if (!hasDeviceAddress(geo.positionBuffer) || !hasDeviceAddress(geo.normalBuffer) || !hasDeviceAddress(geo.color0Buffer)) {
+      return false;
+    }
+    const bool restInPlace = rest == nullptr || !canReadRestPose(*rest, geo);
+    // The current buffer holds the last pose, not the rest pose, unless it was just filled (cacheVertexDataOnGPU).
+    if (restInPlace && previousMode == WIND_DEFORM_PREVIOUS_COPY) {
+      return false;
+    }
+
+    wind_batch::JobBuffers b;
+    b.position = vertexZeroAddress(geo.positionBuffer);
+    b.positionStride = geo.positionBuffer.stride();
+    b.normal = vertexZeroAddress(geo.normalBuffer);
+    b.normalStride = geo.normalBuffer.stride();
+    b.color = vertexZeroAddress(geo.color0Buffer);
+    b.colorStride = geo.color0Buffer.stride();
+    if (restInPlace) {
+      b.rest = b.position;
+      b.restStride = b.positionStride;
+    } else {
+      b.rest = vertexZeroAddress(rest->positionBuffer);
+      b.restStride = rest->positionBuffer.stride();
+    }
+    // The previous positions lie where previousPositionBuffer points: historyBuffer[1], in the current buffer's layout.
+    // Never a buffer aliased from the mesh (rtx.hostImport.deviceLocalStaticMeshes).
+    const Rc<DxvkBuffer>& previous = geo.historyBuffer[1];
+    const Rc<DxvkBuffer>& current = geo.historyBuffer[0];
+    if (previousMode != WIND_DEFORM_PREVIOUS_KEEP) {
+      if (previous == nullptr || current == nullptr || isAliasableGeometryBuffer(*previous) ||
+          previous->info().size != current->info().size ||
+          (previous->info().usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) == 0 ||
+          geo.positionBuffer.buffer().ptr() != current.ptr()) {
+        if (previousMode == WIND_DEFORM_PREVIOUS_COPY) {
+          return false;
+        }
+        previousMode = WIND_DEFORM_PREVIOUS_KEEP;
+      } else {
+        b.previous = uint64_t(previous->getDeviceAddress()) + geo.positionBuffer.offset() + geo.positionBuffer.offsetFromSlice();
+      }
+    }
+
+    // A geometry updated twice in a frame (a second draw of owned geometry) is moved once, with its last wind; two
+    // jobs on the same vertices in one dispatch would race. The previous positions keep the first update's handling.
+    const WindDeformJob job = wind_batch::makeJob(args, b, previousMode);
+    auto [slot, added] = m_windJobIndex.try_emplace(b.position, uint32_t(m_windJobs.size()));
+    if (added) {
+      m_windJobs.push_back(job);
+    } else {
+      WindDeformJob& queued = m_windJobs[slot->second];
+      const uint32_t keptMode = queued.previousMode;
+      const uint64_t keptPrevious = queued.previousAddress;
+      queued = job;
+      if (keptMode != WIND_DEFORM_PREVIOUS_KEEP) {
+        queued.previousMode = keptMode;
+        queued.previousAddress = keptPrevious;
+      }
+    }
+    m_windJobBuffers.push_back(geo.positionBuffer.buffer());
+    if (b.previous != 0) {
+      m_windJobBuffers.push_back(previous);
+    }
+    if (!restInPlace) {
+      m_windJobReadBuffers.push_back(rest->positionBuffer.buffer());
+    }
+    if (geo.normalBuffer.buffer().ptr() != geo.positionBuffer.buffer().ptr()) {
+      m_windJobReadBuffers.push_back(geo.normalBuffer.buffer());
+    }
+    if (geo.color0Buffer.buffer().ptr() != geo.positionBuffer.buffer().ptr()) {
+      m_windJobReadBuffers.push_back(geo.color0Buffer.buffer());
+    }
+    return true;
+  }
+
+  void RtxGeometryUtils::flushWindDeform(const Rc<DxvkContext>& ctx) {
+    if (m_windJobs.empty()) {
+      return;
+    }
+    ScopedGpuProfileZone(ctx, "windDeformBatched");
+
+    const uint32_t jobCount = uint32_t(m_windJobs.size());
+    const uint32_t totalGroups = wind_batch::assignGroups(m_windJobs.data(), m_windJobs.size());
+    uint64_t vertices = 0;
+    for (const WindDeformJob& job : m_windJobs) {
+      vertices += job.args.numVertices;
+    }
+
+    const size_t jobsSize = m_windJobs.size() * sizeof(WindDeformJob);
+    if (m_windJobsGpu == nullptr || m_windJobsGpu->info().size < jobsSize) {
+      DxvkBufferCreateInfo info {};
+      info.size = align(std::max<size_t>(jobsSize, 64 * sizeof(WindDeformJob)) * 2, 256);
+      info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+      info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+      info.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+      m_windJobsGpu = m_device->createBuffer(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXBuffer,
+                                             "RTX Wind Deform - Jobs");
+    }
+    ctx->writeToBuffer(m_windJobsGpu, 0, jobsSize, m_windJobs.data());
+
+    // The shader reaches the vertex buffers by address, which DXVK's barrier tracking does not see: wait for every
+    // earlier write (the vertex copies of this frame's geometry updates) and read (last frame's ray tracing) first.
+    ctx->emitMemoryBarrier(0,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+
+    const Rc<DxvkCommandList>& cmd = ctx->getCommandList();
+    for (const Rc<DxvkBuffer>& buffer : m_windJobBuffers) {
+      cmd->trackResource<DxvkAccess::Write>(buffer);
+    }
+    for (const Rc<DxvkBuffer>& buffer : m_windJobReadBuffers) {
+      cmd->trackResource<DxvkAccess::Read>(buffer);
+    }
+
+    // At most 65535 workgroups per row (maxComputeWorkGroupCount[0]'s guaranteed minimum).
+    WindDeformBatchArgs args {};
+    args.jobCount = jobCount;
+    args.totalGroups = totalGroups;
+    args.groupsPerRow = std::min<uint32_t>(totalGroups, 65535u);
+    const uint32_t rows = (totalGroups + args.groupsPerRow - 1) / args.groupsPerRow;
+
+    ctx->bindResourceBuffer(WIND_DEFORM_BATCH_BINDING_JOBS, DxvkBufferSlice(m_windJobsGpu, 0, jobsSize));
+    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, WindDeformBatchedShader::getShader());
+    ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
+    ctx->pushConstants(0, sizeof(WindDeformBatchArgs), &args);
+    ctx->dispatch(args.groupsPerRow, rows, 1);
+
+    // The BLAS refits, ray tracing and motion vectors read the new positions.
+    ctx->emitMemoryBarrier(0,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+      VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR |
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+
+    m_windInstances += jobCount;
+    m_windVertices += vertices;
+    ++m_windDispatches;
+    dropQueuedWindDeform();
+  }
+
+  void RtxGeometryUtils::dropQueuedWindDeform() {
+    m_windJobs.clear();
+    m_windJobIndex.clear();
+    m_windJobBuffers.clear();
+    m_windJobReadBuffers.clear();
   }
 }

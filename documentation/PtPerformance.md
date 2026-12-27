@@ -176,6 +176,18 @@ storage features.
 At startup one `[PtPerformance] Indirect light in performance mode:` line names the path performance mode uses on this device and why. The
 Path Tracing: Performance block of the developer menu shows the path in use while performance mode is on.
 
+### Wave size on AMD GPUs
+
+An AMD GPU runs a compute shader in waves of 32 or 64 threads, and by default its driver chooses. `rtx.rayQueryWaveSize`
+(Rendering tab, General, Ray Query Wave Size) requires one of the two for every compute shader that traces rays with ray queries,
+which includes the SHARC update and query, the G-buffer, direct light and NEE. Neighboring rays often need different work, and a
+wave takes as long as its slowest thread, so 32 can be faster there. The picture does not change, because these shaders
+give the same result at both sizes.
+
+The option takes effect after a restart. It changes nothing on GPUs with one size, such as NVIDIA's, or when the driver has no
+`subgroupSizeControl`. The log line `[WaveSize]` states the sizes the GPU offers, the driver's default and whether the
+request is used, and `rtx.debug.logPipelineStats` lists the size of every pipeline.
+
 ## Cheaper indirect rays
 
 Performance mode has four shortcuts for the rays after the primary hit, each with its own option. On NVIDIA GPUs all four
@@ -268,9 +280,9 @@ Interactions with parts that assume every pixel is shaded:
 
 ## Counters
 
-While performance mode is on, `cb.ptPerformanceCounters` is 1 and the SHARC query (`sharcOnResolvedVertex`) counts into
+While performance mode or `rtx.profile.countIndirectMisses` is on, `cb.ptPerformanceCounters` is 1 and the SHARC query (`sharcOnResolvedVertex`) counts into
 `PT_PERFORMANCE_COUNTER_SLOTS` words of the LightSamplingStats buffer, after the software micromap counters
-(`rtx/pass/pt_performance_counters.h`), once per wave (`ptPerformanceCounterAdd`). It counts every indirect hit it runs at, and the
+(`rtx/pass/pt_performance_counters.h`, `ptPerformanceCounterAdd`). It counts every indirect hit it runs at, and the
 hits the cache supplied light for, separately for the first indirect hit and the later hits that the extra bounce
 reaches. At the first indirect hit it also counts why the cache supplied no light, at most one reason per query:
 the reject test refused the vertex (emission above `rtx.sharc.maxEmissiveLuminance`, or a non-diffuse arrival while
@@ -279,6 +291,7 @@ is still narrower than the voxel, the cell has no hash grid entry, or the cell h
 (`sharcCountFirstMiss`). Only the last two need a second hash grid lookup, which runs for those misses alone. A
 lookup that returns an invalid value is the remainder. First indirect rays that leave the scene, including rays
 that reach `rtx.ptPerformance.indirectRayMaxDistance`, are counted separately (`sharcOnMiss`), and no query counts them.
+The indirect integrator counts every ray segment that leaves the scene, of any bounce and in every indirect mode.
 
 `DxvkPathtracerIntegrateIndirect::collectPtPerformanceCounters` runs after the NEE assembly. It copies the words to one of
 three host-visible buffers and clears them, and adds the copy made three frames earlier to a sum, skipping a frame
@@ -288,7 +301,7 @@ queries without the rejected, too close and footprint misses, the ratio the adap
 the share of rays that missed the cache and hit a second surface), `extraCacheHit=` (cache hits over later queries)
 the miss reasons as shares of the first queries (`missReject=`, `missClose=`, `missFootprint=`, `missNoEntry=`,
 `missUnfilled=`), `sky=` (first indirect rays that left the scene, over those rays plus the first queries) and
-`countedFrames=`, or `-` where nothing was counted. `cacheUpdate=` is the SHARC update's tile size and interval,
+`countedFrames=`, or `-` where nothing was counted. `indirectSkyMissesPerFrame=` is the integrator's count per frame. `cacheUpdate=` is the SHARC update's tile size and interval,
 and `sparseRate=` the sampling rate sparse rendering applies this frame, 0 while it does not run.
 
 The Path Tracing: Performance block of the developer menu shows the effective update interval, the smoothed resolvable hit ratio

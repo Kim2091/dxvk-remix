@@ -22,6 +22,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -86,6 +87,7 @@
 #include "../../lssusd/usd_mesh_importer.h"
 #include "../../lssusd/usd_common.h"
 #include "../../lssusd/mod_asset_keys.h"
+#include "../../lssusd/remix_lens_names.h"
 #include "graph/rtx_graph_usd_parser.h"
 
 namespace fs = std::filesystem;
@@ -165,6 +167,7 @@ private:
   std::optional<RtxParticleSystemDesc> processParticleSystem(Args& args, const pxr::UsdPrim& prim);
 
   void processLight(Args& args, const pxr::UsdPrim& lightPrim, const bool isOverride);
+  void processLens(Args& args, const pxr::UsdPrim& lensPrim);
   void processGraph(Args& args, const uint32_t index);
   bool processReplacement(Args& args);
   void processReplacementRecursive(Args& args, const pxr::UsdPrim& prim, bool isRoot = false);
@@ -216,12 +219,6 @@ private:
   }
 
   void publishMeshReplacement(Args& args, XXH64_hash_t hash, std::vector<AssetReplacement>& replacementVec);
-
-  // DxvkBarrierSet is per-context, so nothing else orders this copy against the render
-  // thread's later use of the buffer; rebuildWorkerEntry waits on it before publishing.
-  // Any one upload from the batch suffices: the worker's copies share one command list
-  // and one submit, so one resource's fence covers the whole flush.
-  Rc<DxvkBuffer> m_lastDeviceLocalUpload;
 
   // m_rebuildInFlight gates spawning a new worker; m_rebuildReady's release/acquire
   // pair is what publishes m_pending to the render thread.
@@ -924,6 +921,155 @@ void UsdMod::Impl::processLight(Args& args, const pxr::UsdPrim& lightPrim, const
   }
 }
 
+namespace {
+  template<typename T>
+  T getLensAttribute(const pxr::UsdPrim& prim, const char* name, const T& fallback) {
+    T value;
+    const pxr::UsdAttribute attribute = prim.GetAttribute(pxr::TfToken(name));
+    if (attribute.IsValid() && attribute.Get(&value)) {
+      return value;
+    }
+    return fallback;
+  }
+
+  Vector3 getLensColor(const pxr::UsdPrim& prim, const char* name, const Vector3& fallback) {
+    const pxr::GfVec3f color = getLensAttribute(prim, name, pxr::GfVec3f(fallback.x, fallback.y, fallback.z));
+    return Vector3(color[0], color[1], color[2]);
+  }
+
+  LensReticle parseLensReticle(const pxr::TfToken& token) {
+    if (token.GetString() == "crosshair") {
+      return LensReticle::Crosshair;
+    }
+    if (token.GetString() == "duplex") {
+      return LensReticle::Duplex;
+    }
+    if (token.GetString() == "dot") {
+      return LensReticle::Dot;
+    }
+    if (token.GetString() == "circleDot") {
+      return LensReticle::CircleDot;
+    }
+    if (token.GetString() == "milDot") {
+      return LensReticle::MilDot;
+    }
+    if (token.GetString() == "german") {
+      return LensReticle::German;
+    }
+    if (token.GetString() == "drop") {
+      return LensReticle::Drop;
+    }
+    if (token.GetString() == "stadia") {
+      return LensReticle::Stadia;
+    }
+    if (token.GetString() == "frame") {
+      return LensReticle::Frame;
+    }
+    if (token.GetString() == "grid") {
+      return LensReticle::Grid;
+    }
+    if (token.GetString() == "dial") {
+      return LensReticle::Dial;
+    }
+    if (token.GetString() == "texture") {
+      return LensReticle::Texture;
+    }
+    return LensReticle::None;
+  }
+
+  LensVisionMode parseLensVisionMode(const pxr::TfToken& token) {
+    if (token.GetString() == "night") {
+      return LensVisionMode::Night;
+    }
+    if (token.GetString() == "thermal") {
+      return LensVisionMode::Thermal;
+    }
+    return LensVisionMode::None;
+  }
+}
+
+void UsdMod::Impl::processLens(Args& args, const pxr::UsdPrim& lensPrim) {
+  // The lens is placed like the replacement's meshes, relative to the root's parent.
+  bool resetXformStack; // unused
+  const pxr::GfMatrix4f lensToRoot = pxr::GfMatrix4f(args.xformCache.ComputeRelativeTransform(lensPrim, args.rootPrim.GetParent(), &resetXformStack));
+  const auto& replacementToObjectAsArray = reinterpret_cast<const float(&)[4][4]>(lensToRoot);
+
+  LensReplacement lens;
+  LensDesc& desc = lens.desc;
+  desc.pose.eyepieceCenter = Vector3(0.f, 0.f, 0.f);
+  desc.pose.axis = Vector3(0.f, 0.f, -1.f);
+  desc.pose.up = Vector3(0.f, 1.f, 0.f);
+  desc.eyepieceRadius = getLensAttribute(lensPrim, lens_usd::kEyepieceRadius, 0.f);
+  desc.objectiveDistance = getLensAttribute(lensPrim, lens_usd::kObjectiveDistance, 0.f);
+  desc.objectiveRadius = getLensAttribute(lensPrim, lens_usd::kObjectiveRadius, 0.f);
+  desc.magnification = getLensAttribute(lensPrim, lens_usd::kMagnification, 4.f);
+  desc.fieldStopDegrees = getLensAttribute(lensPrim, lens_usd::kFieldStopDegrees, 18.f);
+  desc.eyeRelief = getLensAttribute(lensPrim, lens_usd::kEyeRelief, 0.f);
+  desc.tint = getLensColor(lensPrim, lens_usd::kTint, Vector3(1.f, 1.f, 1.f));
+  desc.reticle = parseLensReticle(getLensAttribute(lensPrim, lens_usd::kReticle, pxr::TfToken("none")));
+  desc.reticleColor = getLensColor(lensPrim, lens_usd::kReticleColor, Vector3(0.f, 0.f, 0.f));
+  desc.reticleRadiance = getLensAttribute(lensPrim, lens_usd::kReticleRadiance, 0.f);
+  desc.reticleLineWidth = getLensAttribute(lensPrim, lens_usd::kReticleLineWidth, 0.004f);
+  desc.kind = getLensAttribute(lensPrim, lens_usd::kKind, pxr::TfToken("telescopic")).GetString() == "reflex"
+    ? LensKind::Reflex
+    : LensKind::Telescopic;
+  {
+    const std::string aperture = getLensAttribute(lensPrim, lens_usd::kAperture, pxr::TfToken("circle")).GetString();
+    desc.aperture = aperture == "rectangle" ? LensAperture::Rectangle
+      : aperture == "binocular" ? LensAperture::Binocular
+      : LensAperture::Circle;
+  }
+  desc.apertureAspect = std::max(getLensAttribute(lensPrim, lens_usd::kApertureAspect, 1.f), 0.01f);
+  desc.visionMode = parseLensVisionMode(getLensAttribute(lensPrim, lens_usd::kVisionMode, pxr::TfToken("none")));
+  desc.highlightHostiles = getLensAttribute(lensPrim, lens_usd::kHighlightHostiles, false);
+  desc.occludeOutside = getLensAttribute(lensPrim, lens_usd::kOccludeOutside, false);
+  desc.noGrain = getLensAttribute(lensPrim, lens_usd::kNoGrain, false);
+  desc.firstFocalPlane = getLensAttribute(lensPrim, lens_usd::kFirstFocalPlane, false);
+  desc.markingColor = getLensColor(lensPrim, lens_usd::kMarkingColor, Vector3(0.f, 0.f, 0.f));
+  desc.markingRadiance = std::max(getLensAttribute(lensPrim, lens_usd::kMarkingRadiance, 0.f), 0.f);
+  desc.markingOpacity = std::clamp(getLensAttribute(lensPrim, lens_usd::kMarkingOpacity, 1.f), 0.f, 1.f);
+  // The parallax distance is in the prim's units, like the lens' other lengths.
+  desc.parallaxDistance = std::max(getLensAttribute(lensPrim, lens_usd::kParallaxDistance, 0.f), 0.f);
+  desc.glareStrength = std::clamp(getLensAttribute(lensPrim, lens_usd::kGlareStrength, 0.f), 0.f, 1.f);
+  desc.dirtStrength = std::clamp(getLensAttribute(lensPrim, lens_usd::kDirtStrength, 0.f), 0.f, 1.f);
+  desc.referenceMagnification = std::max(getLensAttribute(lensPrim, lens_usd::kReferenceMagnification, 0.f), 0.f);
+  {
+    // A packaged texture has no resolved path, so it is resolved against the layer that sets it, as material textures are.
+    const pxr::TfToken textureToken(lens_usd::kReticleTexture);
+    const pxr::SdfAssetPath texturePath = getLensAttribute(lensPrim, lens_usd::kReticleTexture, pxr::SdfAssetPath());
+    if (!texturePath.GetResolvedPath().empty()) {
+      desc.reticleTexture = texturePath.GetResolvedPath();
+    } else if (!texturePath.GetAssetPath().empty()) {
+      desc.reticleTexture = resolveTexturePath(lensPrim, textureToken, texturePath.GetAssetPath());
+    }
+  }
+  desc.reticleAccentColor = getLensColor(lensPrim, lens_usd::kReticleAccentColor, Vector3(0.f, 0.f, 0.f));
+  desc.reticleAccentRadiance = getLensAttribute(lensPrim, lens_usd::kReticleAccentRadiance, 0.f);
+  desc.edgeGlowColor = getLensColor(lensPrim, lens_usd::kEdgeGlowColor, Vector3(0.f, 0.f, 0.f));
+  desc.edgeGlowStrength = getLensAttribute(lensPrim, lens_usd::kEdgeGlowStrength, 0.f);
+  desc.edgeShade = getLensAttribute(lensPrim, lens_usd::kEdgeShade, 0.f);
+  desc.edgeTint = getLensColor(lensPrim, lens_usd::kEdgeTint, Vector3(1.f, 1.f, 1.f));
+  desc.nightTint = getLensColor(lensPrim, lens_usd::kNightTint, Vector3(0.f, 0.f, 0.f));
+  desc.nightGain = std::max(getLensAttribute(lensPrim, lens_usd::kNightGain, 1.f), 0.f);
+  {
+    const std::string markings = getLensAttribute(lensPrim, lens_usd::kMarkings, pxr::TfToken("none")).GetString();
+    desc.reticleLabels = markings == "labels" || markings == "labelsRangefinder";
+    desc.rangefinder = markings == "rangefinder" || markings == "labelsRangefinder";
+  }
+  lens.firstPersonOnly = getLensAttribute(lensPrim, lens_usd::kFirstPersonOnly, false);
+
+  if (desc.eyepieceRadius <= 0.f) {
+    Logger::warn(str::format("The lens at ", lensPrim.GetPath().GetString(), " has no eyepiece radius and is ignored."));
+    return;
+  }
+
+  AssetReplacement replacement(lensPrim.GetPrimPath().GetString());
+  replacement.type = AssetReplacement::eLens;
+  replacement.replacementToObject = Matrix4(replacementToObjectAsArray);
+  replacement.lensData = std::move(lens);
+  args.meshes.push_back(std::move(replacement));
+}
+
 void UsdMod::Impl::processGraph(Args& args, const uint32_t meshIndex) {
   pxr::UsdPrim graphPrim = args.rootPrim.GetStage()->GetPrimAtPath(pxr::SdfPath(args.meshes[meshIndex].primPath));
   args.meshes[meshIndex].graphState = std::make_shared<RtGraphState>(GraphUsdParser::parseGraph(*args.target, graphPrim, args.pathHashToIndexMap));
@@ -1182,8 +1328,33 @@ std::optional<RtxParticleSystemDesc> UsdMod::Impl::processParticleSystem(Args& a
   return particleInfo;
 }
 
+namespace {
+  // Reads a distance in world units that a PointInstancer prim sets for its own copies.
+  // Returns a negative value, which stands for the option, when there is no usable one.
+  float readInstancerDistance(const pxr::UsdPrim& prim, const char* name) {
+    const pxr::UsdAttribute attribute = prim.GetAttribute(pxr::TfToken(name));
+    pxr::VtValue value;
+    if (!attribute.IsValid() || !attribute.Get(&value)) {
+      return -1.f;
+    }
+    // The cast returns an empty value when the number does not fit into a float.
+    const pxr::VtValue asFloat = pxr::VtValue::Cast<float>(value);
+    if (asFloat.IsHolding<float>()) {
+      const float distance = asFloat.UncheckedGet<float>();
+      if (std::isfinite(distance) && distance >= 0.f) {
+        return distance;
+      }
+    }
+    Logger::warn(str::format("The attribute ", name, " of the prim ", prim.GetPath().GetString(), " must be a number that is not negative. It is ignored."));
+    return -1.f;
+  }
+}
+
 void UsdMod::Impl::processPointInstancer(Args& args, const pxr::UsdPrim& prim) {
   const pxr::UsdGeomPointInstancer instancer(prim);
+  PointInstancerDistances distances;
+  distances.cullingRadius = readInstancerDistance(prim, "remix:cullingRadius");
+  distances.fadeStartRadius = readInstancerDistance(prim, "remix:fadeStartRadius");
   // caching rootPrim, since we need to treat each prototype as having a different rootprim.
   const pxr::UsdPrim rootPrim = args.rootPrim;
   const bool useFastPathForPointInstancerMeshes = RtxOptions::enableReplacementInstancerMeshRendering();
@@ -1269,6 +1440,9 @@ void UsdMod::Impl::processPointInstancer(Args& args, const pxr::UsdPrim& prim) {
         if (!useFastPathForPointInstancerLights && args.meshes[meshInd].type == AssetReplacement::eLight) {
           numNewMeshes += instanceToObjectTransforms.size() - 1;
         }
+        if (args.meshes[meshInd].type == AssetReplacement::eLens) {
+          numNewMeshes += instanceToObjectTransforms.size() - 1;
+        }
       }
 
       // After processing prim we more meshes - create copies and apply the instance transforms to the copies
@@ -1289,6 +1463,7 @@ void UsdMod::Impl::processPointInstancer(Args& args, const pxr::UsdPrim& prim) {
           
           // Copy the transform vector to this mesh
           args.meshes[meshInd].instancesToObject = std::make_shared<std::vector<Matrix4>>(instanceToObjectTransforms);
+          args.meshes[meshInd].instancerDistances = distances;
           auto& instancesToObject = *args.meshes[meshInd].instancesToObject;
           // Append the meshToProtoRoot transform
           for (size_t instanceInd = 0; instanceInd < instancesToObject.size(); ++instanceInd) {
@@ -1305,7 +1480,7 @@ void UsdMod::Impl::processPointInstancer(Args& args, const pxr::UsdPrim& prim) {
           // Update the transforms for the first instance separately, since it already exists in the meshes vector.
           {
             const Matrix4 composedReplacementToObject = instanceToObjectTransforms[0] * replacementToInstance;
-            if (args.meshes[meshInd].type == AssetReplacement::eMesh) {
+            if (args.meshes[meshInd].type == AssetReplacement::eMesh || args.meshes[meshInd].type == AssetReplacement::eLens) {
               args.meshes[meshInd].replacementToObject = composedReplacementToObject;
             } else if (args.meshes[meshInd].lightData.has_value()){
               const pxr::GfMatrix4f pxrReplacementToObject = pxr::GfMatrix4f(reinterpret_cast<const float(&)[4][4]>(composedReplacementToObject));
@@ -1325,7 +1500,7 @@ void UsdMod::Impl::processPointInstancer(Args& args, const pxr::UsdPrim& prim) {
             args.meshes.back().pointInstanceIndex = instanceInd;
             // Append the meshToProtoRoot transform
             const Matrix4 composedReplacementToObject = instanceToObjectTransforms[instanceInd] * replacementToInstance;
-            if (args.meshes[index].type == AssetReplacement::eMesh) {
+            if (args.meshes[index].type == AssetReplacement::eMesh || args.meshes[index].type == AssetReplacement::eLens) {
               args.meshes[index].replacementToObject = composedReplacementToObject;
             } else if (args.meshes[index].lightData.has_value()){
               const pxr::GfMatrix4f pxrReplacementToObject = pxr::GfMatrix4f(reinterpret_cast<const float(&)[4][4]>(composedReplacementToObject));
@@ -1470,6 +1645,10 @@ void UsdMod::Impl::processReplacementRecursive(Args& args, const pxr::UsdPrim& p
     // For now, just create empty placeholders that point to the source prim.
     args.meshes.push_back(AssetReplacement(prim.GetPath().GetString()));
     args.meshes.back().type = AssetReplacement::eGraph;
+  }
+
+  if (!isRoot && prim.HasAPI(pxr::TfToken(lens_usd::kApiName))) {
+    processLens(args, prim);
   }
 
   auto children = prim.GetFilteredChildren(pxr::UsdPrimIsActive);
@@ -1797,13 +1976,6 @@ void UsdMod::Impl::rebuildWorkerEntry(Rc<DxvkDevice> device, bool isInitialLoad,
 
     // The worker's own cmdlist — nothing else ever submits it.
     ctx->flushCommandList();
-
-    // Flushing only submits; block here (worker thread, not render thread) until the GPU
-    // copy actually completes.
-    if (m_lastDeviceLocalUpload.ptr() != nullptr) {
-      device->waitForResource(m_lastDeviceLocalUpload, DxvkAccess::Write);
-      m_lastDeviceLocalUpload = nullptr;
-    }
 
     // Release-store on m_rebuildReady pairs with the acquire-load in applyPendingRebuild.
     m_pending.status        = std::move(pendingStatus);
@@ -2469,38 +2641,18 @@ bool UsdMod::Impl::processMesh(const pxr::UsdPrim& prim, Args& args) {
 
   const size_t vertexDataSize = processedMesh->GetNumVertices() * processedMesh->GetVertexStride();
 
-  // Allocate the instance buffer and copy its contents from host to device memory
+  // The vertices and indices stay in system memory. SceneManager copies them to video memory while the mesh is drawn.
   DxvkBufferCreateInfo info;
   info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
   info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
   info.access = VK_ACCESS_TRANSFER_WRITE_BIT;
   info.size = dxvk::align(vertexDataSize, CACHE_LINE_SIZE);
 
-  // Check if the mesh has weights
-  bool isDynamicMesh = false;
-  for (const auto& element : processedMesh->GetVertexDecl()) {
-    isDynamicMesh |= element.attribute == lss::UsdMeshImporter::BlendWeights;
-    if (isDynamicMesh)
-      break;
-  }
-
   // Buffer contains:
   // |---POSITIONS---|---NORMALS---|---UVS---| ... (VERTEX DATA INTERLEAVED)
-  Rc<DxvkBuffer> vertexBuffer_staging = args.context->getDevice()->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh Staging Buffer");
-  memcpy(vertexBuffer_staging->mapPtr(0), processedMesh->GetVertexData().data(), vertexDataSize);
-
-  // Dynamic meshes should have their vertex data in device memory, static meshes should reside in host memory and allow geometry streaming to handle host/device memory management
-  Rc<DxvkBuffer> vertexBuffer;
-  if (isDynamicMesh) {
-    vertexBuffer = args.context->getDevice()->createBuffer(
-        info,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-        DxvkMemoryStats::Category::RTXReplacementGeometry, prim.GetName().GetString().c_str());
-    args.context->copyBuffer(vertexBuffer, 0, vertexBuffer_staging, 0, vertexDataSize);
-    m_lastDeviceLocalUpload = vertexBuffer;
-  } else {
-    vertexBuffer = vertexBuffer_staging;
-  }
+  Rc<DxvkBuffer> vertexBuffer = args.context->getDevice()->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh Staging Buffer");
+  memcpy(vertexBuffer->mapPtr(0), processedMesh->GetVertexData().data(), vertexDataSize);
+  geometryData.sharedVertexCopy = std::make_shared<std::weak_ptr<const Rc<DxvkBuffer>>>();
 
   const DxvkBufferSlice& vertexSlice = DxvkBufferSlice(vertexBuffer);
 
@@ -2569,19 +2721,8 @@ bool UsdMod::Impl::processMesh(const pxr::UsdPrim& prim, Args& args) {
       info.size = dxvk::align(indexDataSize, CACHE_LINE_SIZE);
 
       // Buffer contains: indices
-      Rc<DxvkBuffer> indexBuffer_staging = args.context->getDevice()->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh index buffer staging");
-      memcpy(indexBuffer_staging->mapPtr(0), submesh.indexBuffer.data(), indexDataSize);
-      Rc<DxvkBuffer> indexBuffer;
-      if (isDynamicMesh) {
-        indexBuffer = args.context->getDevice()->createBuffer(
-          info,
-          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-          DxvkMemoryStats::Category::RTXReplacementGeometry, submesh.prim.GetName().GetString().c_str());
-        args.context->copyBuffer(indexBuffer, 0, indexBuffer_staging, 0, indexDataSize);
-        m_lastDeviceLocalUpload = indexBuffer;
-      } else {
-        indexBuffer = indexBuffer_staging;
-      }
+      Rc<DxvkBuffer> indexBuffer = args.context->getDevice()->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh index buffer staging");
+      memcpy(indexBuffer->mapPtr(0), submesh.indexBuffer.data(), indexDataSize);
 
       const DxvkBufferSlice& indexSlice = DxvkBufferSlice(indexBuffer);
       newGeomData.indexBuffer = RasterBuffer(indexSlice, 0, sizeof(uint32_t), VK_INDEX_TYPE_UINT32);

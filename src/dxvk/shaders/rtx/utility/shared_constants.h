@@ -178,6 +178,18 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 // The entry's albedo is mixed from several textures at the hit (rtx.worldSpaceCapture.shaderLayers). The layer entries
 // follow the entry and its BSDF entry (shader_layers_record.h, documentation/ShaderLayers.md).
 #define SURFACE_MATERIAL_EXTENSION_FLAG_SHADER_LAYERS (1 << 14)
+// The entry has a terrain layers entry ("entry T", TerrainLayersMaterial) after it and after its BSDF entry, if any.
+#define SURFACE_MATERIAL_EXTENSION_FLAG_TERRAIN_LAYERS (1 << 15)
+
+// Bits for word 0 of a terrain layers entry (TerrainLayersMaterial).
+// The layer normal maps are RGB tangent-space maps rather than octahedral ones.
+#define TERRAIN_LAYERS_MATERIAL_FLAG_NORMALS_RGB_TANGENT_SPACE (1 << 0)
+// Bits 1-8: layer i's normal map alpha is gloss, read with rtx.fnvProtocol.glossRoughnessMin and glossRoughnessMax.
+// A clear bit gives the layer the material's roughness constant.
+#define TERRAIN_LAYERS_MATERIAL_FLAG_LAYER_GLOSS_SHIFT 1
+// The entry has a height entry (TerrainLayersHeightMaterial) at its index + 1.
+#define TERRAIN_LAYERS_MATERIAL_FLAG_HEIGHTS (1 << 9)
+#define TERRAIN_LAYERS_MATERIAL_MAX_LAYERS 8
 
 // Bits for word 0 of a BSDF entry. Bits 6 and 7 are reserved for the energy-conserving BSDF's inputs.
 // The entry carries the OpenPBR coat inputs of a coated material (documentation/EnergyConservingBsdf.md, "Coat"):

@@ -38,7 +38,8 @@ namespace dxvk {
   // A draw is matched by key (mesh, material override, categories, camera type, submesh count) to the nearest
   // entry of that key not yet drawn this frame. Then: same description and pose, same transform -> kept (the preserve
   // pair, which re-registers view- and player-model lists); transform only (main camera, plain instance) -> moved in
-  // place; new pose -> geometry updated in place (skinning) and the instance updated; anything else -> rebuilt.
+  // place; only the wind changed (rtx.wind.retainedUpdate, same transform) -> vertices moved and the BLAS refit, the
+  // entry kept as is; new pose -> geometry updated in place (skinning) and the instance updated; anything else -> rebuilt.
   // Entries not drawn in a frame age out by translator::LifetimePolicy (the replacement-instance rule, anti-culling
   // included); kept unseen entries get the same per-frame stamp the anti-cull pass gives replacement instances.
   //
@@ -50,9 +51,10 @@ namespace dxvk {
 
     struct Stats {
       uint32_t kept = 0, moved = 0, posed = 0, built = 0, unseenKept = 0, collected = 0, declined = 0;
+      // rtx.wind.retainedUpdate: only the wind changed; the vertices were moved and the BLAS refit, the entry kept.
+      uint32_t wind = 0;
       // built, by reason: new entry, moved but not a plain main-camera instance (full update), description changed
-      // (material / picking / instancing list / texture transform), assets changed (mesh refreshed or material),
-      // blocked frame (texture cache, translation, mods).
+      // (descriptionHash), assets changed (mesh refreshed or material), blocked frame (texture cache, translation, mods).
       uint32_t builtNew = 0, builtMovedFull = 0, builtDescription = 0, builtAssets = 0, builtBlocked = 0;
     };
 
@@ -67,6 +69,9 @@ namespace dxvk {
 
     void onInstanceFreed(const RtInstance& instance);
     void onSceneClear();
+    // Moves the entries that were not drawn yet in this frame by a shift of the render origin (rtx_render_origin.h), so
+    // this frame's draws match them.
+    void shiftOrigin(const Vector3d& delta);
 
     Stats takeStats() { Stats s = m_stats; m_stats = Stats {}; return s; }
     size_t size() const { return m_entries.size(); }
@@ -106,12 +111,14 @@ namespace dxvk {
     Stats m_stats;
 
     static XXH64_hash_t matchKey(const ExternalDrawState& state, size_t submeshCount);
+    // Everything of a draw that decides its instances besides the key, the assets, the transform and the bones.
     static XXH64_hash_t descriptionHash(const ExternalDrawState& state);
     bool accepts(const ExternalDrawState& state, const std::vector<RasterGeometry>& submeshes) const;
     Entry* match(XXH64_hash_t key, const Matrix4& objectToWorld, uint32_t frame);
     bool build(const Rc<DxvkContext>& ctx, Entry& entry, ExternalDrawState& state,
                const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef);
     void keep(Entry& entry, bool frontendResolved);
+    bool updateWind(Entry& entry, const ExternalDrawState& state, uint32_t frame);
     void release(Entry& entry);
     void erase(uint64_t id);
     bool assetsCurrent(const Entry& entry, const ExternalDrawState& state,

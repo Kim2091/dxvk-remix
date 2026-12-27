@@ -123,6 +123,16 @@ namespace dxvk {
     return RtxOptions::enableSeparateUnorderedApproximations() && RtxOptions::enableUnorderedResolveInIndirectRays();
   }
 
+  bool selectsBsdfLayersKernels(const SceneManager& sceneManager) {
+    if (sceneManager.hasCreatedBsdfLayersMaterial()) {
+      return true;
+    }
+    // A thin-film material (sticky, or the thickness override) also selects the layers kernels outside Legacy: the
+    // OpenPBR thin film is compiled there only, so its look never depends on an unrelated layered material.
+    return EnergyConservingBsdfOptions::mode() != EnergyConservingBsdfMode::Legacy &&
+      (sceneManager.hasCreatedThinFilmMaterial() || OpaqueMaterialOptions::enableThinFilmOverride());
+  }
+
   RtFrameFeatures computeFrameFeatures(RtxContext& ctx, const RaytraceArgs& args) {
     RtFrameFeatures f;
     const SceneManager& sceneManager = ctx.getSceneManager();
@@ -171,11 +181,8 @@ namespace dxvk {
     scene |= args.pomMode != DisplacementMode::Off ? RtFrameFeatures::kScenePom : 0u;
     scene |= sceneManager.getInstanceManager().hasTranslucentDynamicInstance(frameId) ? RtFrameFeatures::kSceneTranslucentDynamic : 0u;
     scene |= sceneManager.getAccelManager().isUnorderedTlasEmpty() ? RtFrameFeatures::kSceneUnorderedEmpty : 0u;
-    // A thin-film material (sticky, or the thickness override) also selects the layers kernels outside Legacy: the
-    // OpenPBR thin film is compiled there only, so its look never depends on an unrelated layered material.
-    scene |= (sceneManager.hasCreatedBsdfLayersMaterial() ||
-              ((f.counts.stickyThinFilm || args.opaqueMaterialArgs.enableThinFilmOverride) &&
-               args.opaqueMaterialArgs.energyConservingBsdfMode != ENERGY_CONSERVING_BSDF_MODE_LEGACY))
+    // Until the layers kernels are compiled, the frames keep the ones without (RtxInitializer::updateBsdfLayersPrewarm).
+    scene |= selectsBsdfLayersKernels(sceneManager) && ctx.getCommonObjects()->getRtxInitializer().bsdfLayersReady()
       ? RtFrameFeatures::kSceneBsdfLayers : 0u;
     // With the option on, from the first frame, before such a material exists: the shader prewarm prepared those kernels
     // (RtxInitializer::startPrewarmShaders), and a change in the middle of the game would compile the others too.

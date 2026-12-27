@@ -42,8 +42,8 @@ namespace dxvk {
   // CoatWeightTexture, CoatWeightTextureChannel, CoatRoughnessRampMin and CoatRoughnessRampMax, the same (an empty
   // texture adds nothing to the hash). 1056: the OpenPBR fuzz inputs FuzzWeight, FuzzColor and FuzzRoughness, the same.
   // 1064: the OpenPBR thin-film IOR ThinFilmIor, the same. 1104: SpecularOcclusionTexture, the same (an empty texture
-  // adds nothing to the hash).
-  [[maybe_unused]] CheckMaterialKeyFields<sizeof(OpaqueMaterialData), 1104> kOpaqueKeyFields;
+  // adds nothing to the hash). 1120: the terrain layers in the API-only layers, hashed only when set.
+  [[maybe_unused]] CheckMaterialKeyFields<sizeof(OpaqueMaterialData), 1120> kOpaqueKeyFields;
   [[maybe_unused]] CheckMaterialKeyFields<sizeof(TranslucentMaterialData), 248> kTranslucentKeyFields;
   [[maybe_unused]] CheckMaterialKeyFields<sizeof(RayPortalMaterialData), 152> kPortalKeyFields;
 

@@ -33,6 +33,8 @@ return useFeature
 
 If the entry point already has a complex variant matrix (many axes), adding one more doubles the compiled variant count. Prefer this cost over unconditional compilation: the shader cache takes the hit once at build time, whereas unconditional code runs in every dispatch even when the feature is disabled.
 
+A compute variant that is optional can compile while the game runs. Give it a shader class with `BACKGROUND_COMPILE()` and bind a variant that is already compiled until `RtxContext::isComputeShaderPipelineReady` finds the optional one compiled. Its compile then holds up neither ray traced frames nor the wait screen of a first start. `BackgroundCompositeShader` in `rtx_composite.cpp` is an example.
+
 For the full variant system syntax and C++ integration pattern, see `src/dxvk/shaders/rtx/README.md`.
 
 ## Twins: one variant axis for a scene feature
@@ -51,9 +53,29 @@ A file can have several twin lines. They apply in order, so a later line also ma
 
 ### The `layers` twins
 
-`OPAQUE_MATERIAL_BSDF_LAYERS` (default 1, `shared_constants.h`) holds the BSDF layer code: the clear coat ([ClearCoatMaterial.md](../documentation/ClearCoatMaterial.md)) and the per-material OpenPBR inputs of the energy-conserving BSDF ([EnergyConservingBsdf.md](../documentation/EnergyConservingBsdf.md)). `RtxContext` switches the twins once per frame, after `computeFrameFeatures`, from `RtFrameFeatures::bsdfLayers()`. That is the scene bit `kSceneBsdfLayers`, which `SceneManager` sets for good once it creates a material with layers: a clear coat, or OpenPBR inputs the mode lets the new BSDF shade (`hasCreatedBsdfLayersMaterial`). A frame without such a material runs the bases. From the first frame with one, every twinned pass runs its twin, so all passes of a frame agree on which pixels have layers.
+`OPAQUE_MATERIAL_BSDF_LAYERS` (default 1, `shared_constants.h`) holds the BSDF layer code: the clear coat ([ClearCoatMaterial.md](../documentation/ClearCoatMaterial.md)) and the per-material OpenPBR inputs of the energy-conserving BSDF ([EnergyConservingBsdf.md](../documentation/EnergyConservingBsdf.md)). `RtxContext` switches the twins once per frame, after `computeFrameFeatures`, from `RtFrameFeatures::bsdfLayers()`. That is the scene bit `kSceneBsdfLayers`, which `SceneManager` sets for good once it creates a material with layers: a clear coat, or OpenPBR inputs the mode lets the new BSDF shade (`hasCreatedBsdfLayersMaterial`). A frame without such a material runs the bases. Once one exists and the twins are compiled, every twinned pass runs its twin, so all passes of a frame agree on which pixels have layers.
 
-Only the kernels the default settings bind have a twin: the direct integrator (the Full, sun, no-SSS and split shade kernels), the SHaRC update kernels of the default deferred flush, the ray query SHaRC query kernels and the SHaRC closest hit kernels, NEE, ReSTIR GI final shading, the three RTXDI passes, the slim and compact PSR G-buffer kernels and the PSR prepare pass (which loads the coat words of coated pixels), the SHaRC miss kernels, the slim decal prepare kernels, ReSTIR GI temporal and spatial reuse, the light BVH selection, the NEE cache update, the RTXDI gradients and demodulation (whose twin adds the coat to the specular albedo guide and binds the material buffers, which the base declares out). NRC, OMM 2-state foliage, inline-flush SHaRC, the non-SHaRC indirect ray tracing kernels, the full (non-slim) G-buffer kernels and the debug kernels have no twin and always carry the layer code. Kernels that read no material (the volumetric passes, the split-trace direct kernel) compile the same with and without it, so they need no twin. The first frame with a layered material compiles the twins it binds.
+Only the kernels the default settings bind have a twin: the direct integrator (the Full, sun, no-SSS and split shade kernels), the SHaRC update kernels of the default deferred flush, the ray query SHaRC query kernels and the SHaRC closest hit kernels, NEE, ReSTIR GI final shading, the three RTXDI passes, the slim and compact PSR G-buffer kernels and the PSR prepare pass (which loads the coat words of coated pixels), the SHaRC miss kernels, the slim decal prepare kernels, ReSTIR GI temporal and spatial reuse, the light BVH selection, the NEE cache update, the RTXDI gradients and demodulation (whose twin adds the coat to the specular albedo guide and binds the material buffers, which the base declares out). NRC, OMM 2-state foliage, inline-flush SHaRC, the non-SHaRC indirect ray tracing kernels, the full (non-slim) G-buffer kernels and the debug kernels have no twin and always carry the layer code. Kernels that read no material (the volumetric passes, the split-trace direct kernel) compile the same with and without it, so they need no twin.
+
+The startup prewarm compiles the bases only. `RtxInitializer::updateBsdfLayersPrewarm` registers every twin of the active settings at once, before the first frame that has a layered material decides whether to ray trace. Before the first ray traced frame, ray tracing and the wait screen wait for them. Later, frames keep the bases, which leave the layers out, until every twin is ready.
+
+### The `relief` twins
+
+`OPAQUE_MATERIAL_RELIEF_EXTRAS` (default 1, `shared_constants.h`) holds two optional parts of SCCR displacement in the G-buffer: the shell march (`rtx.displacement.shell.enable`) and the wall projection (`rtx.displacement.wallProjection`). Both are off by default, and together they are almost half of a displaced G-buffer kernel. `RtFrameFeatures::reliefExtras()` binds the twins on frames with SCCR displacement while one of the two is on. The prewarm compiles them when the options are on at start-up or change (`reliefExtrasConfigured`).
+
+The SlimPom and LeanPom kernels of the default feature set (PSR prepare with stochastic alpha) have a `relief` twin: the primary pass, the compact PSR passes and the raster first hit. These twins carry the layer code too, because their twin line comes before the `layers` line. The other displaced kernels always carry both features.
+
+### The `unordered` twins
+
+`INDIRECT_UNORDERED_RESOLVE` (default 1, `shared_constants.h`) holds the particles, decals and other unordered surfaces along indirect rays. `rtx.enableUnorderedResolveInIndirectRays` is off at Medium and Low, and the kernels then never run this code. `RtFrameFeatures::indirectUnordered()` binds the twins while the option is on. It follows the options only, not the scene, so the kernels do not change from frame to frame, and the prewarm compiles the set the options need (`indirectUnorderedConfigured`).
+
+The ray query SHaRC kernels of the default settings (the query and the update with the deferred flush, with and without displacement) have an `unordered` twin, and each of those has a `layers` twin of its own. The ray tracing pipeline's SHaRC kernels and the kernels without SHaRC always carry the code.
+
+## Wave operations in ray query kernels
+
+On AMD GPUs the driver chooses between waves of 32 and 64 threads for each compute shader. For a shader that traces rays, RADV and AMD's own compiler choose 32, which suits rays better because neighboring threads often need different work. A shader with any wave operation (`WaveActive*`, `WaveIsFirstLane`, `WaveGetLaneCount` and so on) gets 64, even when the operation is in a branch that never runs, such as a diagnostic counter behind a constant.
+
+Do not add wave operations to code that ray query kernels share. Count with a plain `InterlockedAdd` instead, as `softOmmCountCandidate` does. Statistics that need whole waves belong in a variant of their own, as the wave counts of `[LightSamplingStats]` do (`FRAME_FEATURES_VALIDATE`).
 
 ### The `paints` twins
 

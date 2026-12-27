@@ -60,12 +60,21 @@ struct OpaqueMaterialArgs {
   // (hex_tiling.h).
   float hexTilingCellsPerUnit = 0.f;
   uint hexTilingSettings = 0;
+  // The perceptual roughness of a terrain layer's normal map alpha at gloss 1 and at gloss 0
+  // (rtx.fnvProtocol.glossRoughnessMin and glossRoughnessMax).
+  float glossRoughnessMin = 0.f;
+  float glossRoughnessMax = 1.f;
   // rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr (documentation/EnergyConservingBsdf.md, "Split coat PSR").
   // Cleared on frames without the layers kernels, since only they write the split flag bits.
   uint enableSplitCoatPsr = 0;
+  // Gloss band of the metal-from-specular texels (OPAQUE_SURFACE_MATERIAL_FLAG_METALLIC_FROM_SPECULAR): no metal at or
+  // below the low value, full metal at or above the high value. Off when the high value is not above the low one.
+  float specularMetalGlossLow = 0.f;
+  float specularMetalGlossHigh = 0.f;
+  // rtx.subsurface.matchThinOpaqueLighting (documentation/FoliageSystem.md, "Thin-walled transmission").
+  uint matchThinOpaqueLighting = 0;
   uint pad0 = 0;
   uint pad1 = 0;
-  uint pad2 = 0;
 };
 
 struct TranslucentMaterialArgs {
@@ -123,6 +132,23 @@ public:
   static uint32_t shaderMode() {
     return enable() ? uint32_t(std::clamp(estimator(), 0, 1)) + 1u : 0u;
   }
+};
+
+// Options for materials whose game packs several inputs into one texture, as older engines do.
+struct LegacyMaterialProtocolOptions {
+  friend class ImGUI;
+
+  RTX_OPTION_ARGS("rtx.fnvProtocol", int, normalAlphaMode, 0,
+             "What the alpha channel of a terrain layer's normal map holds (remixapi_MaterialInfoTerrainLayersEXT). "
+             "0: a specular mask, which is ignored, so the layer takes the material's roughness constant. "
+             "1: gloss, read as roughness between rtx.fnvProtocol.glossRoughnessMin and glossRoughnessMax. "
+             "A normal map without an alpha channel always takes the roughness constant.",
+             // Decides what the material's extension entry carries, so a change rebuilds every instance.
+             args.flags = RtxOptionFlags::InvalidatesDrawcallTranslation);
+  RTX_OPTION("rtx.fnvProtocol", float, glossRoughnessMin, 0.f,
+             "The perceptual roughness that gloss 1 (white) in a normal map alpha maps to, 0 to 1.");
+  RTX_OPTION("rtx.fnvProtocol", float, glossRoughnessMax, 1.f,
+             "The perceptual roughness that gloss 0 (black) in a normal map alpha maps to, 0 to 1.");
 };
 
 enum class EnergyConservingBsdfMode : int {
@@ -253,6 +279,13 @@ struct OpaqueMaterialOptions {
              "Without it every non-metal reflects its surroundings fully at grazing angles whatever its F0, so a dark rough ground seen from standing height gets a grey sky sheen even when the content gives it almost no specular.\n"
              "Materials with an F0 of 0.04 or more, and metals with a bright base color, are unchanged. Near-black metals lose part of their grazing reflection.\n"
              "Also applies to the specular albedo given to the denoisers. Leave rtx.legacyMaterial.fresnelGrazing at 1 when this is on, as both multiply.");
+  RTX_OPTION("rtx.opaqueMaterial", float, specularMetalGlossLow, 0.0f,
+             "Spec/gloss materials whose metalness comes from the specular level of their map (remixapi_MaterialInfoOpaqueSpecGlossEXT): the gloss (map green, 0 to 1) at or below which a metal texel turns into a non-metal.\n"
+             "Spec/gloss content often paints dirt, grime and wear on metal only into the gloss channel and keeps the specular level of the clean metal there. Rendered as rough metal with the clean metal's reflectance, such texels show as bright grey blotches that catch the sky instead of dull grime. "
+             "Between this value and rtx.opaqueMaterial.specularMetalGlossHigh the texel blends from metal to a non-metal that keeps the texture's base colour and the standard non-metal F0 of 0.04.\n"
+             "Off while specularMetalGlossHigh is not above this value. Also turns uniformly rough metals into non-metals, so keep the band below the gloss of the content's intended rough metals.");
+  RTX_OPTION("rtx.opaqueMaterial", float, specularMetalGlossHigh, 0.0f,
+             "The gloss (spec/gloss map green, 0 to 1) at or above which a metal-from-specular texel stays fully metal. See rtx.opaqueMaterial.specularMetalGlossLow. 0 turns the gloss band off.");
 
   RTX_OPTION("rtx.opaqueMaterial", float, fullReflectivityAlbedo, 0.f,
              "The base color from which a non-metal reflects fully. Below it, the base reflectivity (F0) falls with the square of the base color's brightest channel (linear, 0 to 1), so very dark paint turns matte. 0: off.\n"
@@ -282,6 +315,8 @@ public:
     args.specularOcclusionMode = SpecularOcclusionOptions::shaderMode();
     args.specularOcclusionStrength = std::clamp(SpecularOcclusionOptions::strength(), 0.f, 1.f);
     args.grazingFollowsBaseReflectivity = grazingFollowsBaseReflectivity() || args.specularOcclusionMode != 0;
+    args.specularMetalGlossLow = std::clamp(specularMetalGlossLow(), 0.f, 1.f);
+    args.specularMetalGlossHigh = std::clamp(specularMetalGlossHigh(), 0.f, 1.f);
     EnergyConservingBsdfOptions::fillShaderParams(args);
     HexTilingOptions::fillShaderParams(args);
   }

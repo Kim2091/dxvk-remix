@@ -56,14 +56,18 @@
 #include "rtx_render/rtx_srgb_dither.h"
 #include "rtx_render/rtx_initializer.h"
 #include "rtx_render/rtx_scene_manager.h"
+#include "rtx_render/rtx_memory_report.h"
+#include "rtx_render/rtx_out_of_view_memory.h"
 #include "rtx_render/rtx_screenshot.h"
 #include "rtx_render/rtx_reflex.h"
 #include "rtx_render/rtx_game_capturer.h"
 #include "rtx_render/rtx_dust_particles.h"
 #include "rtx_render/rtx_raster_particles.h"
+#include "rtx_render/rtx_ray_views.h"
 #include "rtx_render/rtx_particle_system.h"
 #include "rtx_render/rtx_point_instancer_system.h"
 #include "rtx_render/rtx_raster_first_hit.h"
+#include "rtx_render/rtx_perf_overlay.h"
 #include "rtx_render/rtx_settings_sweep.h"
 #include "rtx_render/rtx_frame_export.h"
 #include "rtx_render/rtx_frame_generation_status.h"
@@ -336,6 +340,10 @@ namespace dxvk {
       return m_screenshot.get(m_device);
     }
 
+    RtxPerfOverlay& metaPerfOverlay() {
+      return m_perfOverlay.get(m_device);
+    }
+
     RtxFrameExport& metaFrameExport() {
       return m_frameExport.get(m_device);
     }
@@ -392,6 +400,18 @@ namespace dxvk {
 
     RtxRasterFirstHit& metaRasterFirstHit() {
       return m_rasterFirstHit.get(m_device);
+    }
+
+    RtxRayViews& metaRayViews() {
+      return m_rayViews.get(m_device);
+    }
+
+    RtxMemoryReport& metaMemoryReport() {
+      return m_memoryReport.get(m_device);
+    }
+
+    OutOfViewMemory& metaOutOfViewMemory() {
+      return m_outOfViewMemory.get(m_device);
     }
 
     PomConeMapManager& metaPomConeMaps() {
@@ -493,12 +513,17 @@ namespace dxvk {
     Lazy<RtxReflex>                         m_reflex;
     Lazy<RtxSettingsSweep>                  m_settingsSweep;
     Lazy<RtxScreenshot>                     m_screenshot;
+    Lazy<RtxPerfOverlay>                    m_perfOverlay;
     Lazy<RtxFrameExport>                    m_frameExport;
     Lazy<RtxDustParticles>                  m_dustParticles;
     Lazy<RtxRasterParticles>                m_rasterParticles;
     Lazy<RtxParticleSystemManager>          m_particleSystem;
     Lazy<RtxPointInstancerSystem>            m_pointInstancerSystem;
     Lazy<RtxRasterFirstHit>                  m_rasterFirstHit;
+    Lazy<RtxRayViews>                        m_rayViews;
+
+    Lazy<RtxMemoryReport>                    m_memoryReport;
+    Lazy<OutOfViewMemory>                    m_outOfViewMemory;
     Lazy<PomConeMapManager>                  m_pomConeMaps;
     Lazy<SccrShellManager>                   m_sccrShell;
     Lazy<MaterialProbe>                      m_materialProbe;

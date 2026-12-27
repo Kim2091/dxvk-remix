@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- 2026-12-23: every API function returns `REMIXAPI_ERROR_CODE_GENERAL_FAILURE` when it
+  runs out of memory or fails inside. Before, the C++ exception left the runtime and
+  ended the host's process. A create that failed is not registered, so the same create
+  can be sent again. Before, a material whose create failed counted as live, and a
+  repeat returned success without making it. No interface or header change. See
+  `docs/RemixApi.md`, "When a call fails".
 - 2026-12-22: through the bridge, `remixapi_InitializeLibrary` returns the error of the 64-bit
   runtime when that did not initialize its API. Before, it returned success, and the 64-bit
   process crashed when the game created its device. No interface or header change.
@@ -45,6 +51,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   No interface or header change. See `docs/RemixApi.md`, "Object picking values".
 
 ### Changed
+- 2026-12-19: `remixapi_GetMemoryPressure`, no struct or version change.
+  `usageBytes` subtracts only the free space inside the runtime's memory blocks
+  that new allocations can fill (gaps of 1 MiB or more), not all of it, so it
+  can be higher than before for the same scene. `requestHostRelease` is 0
+  whenever `bytesToRelease` is 0, also while `level` still holds. Not breaking.
+
+- 2026-12-22: through the bridge, `SetGameValue` returns without waiting for the 64-bit
+  runtime. It checks its arguments as the runtime does, and a later `GetGameValue` reads the
+  new value. A failure in the 64-bit process is in the server's log. No interface or header
+  change.
+
+- 2026-12-23: `remixapi_GetMemoryPressure` leaves out what the runtime only keeps
+  for a quick return while `rtx.memory.keepOutOfView` is on (default off), in
+  `usageBytes`, `level`, `bytesToRelease` and `requestHostRelease`. The runtime
+  frees that before it asks the host for anything. No interface change.
+- 2026-12-23: with the same option, the runtime releases the geometry of retained
+  instances that the host hid when memory runs short, those that were hidden the
+  longest first, and builds it again when the host shows them.
+  `rtx.retainedHiddenPolicy` 0 then acts like 2. The geometry of destroyed
+  instances stays in the same way until the host destroys or changes its mesh.
+  No interface change.
+
+- 2026-12-24: the render origin. Everything the runtime keeps from earlier
+  frames (cameras, instances, lights, ray portals, particles, temporal history)
+  now moves with it, whichever way the host tells the move: the
+  `__mcrtx.world_origin.*` game values with `rtx.worldOrigin.enable`,
+  `REMIXAPI_CAMERA_FRAME_EVENT_ORIGIN_SHIFT`, or the origin of
+  `DrawRetainedInstances`. Before, the event moved only the camera history, and
+  the origin of `DrawRetainedInstances` only the retained instances. A light
+  that is not sent again after a move now stays at its place in the world.
+  Lights and draws sent in the frame of the move are taken as relative to the
+  new origin. The game values are read in double precision. The option
+  `rtx.scene.originShiftEvent` is gone, so `SetConfigVariable` returns an error
+  for it. No interface change. See `docs/LargeWorldPrecision.md`, section 4.
 - 2026-12-19: every texture list (`rtx.*Textures`, `rtx.ignoreLights`,
   `rtx.lightConverter`, ...) now applies to API draws, keyed on the albedo
   texture of opaque materials and the transmittance texture of translucent
@@ -74,6 +114,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   user and the weather preset set, beside `key=value`, `key*=value` and `key=base`. An
   older runtime ignores such an entry. No interface or header change. See
   `docs/RemixSkyAPI.md`, "Live sky settings from the game".
+- 2026-12-22: the 32-bit bridge client exports `remixapi_UpdateMaterial`,
+  `remixapi_UpdateTexture`, `remixapi_CreateConfigLayer`, `remixapi_SetConfigLayerBlends`,
+  `remixapi_DestroyConfigLayer` and `remixapi_GetConfigValue`. No interface or header change.
+  See `docs/RemixApi.md`, "Updates and config layers through the bridge".
+
+- 2026-12-24: version 1.21.0, terrain layers. `remixapi_MaterialInfoTerrainLayersEXT`
+  (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT` = 0x4E560106) and
+  `REMIXAPI_TERRAIN_MAX_LAYERS` (8), chained on an opaque material: up to 8
+  albedo, normal and height layers blended per hit by two weight textures, with
+  an optional tint texture. `QueryStructSupport` reports revision 1 on
+  `CREATE_MATERIAL`, and the 32-bit bridge forwards every field for clients of
+  1.5 or later. See `docs/RemixApi.md`, "Terrain layers".
+- 2026-12-24: lenses. `remixapi_CameraInfoLensEXT`
+  (`REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT` = 0x4E560107), chained on a world
+  camera's `remixapi_CameraInfo`, with its `REMIXAPI_CAMERA_LENS_*` values, and the
+  instance categories `REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE` (1 << 28)
+  and `REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE` (1 << 29). `QueryStructSupport`
+  reports the struct on `SETUP_CAMERA`, and the 32-bit bridge forwards it. Mods
+  place lenses on replacement meshes with the `RemixLensAPI` USD schema. See
+  `documentation/Lens.md`.
+- 2026-12-24: `REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK` (0x10) on
+  `remixapi_CameraInfoFrameEventsEXT`: a world camera that becomes the Main
+  camera only in a frame whose draws set none. `QueryStructSupport` reports
+  revision 2 of the struct on `SETUP_CAMERA` for runtimes that know it, and the
+  32-bit bridge forwards the flag.
+- 2026-12-23: version 1.20.0, the memory report. New optional named export
+  `remixapi_GetMemoryReport` with `remixapi_MemoryReport` (832 bytes, with
+  `structSize`), `remixapi_MemoryContent`, `remixapi_MemoryAmount` and the
+  indices `REMIXAPI_MEMORY_CONTENT_*`. It says how much memory each kind of
+  content takes, how much of that nothing in the scene uses, and counts what
+  still takes memory although the game or the host no longer uses it. That
+  includes game textures that were released and that an API material still names.
+  No interface slot added. The 32-bit bridge forwards it, and now also
+  `remixapi_GetMemoryPressure`. See `docs/RemixApi.md`, "Memory".
 - 2026-12-21: `remixapi_MaterialInfoSpecularOcclusionEXT` revision 2: adds
   `occlusionTexture` (`uint64_t` hash of a linear texture created via
   `remixapi_CreateTexture`, 0 = none), whose red channel multiplies
