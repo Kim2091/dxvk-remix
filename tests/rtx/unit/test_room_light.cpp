@@ -28,9 +28,18 @@
 #include "../../../src/dxvk/shaders/rtx/pass/raytrace_args.h"
 #include "../../../src/dxvk/shaders/rtx/utility/room_light.h"
 
+struct remixapi_Interface;
+
 // The room's own light (rtx.roomLight.*): how much of it arrives over a distance and how a direction blends the colours.
 namespace dxvk {
   Logger Logger::s_instance("test_room_light.log");
+
+  // MSVC's linker can take an option's inline definition from rtx_remix_api.cpp.obj in libdxvk, which references
+  // this function. Its real definition is in the API frontend, which only the d3d9 DLL links, and this test never
+  // calls it.
+  namespace remix_api {
+    void fillDeviceEntries(remixapi_Interface&) { }
+  }
 
   namespace {
     void require(bool condition, const char* message) {
