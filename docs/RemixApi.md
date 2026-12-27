@@ -2937,7 +2937,7 @@ independently of the typed C API.
 | `rtx.atmosphere.*`, `rtx.weather.*` | `SetConfigVariable` | [`RemixSkyAPI.md`](RemixSkyAPI.md) |
 | `__sky.lightningStrike`, `__sky.lightningFromGame` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#lightning-from-the-game-__sky) |
 | `__sky.originalLight`, `__sky.originalFog`, `__sky.originalStops`, `__sky.originalExposureBias` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#the-games-original-sky-__skyoriginallight-__skyoriginalfog-__skyoriginalstops-__skyoriginalexposurebias) |
-| `__sky.settings`, `__sky.exposureBias`, `__sky.nightCompensation`, `__sky.shadeLight`, `__sky.sunLight` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#live-sky-settings-from-the-game-__skysettings) |
+| `__sky.settings`, `__sky.exposureBias`, `__sky.nightCompensation`, `__sky.exposureRange`, `__sky.openExposure`, `__sky.shadeLight`, `__sky.sunLight` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#live-sky-settings-from-the-game-__skysettings) |
 | `__water.fog` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#under-water-__waterfog) |
 | `__sky.interior`, `__sky.sealed` | `SetGameValue` | [`RemixSkyAPI.md`](RemixSkyAPI.md#interiors-__skyinterior-__skysealed) |
 | `__precip.scale`, `__precip.wind`, `__precip.timeScale`, `__precip.amount` | `SetGameValue` (read while `rtx.rasterParticles.enable` is on) | [`RemixPrecipAPI.md`](../documentation/RemixPrecipAPI.md) |

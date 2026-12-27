@@ -84,6 +84,13 @@ Some games draw light beams in the air as a color of their own, and an effect th
 - Commits: the commit that adds this entry.
 - Docs: [RemixFx.md](RemixFx.md), "Light in the air"
 
+### A game can lead the exposure
+The light meter goes by the picture, so it lifts a dark cellar and a bright hall to the same level, turns a sunny hill beside a shaded wall too bright, and shows the land outside a dark porch white. Games that never adapt to a view look different there. A game can now set the meter's limits for the place the player is in, and hold the exposure of a day to the light on open ground: a small compute pass works that out from the same sun, clouds, fog and sky that light the scene, so it follows every weather. A new option limits the mean level of the exposed picture.
+- Game values: added `__sky.exposureRange` = `"<low> <high>"` and `__sky.openExposure` = `"<share> <stops> <band>"`. Without them nothing changes and the pass does not run.
+- Options: added `rtx.autoExposure.halo.brightLimit` (0 = off, about 0.3).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md)
+
 ### Terrain layers read gloss from normal maps that load late
 Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
 - Options: none.

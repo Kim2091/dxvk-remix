@@ -71,6 +71,10 @@ Texture2D<float4> AtmosphereForeground;
 layout(rgba32f, binding = AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT)
 RWTexture2D<float4> OutPartials;
 
+// The last exposure (auto_exposure_halo_resolve): x = the exposure, y = 1 once anything was metered.
+layout(rgba32f, binding = AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT)
+RWTexture1D<float4> InState;
+
 layout(push_constant)
 ConstantBuffer<ToneMappingHaloMeterArgs> cb;
 
@@ -78,6 +82,10 @@ ConstantBuffer<ToneMappingHaloMeterArgs> cb;
 static const float kMeterAlbedoFloor = 0.05f;
 // The grey card the demodulated lighting is put back onto (incident-meter convention).
 static const float kMeterReferenceAlbedo = 0.18f;
+
+// rtx.autoExposure.halo.brightLimit: a pixel counts up to this exposed level, so a small flame or the sun's disc, which are
+// white at any exposure, do not darken the picture.
+static const float kBrightPixelLevel = 2.0f;
 
 static const uint kMeterThreads = AUTO_EXPOSURE_HALO_TILE * AUTO_EXPOSURE_HALO_TILE;
 
@@ -96,6 +104,8 @@ groupshared float g_meterSurfaceSum[kMeterThreads];
 groupshared float g_meterCentreSum[kMeterThreads];
 // The metered weight with the view model included.
 groupshared float g_meterAllWeightSum[kMeterThreads];
+// The radiance as the picture shows it and the number of pixels in it, while brightLimit is above 0.
+groupshared float2 g_meterBrightSum[kMeterThreads];
 
 float meterWeight(uint2 pixel, uint2 size)
 {
@@ -121,6 +131,7 @@ void meterReduce(uint index)
       g_meterSurfaceSum[index] += g_meterSurfaceSum[index + stride];
       g_meterCentreSum[index] += g_meterCentreSum[index + stride];
       g_meterAllWeightSum[index] += g_meterAllWeightSum[index + stride];
+      g_meterBrightSum[index] += g_meterBrightSum[index + stride];
     }
     GroupMemoryBarrierWithGroupSync();
   }
@@ -138,6 +149,7 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
   float surfaceWeight = 0.0f;
   float allWeight = 0.0f;
   float centreWeight = 0.0f;
+  float2 bright = float2(0.0f);
 
   if (all(id < size))
   {
@@ -206,6 +218,7 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
     // rtx.autoExposure.halo.excludeHaze: the air in front of the surface, as the composite pass stored it. Divided by a
     // dark surface's albedo below, haze counts as several times the light it is, and every misty view came out too dark.
     // Only the light of the surface itself counts, as it is without the air. The less of it is left, the less the pixel.
+    const float3 seen = radiance;  // with the haze, for brightLimit
     if (foreground.w < 0.0f)
     {
       const float through = min(-foreground.w, 1.0f);
@@ -259,6 +272,13 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
     weight = allWeight * inScene;
     weightedLog = weight * log(max(average, cb.pixelFloor));
     surfaceWeight = primaryMiss ? 0.0f : centreWeight * inScene;
+
+    if (cb.brightLimit > 0.0f && finitePixel && inScene > 0.0f)
+    {
+      const float4 state = InState[0];
+      const float highest = state.y > 0.5f && state.x > 0.0f ? kBrightPixelLevel / state.x : 3.0e38f;
+      bright = float2(min((seen.r + seen.g + seen.b) * (1.0f / 3.0f), highest), 1.0f);
+    }
   }
 
   g_meterLogSum[index] = weightedLog;
@@ -266,11 +286,12 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
   g_meterSurfaceSum[index] = surfaceWeight;
   g_meterCentreSum[index] = centreWeight;
   g_meterAllWeightSum[index] = allWeight;
+  g_meterBrightSum[index] = bright;
   meterReduce(index);
 
   if (index == 0u)
   {
     OutPartials[uint2(group.x * 2u, group.y)] = float4(g_meterLogSum[0], g_meterWeightSum[0], g_meterSurfaceSum[0], g_meterCentreSum[0]);
-    OutPartials[uint2(group.x * 2u + 1u, group.y)] = float4(0.0f, g_meterAllWeightSum[0], 0.0f, 0.0f);
+    OutPartials[uint2(group.x * 2u + 1u, group.y)] = float4(g_meterBrightSum[0].x, g_meterAllWeightSum[0], g_meterBrightSum[0].y, 0.0f);
   }
 }

@@ -60,6 +60,10 @@ struct ToneMappingGradeArgs {
 #define AUTO_EXPOSURE_HALO_EXPOSURE_OUTPUT                6
 #define AUTO_EXPOSURE_HALO_PRIMARY_SURFACE_FLAGS_INPUT    7
 #define AUTO_EXPOSURE_HALO_FOREGROUND_INPUT               8
+#define AUTO_EXPOSURE_HALO_OPEN_LIGHT_INPUT               9
+
+// auto_exposure_open_light: apart from the common ray tracing bindings it shares the pass with.
+#define AUTO_EXPOSURE_OPEN_LIGHT_OUTPUT                   40
 
 // Tile edge of the Halo meter's first pass (16x16 threads, one partial per tile).
 // Kept in step with the addon's kMeterTile.
@@ -124,6 +128,22 @@ struct ToneMappingHaloMeterArgs {
   float viewTangentX;         // Tangent of half the horizontal and vertical field of view: turn the linear view Z of a
   float viewTangentY;         // pixel into its distance from the camera.
   float pad0;
+
+  float openLightShare;       // __sky.openExposure: how far the exposure goes by the light on open ground, 0 to 1.
+  float openLightStops;       // Stops over the exposure that shows a grey card in that light at the target.
+  float openLightBand;        // Stops the meter may still move up and down from there.
+  float brightLimit;          // rtx.autoExposure.halo.brightLimit: the mean level the picture may reach. 0 = no limit.
+};
+
+// auto_exposure_open_light: the light on level, open ground.
+struct ToneMappingOpenLightArgs {
+  vec3  toSun;                // World space.
+  float sunIrradiance;        // The sun's light on level ground without clouds and fog, mean of the channels, physical units.
+
+  float unitsPerMeter;
+  float pad0;
+  float pad1;
+  float pad2;
 };
 
 // Inputs for the apply-tonemapping pass (exposure, the tone curve in tonemap_operator.slangh,

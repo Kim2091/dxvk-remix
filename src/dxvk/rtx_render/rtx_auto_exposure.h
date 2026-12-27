@@ -60,6 +60,9 @@ namespace dxvk {
 
   private:
 
+    // Measures the light on level, open ground into m_openLight (__sky.openExposure).
+    void dispatchOpenLight(RtxContext& ctx, const Resources::RaytracingOutput& rtOutput);
+
     void dispatchHaloMeter(
       Rc<DxvkContext> ctx,
       const Resources::RaytracingOutput& rtOutput,
@@ -76,6 +79,8 @@ namespace dxvk {
     // adapted exposure + "has metered" flag carried between frames (the addon's meterState).
     Resources::Resource m_haloPartials;
     Resources::Resource m_haloState;
+    // The light on level, open ground (1x1 R32F).
+    Resources::Resource m_openLight;
     uint32_t m_haloPartialsX = 0;
     uint32_t m_haloPartialsY = 0;
 
@@ -182,6 +187,12 @@ namespace dxvk {
                "in front of dark trees counts as several times the light it is, and misty views come out too dark, most of "
                "all with a low sun. Needs rtx.autoExposure.halo.excludeGlowBeforeSurfaces, a sky provider (NUMOS) and "
                "rtx.atmosphere.hazeMode v3.");
+    RTX_OPTION("rtx.autoExposure.halo", float, brightLimit, 0.0f,
+               "Halo Meter: the highest mean level the exposed picture may have (scene light times exposure, before the tone "
+               "curve; a grey card sits at rtx.autoExposure.halo.target). The meter takes the mean of the stops, so from under a "
+               "dark roof, in a doorway or a cave mouth it goes by the dark and the land outside turns white; the plain mean goes "
+               "by the bright part. It only ever darkens the picture. A pixel counts up to a level of 2, so a flame or the sun's "
+               "disc hardly matters. About 0.3. Range 0 to 4, 0 = no limit.");
     RTX_OPTION("rtx.autoExposure.halo", float, compensationNightStops, 0.0f,
                "Halo Meter compensation curve: the exposure bias, in stops, for scenes at or below "
                "rtx.autoExposure.halo.compensationNightEv (the EV100 of the metered grey card). It fades linearly to 0 "

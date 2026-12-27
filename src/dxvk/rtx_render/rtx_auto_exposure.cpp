@@ -29,6 +29,8 @@
 
 #include <rtx_shaders/auto_exposure_halo_meter.h>
 #include <rtx_shaders/auto_exposure_halo_resolve.h>
+#include <rtx_shaders/auto_exposure_open_light.h>
+#include "rtx/pass/common_binding_indices.h"
 #include "rtx_imgui.h"
 #include "rtx_context.h"
 #include "rtx_pre_exposure.h"
@@ -40,6 +42,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <sstream>
 #include "rtx_render/rtx_debug_view.h"
 
 #include "rtx/utility/debug_view_indices.h"
@@ -68,6 +71,7 @@ namespace dxvk {
         TEXTURE2D(AUTO_EXPOSURE_HALO_PRIMARY_SURFACE_FLAGS_INPUT)
         TEXTURE2D(AUTO_EXPOSURE_HALO_FOREGROUND_INPUT)
         RW_TEXTURE2D(AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT)
+        RW_TEXTURE1D(AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT)
       END_PARAMETER()
     };
 
@@ -82,10 +86,24 @@ namespace dxvk {
         RW_TEXTURE2D(AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT)
         RW_TEXTURE1D(AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT)
         RW_TEXTURE1D(AUTO_EXPOSURE_HALO_EXPOSURE_OUTPUT)
+        RW_TEXTURE1D(AUTO_EXPOSURE_HALO_OPEN_LIGHT_INPUT)
       END_PARAMETER()
     };
 
     PREWARM_SHADER_PIPELINE(AutoExposureHaloResolveShader);
+
+    class AutoExposureOpenLightShader : public ManagedShader {
+      SHADER_SOURCE(AutoExposureOpenLightShader, VK_SHADER_STAGE_COMPUTE_BIT, auto_exposure_open_light)
+
+      PUSH_CONSTANTS(ToneMappingOpenLightArgs)
+
+      BEGIN_PARAMETER()
+        COMMON_RAYTRACING_BINDINGS
+        RW_TEXTURE1D(AUTO_EXPOSURE_OPEN_LIGHT_OUTPUT)
+      END_PARAMETER()
+    };
+
+    PREWARM_SHADER_PIPELINE(AutoExposureOpenLightShader);
 
     // How much of the night compensation the game wants (__sky.nightCompensation, docs/RemixSkyAPI.md): 1 without
     // one. A game whose dim interiors are not meant to look like night sends 0 there.
@@ -99,6 +117,47 @@ namespace dxvk {
         }
       }
       return 1.0f;
+    }
+
+    // The exposure limits the game sets for the place the player is in (__sky.exposureRange, "low high" in stops). A
+    // game that never adapts to its rooms sends the same value twice, and a dark room stays dark.
+    bool gameExposureRange(float& low, float& high) {
+      std::string text;
+      if (!NumosWeather::gameSky() || !fork_game_state::GameStateStore::get().tryGet("__sky.exposureRange", text)) {
+        return false;
+      }
+      char* next = nullptr;
+      const float a = std::strtof(text.c_str(), &next);
+      if (next == text.c_str()) {
+        return false;
+      }
+      char* end = nullptr;
+      const float b = std::strtof(next, &end);
+      if (end == next || !std::isfinite(a) || !std::isfinite(b)) {
+        return false;
+      }
+      low = std::clamp(std::min(a, b), -24.0f, 24.0f);
+      high = std::clamp(std::max(a, b), -24.0f, 24.0f);
+      return true;
+    }
+
+    // __sky.openExposure = "share stops band" (docs/RemixSkyAPI.md): how far the exposure goes by the light on open
+    // ground instead of the picture. A share of 0 without a sky provider.
+    void gameOpenExposure(const numos::FrameOutputs* outputs, float& share, float& stops, float& band) {
+      share = stops = band = 0.0f;
+      std::string text;
+      if (outputs == nullptr || !(outputs->radianceScale > 0.0f) || !NumosWeather::gameSky() ||
+          !fork_game_state::GameStateStore::get().tryGet("__sky.openExposure", text)) {
+        return;
+      }
+      std::istringstream in(text);
+      float a = 0.0f, b = 0.0f, c = 0.0f;
+      if (!(in >> a >> b >> c) || !std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c)) {
+        return;
+      }
+      share = std::clamp(a, 0.0f, 1.0f);
+      stops = std::clamp(b, -8.0f, 8.0f);
+      band = std::clamp(c, 0.0f, 24.0f);
     }
   }
 
@@ -122,6 +181,9 @@ namespace dxvk {
       RemixGui::DragFloat("Center Weighting", &centreWeightObject(), 0.01f,  0.0f,   1.0f, "%.2f",    ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Exposure Floor",   &minEvObject(),        0.1f, -24.0f,   0.0f, "%.1f EV", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Exposure Ceiling", &maxEvObject(),        0.1f,   0.0f,  24.0f, "%.1f EV", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::DragFloat("Brightest Picture", &brightLimitObject(), 0.01f, 0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::SetTooltipToLastWidgetOnHover("How bright the picture may be on average, 0 to 4. Stops a dark roof or doorway from turning the "
+                                              "land outside white. About 0.3. 0 = no limit.");
       RemixGui::Checkbox("Meter Lighting (divide albedo out)", &demodulateAlbedoObject());
       RemixGui::Checkbox("Exclude View Model", &excludeViewModelObject());
       RemixGui::DragFloat("Saturated Light Weight", &saturatedLightWeightObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
@@ -205,6 +267,35 @@ namespace dxvk {
     m_haloState.view = device()->createImageView(m_haloState.image, viewInfo);
     ctx->changeImageLayout(m_haloState.image, VK_IMAGE_LAYOUT_GENERAL);
     m_haloResetState = true;
+
+    viewInfo.format = desc.format = VK_FORMAT_R32_SFLOAT;
+    viewInfo.usage = desc.usage = VK_IMAGE_USAGE_STORAGE_BIT;
+    m_openLight.image = device()->createImage(desc, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXRenderTarget, "autoexposure open light");
+    m_openLight.view = device()->createImageView(m_openLight.image, viewInfo);
+    ctx->changeImageLayout(m_openLight.image, VK_IMAGE_LAYOUT_GENERAL);
+  }
+
+  void DxvkAutoExposure::dispatchOpenLight(RtxContext& ctx, const Resources::RaytracingOutput& rtOutput) {
+    ScopedGpuProfileZone(&ctx, "Open Light");
+
+    ToneMappingOpenLightArgs args = {};
+    args.unitsPerMeter = RtxOptions::getMeterToWorldUnitScale();
+    const numos::FrameOutputs* outputs = device()->getCommon()->metaNumos().outputs();
+    const numos::EmittedLight& sun = outputs->lights[numos::FrameOutputs::kSunLight];
+    const float height = std::abs(RtxOptions::zUp() ? sun.direction.z : sun.direction.y);
+    if (sun.active && height > 0.0f) {
+      // An emitted light's direction is the way its light travels.
+      args.toSun = { -sun.direction.x, -sun.direction.y, -sun.direction.z };
+      const float angle = std::max(sun.halfAngle, 0.0005f);  // as RtxNumos::syncLights sends it
+      args.sunIrradiance = std::max(sun.radiance.x + sun.radiance.y + sun.radiance.z, 0.0f) / (3.0f * outputs->radianceScale) *
+                           3.14159265f * std::sin(angle) * std::sin(angle) * height;
+    }
+
+    ctx.bindCommonRayTracingResources(rtOutput);
+    ctx.pushConstants(0, sizeof(args), &args);
+    ctx.bindResourceView(AUTO_EXPOSURE_OPEN_LIGHT_OUTPUT, m_openLight.view, nullptr);
+    ctx.bindShader(VK_SHADER_STAGE_COMPUTE_BIT, AutoExposureOpenLightShader::getShader());
+    ctx.dispatch(1, 1, 1);
   }
 
   void DxvkAutoExposure::createHaloPartials(Rc<DxvkContext> ctx, uint32_t groupsX, uint32_t groupsY) {
@@ -285,6 +376,9 @@ namespace dxvk {
     args.target = target();
     args.minEv = minEv();
     args.maxEv = maxEv();
+    gameExposureRange(args.minEv, args.maxEv);
+    gameOpenExposure(device()->getCommon()->metaNumos().outputs(), args.openLightShare, args.openLightStops, args.openLightBand);
+    args.brightLimit = std::max(brightLimit(), 0.0f);
     args.primaryMissLinearViewZ = primaryDirectNrdArgs.missLinearViewZ;
     args.invPreExposure = PreExposure::inverse();
     args.pixelFloor = std::clamp(pixelFloor(), 1e-8f, 1.0f);
@@ -363,6 +457,10 @@ namespace dxvk {
       ++m_framesSincePreExposureStep;
     }
 
+    if (args.openLightShare > 0.0f) {
+      dispatchOpenLight(*rtxCtx, rtOutput);
+    }
+
     ctx->pushConstants(0, sizeof(args), &args);
 
     {
@@ -375,6 +473,7 @@ namespace dxvk {
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_PRIMARY_SURFACE_FLAGS_INPUT, rtOutput.m_primarySurfaceFlags.view, nullptr);
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_FOREGROUND_INPUT, rtOutput.m_atmosphereForeground.view, nullptr);
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT, m_haloPartials.view, nullptr);
+      ctx->bindResourceView(AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT, m_haloState.view, nullptr);
       ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, AutoExposureHaloMeterShader::getShader());
       ctx->dispatch(groups.width, groups.height, 1);
     }
@@ -385,6 +484,7 @@ namespace dxvk {
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT, m_haloPartials.view, nullptr);
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT, m_haloState.view, nullptr);
       ctx->bindResourceView(AUTO_EXPOSURE_HALO_EXPOSURE_OUTPUT, m_exposure.view, nullptr);
+      ctx->bindResourceView(AUTO_EXPOSURE_HALO_OPEN_LIGHT_INPUT, m_openLight.view, nullptr);
       ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, AutoExposureHaloResolveShader::getShader());
       ctx->dispatch(1, 1, 1);
     }
