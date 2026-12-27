@@ -31,9 +31,18 @@
 #include "../../test_utils.h"
 #include "../../../src/dxvk/rtx_render/rtx_materials.h"
 
+struct remixapi_Interface;
+
 namespace dxvk {
 
   Logger Logger::s_instance("test_surface_cutout.log");
+
+  // MSVC's linker can take an option's inline definition from rtx_remix_api.cpp.obj in libdxvk, which references
+  // this function. Its real definition is in the API frontend, which only the d3d9 DLL links, and this test never
+  // calls it.
+  namespace remix_api {
+    void fillDeviceEntries(remixapi_Interface&) { }
+  }
 
   namespace {
 
