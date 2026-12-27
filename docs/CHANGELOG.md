@@ -30,6 +30,10 @@ Entry format:
 
 ## 2026-12-27
 
+### Shorter stalls when a game first draws with a new shader
+World-space capture works out how a pixel shader uses its vertex colours at the shader's first draw, on the thread the game waits for. It evaluated the whole shader anew for each of thousands of samples, also for inputs the colour never reads. Those inputs are now ruled out first, and samples share one prepared evaluation. The answers are the same. It is preset-independent, because it is a pure performance fix.
+- Measured on a laptop processor over the 1007 shaders of one D3D9 game, with 4466 equal answers before and after: the longest vertex colour analysis went from 9.7 to 3.0 ms, the longest search for a weighted tint from 13.9 to 7.0 ms, and all of them together from 3.7 to 1.5 s.
+
 ### Weather changes no longer cost 15 to 22 ms per frame in the sky
 While one weather blended into the next, every small move of the cloud layer threw all cloud shadow map levels away, and any cloud field that changed baked the multiscattering table again, whole and on every frame. The levels are now kept and baked again in turn, the table is spread over eight frames, and its key holds only what its bake reads. A sudden cut to another weather is still baked in one frame. It is preset-independent, because it is a pure performance fix.
 - Measured: RTX 5080 Laptop in its quiet mode, 1920x1200 with DLSS Quality, a D3D9 game with a large mod list, sky work per frame during blends of about ten seconds (sum of the stages' medians): 15.0 to 22.6 ms before, 3.0 to 4.8 ms after; calm weather unchanged at 1.5 to 3.2 ms. A fast blend still bakes the table whole now and then, which costs 6 to 7 ms in that frame.
