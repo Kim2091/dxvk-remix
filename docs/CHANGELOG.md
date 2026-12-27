@@ -290,6 +290,11 @@ Displacement extras, particles along indirect rays and mixed ground are now comp
 - Commits: 1954ee1e7e7.
 - Docs: [ShaderVariants.md](ShaderVariants.md)
 
+### Leaf and grass cards whose normals point up
+Some games light their tree and grass cards like the ground: every vertex normal points up, at right angles to the card. Rounding decided for each triangle whether such a normal was turned upside down, so single triangles of a card came out dark. A normal at right angles to its triangle now stays as it is. The half of a far card that faces away from the light also shaded itself, because its shadow rays start on the viewer's side. The new option lets them start past the card.
+- Options: added `rtx.shadowRays.startFootprints` (default 0 = at the surface, as before; 1 is enough for such cards), in the developer menu with the other shadow ray options. Shadows inside one pixel are lost with it. It holds for direct light, not for indirect rays and not for RTXDI's own visibility rays.
+- Commits: the commit that adds this entry.
+
 ### Moving meshes are updated instead of built again
 Geometry with an opacity micromap cannot be updated, so swaying plants and people with cut out hair were built in full in every frame. Geometry whose vertices keep changing can go without a micromap. A skinned or captured object also keeps its geometry when only its material changes.
 - Options: added `rtx.opacityMicromap.changingGeometryFrames` (0).

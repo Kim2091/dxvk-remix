@@ -754,6 +754,10 @@ struct RaytraceArgs {
   // to none. Equal to psrMaxDistance = a hard border. Unused while psrMaxDistance is 0.
   float psrFadeStart;
 
+  // rtx.shadowRays.startFootprints: a direct shadow ray starts this many pixel footprints away from its surface, see
+  // traceVisibilityRay (visibility.slangh). 0 = at the surface.
+  float shadowRayStartFootprints;
+
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.
 };
