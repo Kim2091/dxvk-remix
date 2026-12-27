@@ -124,7 +124,7 @@ namespace dxvk {
 
       for (const bool statesRadius : { false, true }) {
         auto stage = pxr::UsdStage::CreateInMemory("test_light_data_dark_inside.usda");
-        pxr::UsdPrim prim = stage->OverridePrim(pxr::SdfPath("/RootNode/lights/light_1"));
+        pxr::UsdPrim prim = stage->OverridePrim(pxr::SdfPath("/RootNode/lights/light_394110F447DD8B96"));
         prim.CreateAttribute(pxr::TfToken("inputs:color"), pxr::SdfValueTypeNames->Color3f).Set(pxr::GfVec3f(1.0f, 0.5f, 0.25f));
         if (statesRadius) {
           prim.CreateAttribute(pxr::TfToken("inputs:radius"), pxr::SdfValueTypeNames->Float).Set(2.0f);
