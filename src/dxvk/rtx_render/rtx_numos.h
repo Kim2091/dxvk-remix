@@ -37,6 +37,7 @@ namespace numos {
 }
 
 struct RaytraceArgs;  // shared C++/Slang struct, global namespace
+struct SkyPaletteArgs;  // the same
 
 namespace dxvk {
 
@@ -94,9 +95,75 @@ namespace dxvk {
       "openings above the horizon stays. A game plugin can set it for interiors.",
       args.minValue = 0.0f, args.maxValue = 1.0f);
     RTX_OPTION("rtx.skyProvider", bool, visibleToCamera, true,
-      "Shows the sky where the camera looks past all geometry, directly or in a mirror, glass or water. Off: black, "
-      "while the sky still lights the scene. Many games draw no sky in rooms, and small gaps between their walls would "
-      "show it as bright lines. A game plugin can set it for interiors.");
+      "Shows the sky where the camera looks past all geometry, directly or in a mirror, glass or water. Off: black, or "
+      "the backdrop's colours (rtx.skyProvider.backdropZenith), while the sky still lights the scene. Many games draw no "
+      "sky in rooms, and small gaps between their walls would show it as bright lines. A game plugin can set it.");
+    RTX_OPTION("rtx.skyProvider", float, displayLimit, 0.0f,
+      "About the brightest the sky gets in the exposed picture, before tone mapping: the sky the camera sees, its clouds, the "
+      "haze, and their reflection in water and mirrors. A real sky at dusk is many times brighter than the land under it, "
+      "so an exposure for the land shows it white. Many games paint both at the same brightness; a game plugin can set this "
+      "by the hour. What is brighter still stands out a little, so clouds keep their shading. The strongest of red, green and blue counts, so "
+      "white clouds stay white beside a deep blue sky. The sun, the moons and the light "
+      "on the scene stay as they are. Range 0 to 16, 0 = no limit.");
+    RTX_OPTION_ARGS("rtx.skyProvider", float, displayLimitContrast, 0.25f,
+      "How much of its light and shade a sky far above rtx.skyProvider.displayLimit keeps, as a power, 0.25 to 0.9. At 0.25 a "
+      "closed ceiling of cloud comes out nearly even. Higher values show its darker and brighter parts; a sky four times over "
+      "the limit stays as bright as it was, a darker one gets darker. A game plugin can raise it under closed clouds.",
+      args.minValue = 0.25f, args.maxValue = 0.9f);
+    RTX_OPTION("rtx.skyProvider", float, displayLimitThinHaze, 0.0f,
+      "How much thin haze over surfaces follows rtx.skyProvider.displayLimit, 0 to 1. At 0 only haze that is itself brighter "
+      "than the limit gets darker: with a low limit, thin haze near the camera then looks too bright beside the darker sky. At "
+      "1 it gets darker by as much as a sky of its brightness. It also dims the glow of lamps in haze while a limit is set, so "
+      "a game plugin should use it by day only.");
+    RTX_OPTION("rtx.skyProvider", Vector3, displayGain, Vector3(1.0f, 1.0f, 1.0f),
+      "Multiplies the red, green and blue light of the sky the camera sees, its clouds, the haze, and their reflection in water "
+      "and mirrors, before rtx.skyProvider.displayLimit. The light on the scene, the sun and the moons stay as they are. A real "
+      "sky is a deeper violet blue than the ones many games paint; a game plugin can set the difference by the weather. Range 0 "
+      "to 16, 1 = as it is.");
+    RTX_OPTION("rtx.skyProvider", Vector3, displayFloor, Vector3(0.0f, 0.0f, 0.0f),
+      "The least the sky gets in the exposed picture, before tone mapping, as red, green and blue: the sky the camera sees, its "
+      "clouds, and their reflection in water and mirrors. A real sky long before dawn is black "
+      "beside a land bright enough to play in; many games paint it a dark blue. The sky never gets darker than about 70 % of "
+      "this colour, and clouds, stars and glows still stand out. The sun, the moons, the haze over the land and the light on the "
+      "scene stay as they are. A game plugin can set it by the hour and the weather. Range 0 to 16, 0 = off.");
+    RTX_OPTION("rtx.skyProvider", float, paletteAmount, 0.0f,
+      "How much the visible sky, its clouds and the haze take the colours of a game (rtx.skyProvider.palette*), 0 to 1. Their "
+      "shapes and their brightness stay the sky's own, only the hue changes, also in reflections. Many games give each weather "
+      "and hour one colour for the sky and another for its clouds, which one factor for all of it "
+      "(rtx.skyProvider.displayGain) cannot follow: a dusk may have dark grey clouds before an orange sky. The light on the "
+      "scene, the sun and the moons stay as they are. For a game plugin that reads the running weather. 0 = off.");
+    RTX_OPTION("rtx.skyProvider", Vector3, paletteZenith, Vector3(1.0f, 1.0f, 1.0f),
+      "The palette's display color (0 to 1) of the sky straight up. Only its hue counts, as in all colours of the palette.");
+    RTX_OPTION("rtx.skyProvider", Vector3, paletteMiddle, Vector3(1.0f, 1.0f, 1.0f),
+      "The palette's display color (0 to 1) of the sky 18 degrees above the horizon.");
+    RTX_OPTION("rtx.skyProvider", Vector3, paletteHorizon, Vector3(1.0f, 1.0f, 1.0f),
+      "The palette's display color (0 to 1) of the sky at the horizon.");
+    RTX_OPTION("rtx.skyProvider", Vector3, paletteClouds, Vector3(1.0f, 1.0f, 1.0f),
+      "The palette's display color (0 to 1) of the clouds.");
+    RTX_OPTION("rtx.skyProvider", Vector3, paletteHaze, Vector3(1.0f, 1.0f, 1.0f),
+      "The palette's display color (0 to 1) of the haze in front of the land. A negative value = the haze keeps its own colors, "
+      "for nights whose haze has the glow of lamps in it.");
+    RTX_OPTION("rtx.skyProvider", float, paletteCloudLimit, 1.0f,
+      "While the palette is on: the limit of closed clouds next to that of the sky beside them "
+      "(rtx.skyProvider.displayLimit). Below 1 the clouds are darker than the gaps between them, as many games paint them at "
+      "dusk. Range 0.01 to 16.");
+    RTX_OPTION("rtx.skyProvider", float, paletteCloudCover, 0.0f,
+      "How much of the sky the clouds cover, 0 to 1. Water and mirrors reflect the sky and its clouds as one, and take the "
+      "palette's colours in these shares.");
+    RTX_OPTION("rtx.skyProvider", Vector3, backdropZenith, Vector3(0.0f, 0.0f, 0.0f),
+      "While rtx.skyProvider.visibleToCamera is off: the display color (0 to 1) seen straight up in place of the sky. "
+      "For worlds whose sky is not an earthly one, set by a game plugin. Black by default. The exposure ignores it.");
+    RTX_OPTION("rtx.skyProvider", Vector3, backdropMiddle, Vector3(0.0f, 0.0f, 0.0f),
+      "While rtx.skyProvider.visibleToCamera is off: the display color (0 to 1) seen 18 degrees above the horizon.");
+    RTX_OPTION("rtx.skyProvider", Vector3, backdropHorizon, Vector3(0.0f, 0.0f, 0.0f),
+      "While rtx.skyProvider.visibleToCamera is off: the display color (0 to 1) seen at the horizon and below it.");
+    RTX_OPTION("rtx.skyProvider", float, backdropDisplayLevel, 1.0f,
+      "How bright a white backdrop is in the exposed picture, before tone mapping. Range 0 to 16.");
+    RTX_OPTION("rtx.skyProvider", float, backdropLayerDistanceMeters, 0.0f,
+      "While rtx.skyProvider.visibleToCamera is off: blended surfaces that glow (clouds, auroras) farther from the camera "
+      "than this belong to the backdrop. They show in their display colors at rtx.skyProvider.backdropDisplayLevel, whatever "
+      "the exposure, and neither the sun nor the sky lights them. For a game plugin that draws the game's own sky on a "
+      "shell around the camera. 0 = off.");
     RTX_OPTION("rtx.skyProvider", IndirectHaze, indirectHaze, IndirectHaze::Full,
       "How much of the v3 haze's fog the sky light gathered by indirect rays passes through. 0: Off, the indirect "
       "rays see the sky without fog. 1: Automatic, the fog fades out of the indirect sky light while the fog is thin "
@@ -181,6 +248,9 @@ namespace dxvk {
     float indirectHazeWeight() const { return m_indirectHazeWeight; }
     float indirectHazeFogDepth() const { return m_indirectHazeFogDepth; }
     numos::Renderer& renderer();
+
+    // rtx.skyProvider.palette* and displayLimitContrast as the shaders take them (RaytraceArgs::skyPalette).
+    static SkyPaletteArgs skyPalette();
 
     // The sky a frontend reads from the game itself (rtx.gameSky): the directions towards its sun and moon (engine
     // space), whether its moon is the night's light, and its clock. While set and rtx.atmosphere.timeCycleEnable is

@@ -9,6 +9,7 @@
 // divided out (cb.skyRadianceUnscale), so the path tracer sees physical radiance.
 
 #include "numos/host/numos_host.slangh"
+#include "rtx/utility/sky_display_limit.slangh"
 
 // True while the sky provider replaces the rasterized sky.
 bool skyProviderActive()
@@ -27,6 +28,30 @@ float skyProviderBelowHorizonShare(vec3 directionWorld)
   }
   const float down = -normalize(worldToAtmosphereYUp(directionWorld, cb.isZUp != 0, skyArgs.flipUpAxis != 0u)).y;
   return lerp(1.0f, cb.skyBelowHorizonLight, smoothstep(0.0f, 0.1f, down));
+}
+
+// Returns the height of a direction above the horizon, in degrees.
+float skyProviderHeight(vec3 directionWorld)
+{
+  const float up = normalize(worldToAtmosphereYUp(directionWorld, cb.isZUp != 0, skyArgs.flipUpAxis != 0u)).y;
+  return degrees(asin(clamp(up, -1.0f, 1.0f)));
+}
+
+// Returns what a camera, mirror or water ray that left the scene sees while rtx.skyProvider.visibleToCamera is off:
+// black, or the backdrop's three colours, blended in gamma space by the height above the horizon. The horizon's colour
+// ends at 17.5 degrees, the zenith's begins at 18.5. The two curves are fitted to a common sky dome's.
+vec3 skyBackdrop(vec3 directionWorld)
+{
+  if (cb.skyBackdropRadiance <= 0.0f)
+  {
+    return vec3(0.0f);
+  }
+  const float height = skyProviderHeight(directionWorld);
+  const float horizon = saturate((17.5f - height) / 15.0f);
+  const float zenith = 1.0f - pow(1.0f - saturate((height - 18.5f) / 71.5f), 3.3f);
+  const vec3 color = cb.skyBackdropMiddle * (1.0f - horizon - zenith)
+                   + cb.skyBackdropHorizon * horizon + cb.skyBackdropZenith * zenith;
+  return gammaToLinear(color) * cb.skyBackdropRadiance;
 }
 
 // Returns the radiance of the sky along a ray that left the scene. Camera rays (isPrimaryRay) get the sky

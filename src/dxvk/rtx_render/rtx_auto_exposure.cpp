@@ -314,7 +314,9 @@ namespace dxvk {
       args.excludeGlowBeforeSky = 0u;
       args.glowUnitsPerKm = 0.0f;
     } else {
-      args.skyWeightMax = std::clamp(skyWeightMax(), 0.0f, 1.0f);
+      // The backdrop shown in place of the sky (rtx.skyProvider.visibleToCamera) follows the exposure, so it cannot set it.
+      const bool backdrop = RtxOptions::skyMode() == SkyMode::Numos && !RtxNumos::visibleToCamera();
+      args.skyWeightMax = backdrop ? 0.0f : std::clamp(skyWeightMax(), 0.0f, 1.0f);
       args.skyLumLow = std::max(skyLumLow(), 0.0f);
       args.skyLumHigh = std::max(skyLumHigh(), 0.0f);
       args.meanFloor = std::exp2(std::clamp(meanFloorEv(), -24.0f, 8.0f));

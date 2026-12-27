@@ -48,6 +48,12 @@ Many engines lay snow, moss, dust or sand on a mesh in the shader, wherever the 
 - Commits: the commit that adds this entry.
 - Docs: [RemixApi.md](RemixApi.md)
 
+### A game can set the look of the visible sky
+A real sky at dusk is many times brighter than the land under it, and an exposure for the land shows it white. Long before dawn it is black. A game paints both as it likes. Settings under `rtx.skyProvider` now shape the picture of the sky, its clouds, the haze and their reflections: a brightness limit and a floor, color factors, the game's own colors for the sky and its clouds, and a backdrop of three colors in place of the sky for other worlds. The light on the scene does not change. Everything is off by default.
+- Options: `rtx.skyProvider.displayLimit` (0), `displayLimitContrast` (0.25), `displayLimitThinHaze` (0), `displayGain` (1, 1, 1), `displayFloor` (0, 0, 0), `paletteAmount` (0), `paletteZenith`, `paletteMiddle`, `paletteHorizon`, `paletteClouds`, `paletteHaze`, `paletteCloudLimit` (1), `paletteCloudCover` (0), `backdropZenith`, `backdropMiddle`, `backdropHorizon` (black), `backdropDisplayLevel` (1), `backdropLayerDistanceMeters` (0).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "The look of the visible sky"
+
 ### Rooms: light without a source, dark gaps, and no sky light from below
 Games light their rooms with a light that has no source, a colour per direction that reaches everything. A path traced room had only its lamps, so it stayed darker than the game's. A game can now give that light (`rtx.roomLight`). It arrives over the indirect rays, only as far as they see free space, so corners and undersides stay dark, and fog, smoke and blended surfaces get it too. Two more settings are for rooms with small gaps between their walls: the sky behind them can stay black to the camera while it still lights the scene, and the sky's light from below the horizon, which stands for the ground outdoors, can be taken away. All three are off by default.
 - Options: `rtx.roomLight.strength` (0), `rtx.roomLight.reach` (0 = 1.5 metres), `rtx.roomLight.posX` to `negZ` (black), `rtx.skyProvider.visibleToCamera` (True), `rtx.skyProvider.belowHorizonLight` (1).

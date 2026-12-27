@@ -2481,10 +2481,16 @@ void geometryResolverVertex(
       // A primary view ray gets the sky without clouds and without the sun and moon disks.
       // The composite (composite.comp.slang) adds the clouds after the post-depth sky pass,
       // and adds the disks (applySkyDisks) under the attenuation stored below and under the screen clouds.
-      skyRadiance = skyProviderRadiance(ray.direction, geometryResolverState.pixelCoordinate,
-                                        /*isPrimaryRay=*/ true, /*applySkyIndirectScale=*/ false,
-                                        NUMOS_SKY_DISKS_NONE)
-                  * float(cb.skyVisibleToCamera);
+      if (cb.skyVisibleToCamera != 0)
+      {
+        skyRadiance = skyProviderRadiance(ray.direction, geometryResolverState.pixelCoordinate,
+                                          /*isPrimaryRay=*/ true, /*applySkyIndirectScale=*/ false,
+                                          NUMOS_SKY_DISKS_NONE);
+      }
+      else
+      {
+        skyRadiance = skyBackdrop(ray.direction);
+      }
     }
     else if (!geometryResolverState.directionAltered)
     {
@@ -3159,11 +3165,20 @@ void geometryPSRResolverVertex(
       // along it and it carries the disks, behind the cloud dome in their direction.
       // The haze between the last PSR surface and the sky is added here, the haze in front of the
       // first one in the composite.
-      skyRadiance = skyProviderRadiance(ray.direction, geometryPSRResolverState.pixelCoordinate,
-                                        /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
-                                        NUMOS_SKY_DISKS_ALL);
-      skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f)
-                  * float(cb.skyVisibleToCamera);
+      if (cb.skyVisibleToCamera != 0)
+      {
+        skyRadiance = skyProviderRadiance(ray.direction, geometryPSRResolverState.pixelCoordinate,
+                                          /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
+                                          NUMOS_SKY_DISKS_ALL);
+        skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f);
+        // Water and mirrors show the sky as bright as the composite does.
+        skyRadiance = skyDisplayLimitWithDisks(skyRadiance, cb.skyDisplayGain, cb.skyDisplayFloor, cb.skyDisplayLimit,
+                                               cb.skyPalette, skyProviderHeight(ray.direction));
+      }
+      else
+      {
+        skyRadiance = skyBackdrop(ray.direction);
+      }
     }
     else
     {

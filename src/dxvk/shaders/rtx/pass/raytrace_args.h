@@ -38,6 +38,7 @@
 #include "rtx/pass/volume_args.h"
 #include "rtx/pass/material_args.h"
 #include "rtx/pass/view_distance_args.h"
+#include "rtx/pass/sky_palette_args.h"
 #include "rtx/concept/light/light_types.h"
 #include "rtx/concept/surface/surface_shared.h"
 #include "rtx/algorithm/nee_cache_data.h"
@@ -216,6 +217,7 @@ struct RaytraceArgs {
   EyeArgs eyeArgs;
   ViewModelArgs viewModelArgs;
   ShadowTerminatorArgs shadowTerminatorArgs;
+  SkyPaletteArgs skyPalette;  // rtx.skyProvider.palette* and displayLimitContrast
 
   Camera renderTargetCamera;
 
@@ -784,8 +786,23 @@ struct RaytraceArgs {
 
   // rtx.skyProvider.belowHorizonLight, see skyProviderBelowHorizonShare (sky_provider.slangh). 1 = all of it.
   float skyBelowHorizonLight;
-  // rtx.skyProvider.visibleToCamera: 0 = a camera ray that leaves the scene sees black, not the sky.
+  // rtx.skyProvider.visibleToCamera: 0 = a camera ray that leaves the scene sees the backdrop, not the sky.
   uint skyVisibleToCamera;
+  // rtx.skyProvider.displayGain: multiplies the sky the camera sees, before its limit (sky_display_limit.slangh). 1 = as it is.
+  vec3 skyDisplayGain;
+  // rtx.skyProvider.displayLimit and displayFloor as radiances of this frame (skyDisplayLimited, skyDisplayLifted). 0 = none.
+  float skyDisplayLimit;
+  vec3 skyDisplayFloor;
+  // rtx.skyProvider.backdrop*: the colours of the backdrop (gamma space, 0 to 1), and the radiance of its white with the
+  // pre-exposure in it (0 = black).
+  float skyBackdropRadiance;
+  vec3 skyBackdropZenith;
+  vec3 skyBackdropMiddle;
+  vec3 skyBackdropHorizon;
+  // rtx.skyProvider.backdropLayerDistanceMeters in world units, 0 = off or the sky is shown: blended emitters farther from
+  // the camera are layers of the backdrop, their emission is multiplied by skyBackdropLayerGain.
+  float skyBackdropLayerDistance;
+  float skyBackdropLayerGain;
 
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.

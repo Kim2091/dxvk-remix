@@ -789,8 +789,64 @@ namespace dxvk {
         RemixGui::SetTooltipToLastWidgetOnHover("The sky's light from below the horizon. Outdoors it stands for the ground. "
                                                 "Set it to 0 in rooms whose floors have gaps at the walls.");
         RemixGui::Checkbox("Show the Sky Behind Gaps###rtx.skyProvider.visibleToCamera", &RtxNumos::visibleToCameraObject());
-        RemixGui::SetTooltipToLastWidgetOnHover("Off shows black where the camera looks past all geometry, as in rooms whose "
-                                                "walls have small gaps. The sky still lights the scene.");
+        RemixGui::SetTooltipToLastWidgetOnHover("Off shows the colors below where the camera looks past all geometry, as in rooms "
+                                                "whose walls have small gaps. The sky still lights the scene.");
+        ImGui::BeginDisabled(RtxNumos::visibleToCamera());
+        RemixGui::ColorEdit3("Color Straight Up###rtx.skyProvider.backdropZenith", &RtxNumos::backdropZenithObject());
+        RemixGui::ColorEdit3("Color Above the Horizon###rtx.skyProvider.backdropMiddle", &RtxNumos::backdropMiddleObject());
+        RemixGui::ColorEdit3("Color at the Horizon###rtx.skyProvider.backdropHorizon", &RtxNumos::backdropHorizonObject());
+        RemixGui::DragFloat("Brightness of the Colors###rtx.skyProvider.backdropDisplayLevel",
+                            &RtxNumos::backdropDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Glowing Layers Belong to It From (m)###rtx.skyProvider.backdropLayerDistanceMeters",
+                            &RtxNumos::backdropLayerDistanceMetersObject(), 10.0f, 0.0f, 100000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Clouds and auroras a game draws itself, farther away than this, keep their own "
+                                                "colors at any exposure. 0 turns it off.");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(!RtxNumos::visibleToCamera());
+        RemixGui::DragFloat("Brightest Sky###rtx.skyProvider.displayLimit",
+                            &RtxNumos::displayLimitObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Keeps the sky, its clouds and the haze from getting brighter than this in the "
+                                                "picture, so a dusk sky does not turn white. The light on the scene stays the "
+                                                "same. 0 turns it off.");
+        ImGui::BeginDisabled(!(RtxNumos::displayLimit() > 0.0f));
+        RemixGui::DragFloat("Contrast Above It###rtx.skyProvider.displayLimitContrast",
+                            &RtxNumos::displayLimitContrastObject(), 0.01f, 0.25f, 0.9f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How much light and shade the sky and its clouds keep above that brightness. Low "
+                                                "values make a closed ceiling of cloud nearly even.");
+        RemixGui::DragFloat("Thin Haze Follows It###rtx.skyProvider.displayLimitThinHaze",
+                            &RtxNumos::displayLimitThinHazeObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Makes thin haze near the camera darker by as much as the sky. At 0 it keeps its "
+                                                "brightness and looks too strong beside a darker sky.");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat3("Color of the Visible Sky###rtx.skyProvider.displayGain", &RtxNumos::displayGainObject(), 0.01f,
+                             0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Multiplies the red, green and blue of the sky you see, its clouds and the haze. "
+                                                "The light on the scene stays the same. 1 leaves the sky as it is.");
+        RemixGui::DragFloat3("Darkest Sky###rtx.skyProvider.displayFloor", &RtxNumos::displayFloorObject(), 0.001f,
+                             0.0f, 16.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The red, green and blue the sky keeps at least in the picture, so a night or an "
+                                                "early morning does not turn black. The light on the scene stays the same. 0 turns "
+                                                "it off.");
+        RemixGui::DragFloat("Colors of the Game###rtx.skyProvider.paletteAmount", &RtxNumos::paletteAmountObject(), 0.01f, 0.0f,
+                            1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Gives the sky, its clouds and the haze the colors below. Their shapes and their "
+                                                "brightness stay the same. 0 turns it off.");
+        ImGui::BeginDisabled(!(RtxNumos::paletteAmount() > 0.0f));
+        RemixGui::ColorEdit3("Straight Up###rtx.skyProvider.paletteZenith", &RtxNumos::paletteZenithObject());
+        RemixGui::ColorEdit3("Low in the Sky###rtx.skyProvider.paletteMiddle", &RtxNumos::paletteMiddleObject());
+        RemixGui::ColorEdit3("At the Horizon###rtx.skyProvider.paletteHorizon", &RtxNumos::paletteHorizonObject());
+        RemixGui::ColorEdit3("Clouds###rtx.skyProvider.paletteClouds", &RtxNumos::paletteCloudsObject());
+        RemixGui::ColorEdit3("Haze###rtx.skyProvider.paletteHaze", &RtxNumos::paletteHazeObject());
+        RemixGui::DragFloat("Brightest Clouds###rtx.skyProvider.paletteCloudLimit", &RtxNumos::paletteCloudLimitObject(), 0.01f,
+                            0.01f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How bright closed clouds may get next to the brightest sky. Below 1 they are darker "
+                                                "than the gaps between them.");
+        RemixGui::DragFloat("Clouds in Reflections###rtx.skyProvider.paletteCloudCover", &RtxNumos::paletteCloudCoverObject(), 0.01f,
+                            0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How much of the sky the clouds cover. Water and mirrors show the colors of sky and "
+                                                "clouds in these shares.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
         g_indirectHazeCombo.getKey(&RtxNumos::indirectHazeObject());
         ImGui::BeginDisabled(RtxNumos::indirectHaze() != IndirectHaze::Automatic);
         RemixGui::DragFloat("Fog Depth for Bounced Sky Light###rtx.skyProvider.indirectHazeMinFogDepth",

@@ -1,0 +1,118 @@
+/*
+* Copyright (c) 2026, Remix Plus contributors.
+*
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in
+* all copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+* DEALINGS IN THE SOFTWARE.
+*/
+#pragma once
+
+#include "rtx/pass/sky_palette_args.h"
+
+// rtx.skyProvider.displayLimit: how bright the sky the player sees may get. `limit` is that brightness as a radiance of
+// this frame (level / exposure x pre-exposure), 0 = no limit.
+
+// Above the limit the brightness still rises, with a power of what it was (SkyPaletteArgs::limitRise). At 0.25 a cloud 16
+// times brighter than the sky beside it stays twice as bright. A hard limit made every cloud at dusk one flat patch. With a
+// higher power the bend begins lower (limitBend), so a sky four times over the limit stays as bright as it is at 0.25.
+// The share of its colour that a sky far above the limit loses, as bright light does on film.
+static const float kSkyDisplayFade = 0.3f;
+
+float skyDisplayLuminance(vec3 radiance)
+{
+  return dot(radiance, vec3(0.2126f, 0.7152f, 0.0722f));
+}
+
+// What is held to the limit: the strongest channel, not the luminance. A deep blue sky has little luminance for its blue. With
+// both held to one luminance, a white cloud got less blue than the sky beside it and looked brown or pink.
+float skyDisplayStrength(vec3 radiance)
+{
+  return max(radiance.r, max(radiance.g, radiance.b));
+}
+
+// The radiance as it is shown: unchanged far below the limit, with a soft bend at it (0.88 at the limit itself).
+vec3 skyDisplayLimited(vec3 radiance, float limit, SkyPaletteArgs palette)
+{
+  const float luminance = skyDisplayLuminance(radiance);
+  if (limit <= 0.0f || !(luminance > 0.0f))
+  {
+    return radiance;
+  }
+  const float r = min(skyDisplayStrength(radiance) / limit, 1e6f);
+  const float bend = r / max(palette.limitBend, 1e-3f);
+  const float scale = pow(1.0f + bend * bend * bend * bend, -0.25f * (1.0f - palette.limitRise));
+  return lerp(radiance, vec3(luminance), kSkyDisplayFade * r / (r + 30.0f)) * scale;
+}
+
+// rtx.skyProvider.displayFloor: the least the sky shows, a colour as a radiance of this frame like the limit, 0 = none. What
+// is far below it comes out at kSkyDisplayFloorShare of it, what is as bright gets a fifth of it on top, and what is far
+// brighter keeps its light. So clouds, stars and glows still stand out from a sky that would be black. It goes on after the
+// limit, which would take it away again.
+static const float kSkyDisplayFloorShare = 0.7f;
+
+vec3 skyDisplayLifted(vec3 radiance, vec3 darkest)
+{
+  const float level = skyDisplayStrength(darkest);
+  if (!(level > 0.0f))
+  {
+    return radiance;
+  }
+  const float s = min(max(skyDisplayStrength(radiance), 0.0f) / level, 1e4f);
+  const float lifted = sqrt(kSkyDisplayFloorShare * kSkyDisplayFloorShare + s * s);
+  return radiance + darkest * max(lifted - s, 0.0f);
+}
+
+// rtx.skyProvider.palette*: the radiance in a colour of the palette, as strong as it was. amount: SkyPaletteArgs::amount.
+vec3 skyPaletteColored(vec3 radiance, vec3 color, float amount)
+{
+  return lerp(radiance, color * skyDisplayStrength(radiance), amount);
+}
+
+// The palette's colour of the sky without clouds. height: degrees above the horizon. The curves are those of the backdrop
+// (skyBackdrop in sky_provider.slangh).
+vec3 skyPaletteAt(SkyPaletteArgs palette, float height)
+{
+  const float horizon = saturate((17.5f - height) / 15.0f);
+  const float zenith = 1.0f - pow(1.0f - saturate((height - 18.5f) / 71.5f), 3.3f);
+  return palette.middle * (1.0f - horizon - zenith) + palette.horizon * horizon + palette.zenith * zenith;
+}
+
+// The limit where the clouds hide this share of the sky.
+float skyPaletteLimit(SkyPaletteArgs palette, float limit, float clouds)
+{
+  return limit * lerp(1.0f, palette.cloudLimit, palette.amount * saturate(clouds));
+}
+
+// For a sky that already holds the disks of the sun and the moons (reflections): what is a thousand times brighter than the
+// limit is a disk, and stays. gain: rtx.skyProvider.displayGain, for the sky alone; without a limit the disks cannot be told
+// from it and take it too. darkest: rtx.skyProvider.displayFloor. Its clouds are in it too, so palette's colour for this height
+// takes their share from how much of the sky they cover.
+vec3 skyDisplayLimitWithDisks(vec3 radiance, vec3 gain, vec3 darkest, float limit, SkyPaletteArgs palette, float height)
+{
+  const float luminance = skyDisplayLuminance(radiance);
+  vec3 sky = radiance * gain;
+  if (palette.amount > 0.0f)
+  {
+    sky = skyPaletteColored(sky, lerp(skyPaletteAt(palette, height), palette.clouds, palette.cloudCover), palette.amount);
+  }
+  const vec3 shown = skyDisplayLifted(skyDisplayLimited(sky, skyPaletteLimit(palette, limit, palette.cloudCover), palette), darkest);
+  if (limit <= 0.0f || !(luminance > 0.0f))
+  {
+    return shown;
+  }
+  return shown + radiance * max(1.0f - 1000.0f * limit / luminance, 0.0f);
+}

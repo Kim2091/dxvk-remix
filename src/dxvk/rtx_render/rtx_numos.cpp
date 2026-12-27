@@ -560,6 +560,30 @@ namespace dxvk {
     ctx.generateMipmaps(m_impl->shapingAtlas.view, VK_FILTER_LINEAR);
   }
 
+  SkyPaletteArgs RtxNumos::skyPalette() {
+    const auto unit = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
+    // Display colours, in linear light with a strongest channel of 1. Black has no hue: white then.
+    const auto hue = [&unit](const Vector3& color) {
+      const float r = std::pow(unit(color.x), 2.2f), g = std::pow(unit(color.y), 2.2f), b = std::pow(unit(color.z), 2.2f);
+      const float top = std::max({ r, g, b });
+      return top > 1e-6f ? vec3(r / top, g / top, b / top) : vec3(1.0f, 1.0f, 1.0f);
+    };
+    SkyPaletteArgs args = {};
+    args.amount = visibleToCamera() ? unit(paletteAmount()) : 0.0f;
+    args.zenith = hue(paletteZenith());
+    args.middle = hue(paletteMiddle());
+    args.horizon = hue(paletteHorizon());
+    args.clouds = hue(paletteClouds());
+    args.haze = paletteHaze().x < 0.0f ? vec3(-1.0f, -1.0f, -1.0f) : hue(paletteHaze());
+    args.cloudLimit = std::isfinite(paletteCloudLimit()) ? std::clamp(paletteCloudLimit(), 0.01f, 16.0f) : 1.0f;
+    args.cloudCover = unit(paletteCloudCover());
+    // A sky four times over the limit is as bright at every contrast.
+    constexpr float kLeastRise = 0.25f, kKept = 4.0f;
+    args.limitRise = std::isfinite(displayLimitContrast()) ? std::clamp(displayLimitContrast(), kLeastRise, 0.9f) : kLeastRise;
+    args.limitBend = std::pow(kKept, (kLeastRise - args.limitRise) / (1.0f - args.limitRise));
+    return args;
+  }
+
   void RtxNumos::beginFrame(RtxContext& ctx, RaytraceArgs& constants) {
     constants.skyRadianceUnscale = 1.0f;
     constants.skyArgsProbe = 0u;
@@ -569,6 +593,31 @@ namespace dxvk {
 
     constants.skyBelowHorizonLight = std::clamp(belowHorizonLight(), 0.0f, 1.0f);
     constants.skyVisibleToCamera = visibleToCamera() ? 1u : 0u;
+    {
+      const auto gain = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 16.0f) : 1.0f; };
+      const Vector3 display = displayGain();
+      constants.skyDisplayGain = vec3(gain(display.x), gain(display.y), gain(display.z));
+      constants.skyPalette = skyPalette();
+      // The limit, the floor and the backdrop's white sit at a level of the picture, whatever the exposure is.
+      const float exposure = PreExposure::trackedExposure();
+      const float toRadiance = std::isfinite(exposure) && exposure > 0.0f ? PreExposure::get() / exposure : 0.0f;
+      const auto level = [toRadiance](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 16.0f) * toRadiance : 0.0f; };
+      const auto toShader = [](const Vector3& c) { return vec3(c.x, c.y, c.z); };
+      const Vector3 darkest = displayFloor();
+      constants.skyDisplayLimit = visibleToCamera() ? level(displayLimit()) : 0.0f;
+      constants.skyDisplayFloor = visibleToCamera() ? vec3(level(darkest.x), level(darkest.y), level(darkest.z)) : vec3(0.0f, 0.0f, 0.0f);
+      constants.skyBackdropZenith = toShader(backdropZenith());
+      constants.skyBackdropMiddle = toShader(backdropMiddle());
+      constants.skyBackdropHorizon = toShader(backdropHorizon());
+      constants.skyBackdropRadiance = visibleToCamera() ? 0.0f : level(backdropDisplayLevel());
+      // An emitter of intensity 1 has the radiance emissiveScale x the pre-exposure. The layers belong to the backdrop, which
+      // only the sky provider shows.
+      const float emitter = RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale() * PreExposure::get();
+      const bool layers = RtxOptions::skyMode() == SkyMode::Numos && constants.skyBackdropRadiance > 0.0f && emitter > 0.0f;
+      constants.skyBackdropLayerDistance = layers
+        ? std::max(backdropLayerDistanceMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale() : 0.0f;
+      constants.skyBackdropLayerGain = layers ? std::min(constants.skyBackdropRadiance / emitter, 16777216.0f) : 1.0f;
+    }
     constants.indirectHazeWeight = 1.0f;
     if (!m_argsCleared) {
       ctx.clearBuffer(m_argsBuffer, 0, m_argsBuffer->info().size, 0);

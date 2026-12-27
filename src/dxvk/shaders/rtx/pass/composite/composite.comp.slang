@@ -101,6 +101,7 @@
 #define NUMOS_HAZE_V3 0  // leaves the v3 haze out of NUMOS's helpers (haze_v3.slangh)
 #endif
 #include "numos/host/numos_host.slangh"
+#include "rtx/utility/sky_display_limit.slangh"
 
 static const bool kSkyProvider = COMPOSITE_SKY_PROVIDER != 0;
 // Whether the variant holds the v3 haze.
@@ -794,6 +795,65 @@ void storeHazeDebugView(uint2 pixelCoordinate, vec3 inScatter, vec3 transmittanc
 }
 #endif
 
+// The share of the pixel that a layer's sky and air have, never zero, so that they can be divided by it.
+vec3 skyLayerThroughput(vec3 throughput)
+{
+  return clamp(throughput, vec3(1e-3f), vec3(1.0f));
+}
+
+// What applySkyDisks added to this pixel, in Remix's radiance units.
+static vec3 gSkyDisks = vec3(0.0f);
+
+// rtx.skyProvider.displayLimit: keeps what the sky and the air add to a pixel (the sky itself, its clouds and the haze in
+// front of a surface) near cb.skyDisplayLimit. The disks of the sun and the moons stay as they are.
+// Every surface's haze takes the same limit, so distant mountains do not glow before a darker sky. A thin haze stays under
+// that limit however bright it is, though, and keeps its light while the sky beside it loses most of its own:
+// cb.skyDisplayLimitThinHaze limits it by its own share of the picture instead, as if it were cut out of the limited sky.
+// cb.skyDisplayGain (rtx.skyProvider.displayGain) colours what the sky and the air add, before the limit and without one.
+// cb.skyDisplayFloor (rtx.skyProvider.displayFloor) is the least the sky itself shows, not the haze before a surface.
+// cb.skyPalette (rtx.skyProvider.palette*) gives the sky, its clouds and the haze each a colour of the host's, after the gain.
+// transmittance: what the air left of the radiance that came in. All radiances in the same units as the limit.
+// throughput: how much of the pixel this layer is, the weight its air has already (skyLayerThroughput). The limit goes by the
+// air's own brightness: taken after the weight, a thin layer in bright mist kept nearly the light of a whole pixel of mist, and
+// the pixel's layers together were up to twice as bright as the mist beside them.
+void applySkyDisplayLimit(uint2 pixelCoordinate, bool primaryMiss, vec3 radianceIn, vec4 cloudOverPixel, vec3 transmittance,
+                          vec3 throughput, inout vec3 radianceOutput)
+{
+#if COMPOSITE_SKY_PROVIDER
+  if (cb.skyDisplayLimit <= 0.0f && all(cb.skyDisplayGain == vec3(1.0f)) && all(cb.skyDisplayFloor <= vec3(0.0f))
+      && cb.skyPalette.amount <= 0.0f)
+  {
+    return;
+  }
+  const vec3 kept = primaryMiss ? gSkyDisks * (1.0f - saturate(cloudOverPixel.a)) : radianceIn - cloudOverPixel.rgb;
+  const vec3 added = max(radianceOutput - kept * transmittance, vec3(0.0f));
+  const float share = primaryMiss ? 1.0f : 1.0f - saturate(calcBt709Luminance(transmittance));
+  float limit = cb.skyDisplayLimit * max(lerp(1.0f, share, cb.skyDisplayLimitThinHaze), 1e-4f);
+  const vec3 weight = skyLayerThroughput(throughput);
+  vec3 light = added / weight * cb.skyDisplayGain;
+  if (cb.skyPalette.amount > 0.0f)
+  {
+    if (primaryMiss)
+    {
+      const vec3 direction = cameraPixelCoordinateToDirection(cb.camera, pixelCoordinate).worldDirection;
+      const float up = normalize(worldToAtmosphereYUp(direction, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u)).y;
+      const vec3 sky = skyPaletteAt(cb.skyPalette, degrees(asin(clamp(up, -1.0f, 1.0f))));
+      const vec3 clouds = clamp(cloudOverPixel.rgb * transmittance, vec3(0.0f), added) / weight * cb.skyDisplayGain;
+      light = skyPaletteColored(light - clouds, sky, cb.skyPalette.amount)
+            + skyPaletteColored(clouds, cb.skyPalette.clouds, cb.skyPalette.amount);
+      limit = skyPaletteLimit(cb.skyPalette, limit, cloudOverPixel.a);
+    }
+    else
+    {
+      // A negative colour: the haze keeps its own (rtx.skyProvider.paletteHaze).
+      light = skyPaletteColored(light, cb.skyPalette.haze, cb.skyPalette.haze.x < 0.0f ? 0.0f : cb.skyPalette.amount);
+    }
+  }
+  const vec3 shown = skyDisplayLimited(light, limit, cb.skyPalette);
+  radianceOutput += (primaryMiss ? skyDisplayLifted(shown, cb.skyDisplayFloor) : shown) * weight - added;
+#endif
+}
+
 // The air between the camera and a surface at viewDistance (world units), or the sky on a primary
 // miss. radianceThroughput weights the in-scatter.
 // It is skipped while the camera is under water (cb.skyCameraInMedium), where the path tracer's medium
@@ -843,6 +903,9 @@ void applyAerialPerspective(
       gHazeCheck.skyInput = skyInput;
     }
     radianceOutput /= scale;
+    applySkyDisplayLimit(pixelCoordinate, primaryMiss, skyInput / scale, vec4(cloudOverPixel.rgb / scale, cloudOverPixel.a),
+      transmittance, radianceThroughput, radianceOutput);
+    // After the limit: the meter takes out what the picture holds.
     if (gHazePrimaryLayer && !primaryMiss)
     {
       gMeterHaze = max(radianceOutput - (skyInput - cloudOverPixel.rgb) / scale * transmittance, vec3(0.0f));
@@ -874,6 +937,12 @@ void applyAerialPerspective(
     cloudOverPixel, radianceOutput);
 #endif
   radianceOutput /= scale;
+  // The older haze does not report its transmittance, so only the sky itself takes the limit.
+  if (primaryMiss)
+  {
+    applySkyDisplayLimit(pixelCoordinate, true, vec3(0.0f), vec4(cloudOverPixel.rgb / scale, cloudOverPixel.a), vec3(1.0f),
+      radianceThroughput, radianceOutput);
+  }
 #endif
 }
 
@@ -992,7 +1061,8 @@ void applySkyDisks(bool primaryMiss, bool performedPSR, vec3 directionWorld, vec
   {
     return;
   }
-  radianceOutput += numosSkyDisks(directionWorld, skyArgs, skyArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
+  gSkyDisks = numosSkyDisks(directionWorld, skyArgs, skyArgs.isZUp != 0u) * radianceThroughput / cb.skyRadianceScale;
+  radianceOutput += gSkyDisks;
 #endif
 }
 

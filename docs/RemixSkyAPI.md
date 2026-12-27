@@ -227,12 +227,32 @@ player enters a room, for example through `SetConfigVariable` or a config layer,
   it does not add up, and the radiance caches do not hold it. A mirror shows the surfaces behind it in this light, and
   smoke and blended surfaces get the mean of the six sides. Fog does not weaken it.
 - `rtx.skyProvider.visibleToCamera` off: a camera ray that leaves the scene, directly or in a mirror, glass or water,
-  sees black instead of the sky, its clouds and its air. The sky still lights the room through windows and gaps.
+  sees black, or the backdrop's colors ([below](#the-look-of-the-visible-sky)), instead of the sky, its clouds and its
+  air. The sky still lights the room through windows and gaps.
 - `rtx.skyProvider.belowHorizonLight` (0 to 1) scales the sky's radiance below the horizon, faded in over the first 6
   degrees. Outdoors that part stands for the light of the ground. In a room it comes in through the gaps between floor and
   walls and lights the foot of the walls.
 
 The two `rtx.skyProvider` settings act on the sky of `rtx.skyMode` 1 (NUMOS), not on a dome light or a rasterized sky.
+
+## The look of the visible sky
+
+A real sky at dusk is many times brighter than the land under it, long before dawn it is black, and its colors are not
+those a game paints. These settings change the picture of the sky only: the sky the camera sees, its clouds, the haze,
+and their reflection in water and mirrors. The light on the scene, the sun and the moons stay as they are. All are off
+by default, and a host sets them by the hour and the weather. They act on the sky of `rtx.skyMode` 1 (NUMOS).
+
+| Setting | What it does |
+| :-- | :-- |
+| `rtx.skyProvider.displayGain` | Red, green and blue factors on the visible sky, its clouds and the haze, before the limit. |
+| `rtx.skyProvider.displayLimit` | About the brightest the sky gets in the exposed picture, before tone mapping. The strongest channel counts, with a soft bend, so clouds keep their shading. Haze in front of a surface takes the same limit under the v3 haze. 0 = none. |
+| `rtx.skyProvider.displayLimitContrast` | How much light and shade a sky far above the limit keeps, as a power from 0.25 (nearly even) to 0.9. A sky four times over the limit is as bright at every value. |
+| `rtx.skyProvider.displayLimitThinHaze` | How much thin haze takes the limit by its own share of the picture, 0 to 1. At 0 only haze that is itself over the limit gets darker. |
+| `rtx.skyProvider.displayFloor` | The least the sky shows in the exposed picture, as a color. Clouds, stars and glows still stand out from it. |
+| `rtx.skyProvider.paletteAmount`, `palette*` | A game's own colors for the sky straight up, 18 degrees up and at the horizon, for its clouds and for the haze. Only the hue changes, the shapes and the brightness stay. `paletteCloudLimit` gives closed clouds a limit of their own next to the sky's. |
+| `rtx.skyProvider.visibleToCamera` off, `backdrop*` | Three display colors in place of the sky, for worlds whose sky is not an earthly one. `backdropDisplayLevel` is the brightness of their white in the exposed picture. From `backdropLayerDistanceMeters` on, blended surfaces that glow belong to the backdrop and show in their display colors at any exposure. |
+
+The limit, the floor and the backdrop follow the exposure of the frame before, so they sit at a level of the picture.
 
 ## The game's original sky: `__sky.originalLight`, `__sky.originalFog`, `__sky.originalStops`, `__sky.originalExposureBias`
 

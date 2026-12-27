@@ -1979,6 +1979,14 @@ void opaqueSurfaceMaterialApplyEmissiveTextureOperations(
   }
 }
 
+// rtx.skyProvider.backdropLayerDistanceMeters: glowing see-through layers this far away are part of the backdrop. They show in
+// its display colours, and nothing lights them.
+bool surfaceIsBackdropLayer(Surface surface, SurfaceInteraction surfaceInteraction)
+{
+  return cb.skyBackdropLayerDistance > 0.0f && surfaceIsBlendedEmitter(surface) &&
+         length(surfaceInteraction.position - cameraGetWorldPosition(cb.camera)) > cb.skyBackdropLayerDistance;
+}
+
 // Returns the emission of a surface whose material has an emissive intensity, from its emissive color: the texel that was
 // read, or the material's constant.
 vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
@@ -2011,7 +2019,12 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
   // A blended layer on a view model follows the exposure through cb.viewModelEmissiveExposureScale (resolve.slangh) and
   // has no cap, like the solid emitters it lies on.
   const bool viewModelLayer = cb.viewModelEmissiveExposureScale > 0.0f && surface.isViewModel;
-  if (cb.emissiveBlendExposureScale > 0.0f && surfaceIsBlendedEmitter(surface) && !viewModelLayer)
+  // A layer of the backdrop shows in its display colours instead (surfaceIsBackdropLayer).
+  if (surfaceIsBackdropLayer(surface, surfaceInteraction))
+  {
+    emissiveRadiance *= cb.skyBackdropLayerGain;
+  }
+  else if (cb.emissiveBlendExposureScale > 0.0f && surfaceIsBlendedEmitter(surface) && !viewModelLayer)
   {
     const float cap = cb.emissiveBlendExposureScale * cb.preExposure;
     if (cb.emissiveBlendsKeepShading)
@@ -3583,6 +3596,11 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
     emissiveRadiance = opaqueSurfaceMaterialCalcEmissiveRadiance(opaqueSurfaceMaterial, surface, surfaceInteraction,
       emissiveColor, emissiveColorLoaded, emissiveBlendOverrideInfluence);
+    if (surfaceIsBackdropLayer(surface, surfaceInteraction))
+    {
+      opaqueSurfaceMaterialInteraction.albedo = vec3(0.0f);
+      opaqueSurfaceMaterialInteraction.baseReflectivity = vec3(0.0f);
+    }
   }
 
 #if OPAQUE_MATERIAL_BSDF_LAYERS

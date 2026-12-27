@@ -146,8 +146,8 @@ struct CompositeArgs {
   float denoiserToFrame;
 
   uint stochasticAlphaBlendAverageSearchMatches;
-  // Sky pixels show the game's clear colour (RaytraceArgs::backdropIntensity) or nothing (skyVisibleToCamera 0), so they
-  // get no disks, clouds or air.
+  // Sky pixels show the game's clear colour (RaytraceArgs::backdropIntensity) or the
+  // backdrop of rtx.skyProvider.visibleToCamera, so they get no disks, clouds or air.
   uint skyIsBackdrop;
   float stochasticAlphaBlendBackingDistance;
   // The disocclusion mask value that makes Ray Reconstruction drop a sky pixel's history after something see-through
@@ -160,4 +160,12 @@ struct CompositeArgs {
   uint previousLensMask;
   uint lensFeatureMask;
   uint storeHazeForMeter;   // 1 = rtx.autoExposure.halo.excludeHaze needs the haze of each surface
+
+  vec3 skyDisplayGain;        // rtx.skyProvider.displayGain (applySkyDisplayLimit)
+  float skyDisplayLimitThinHaze;  // rtx.skyProvider.displayLimitThinHaze (applySkyDisplayLimit), 0..1
+
+  vec3 skyDisplayFloor;       // rtx.skyProvider.displayFloor as a radiance of this frame (skyDisplayLifted), 0 = none
+  float skyDisplayLimit;      // rtx.skyProvider.displayLimit as a radiance of this frame (sky_display_limit.slangh). 0 = no limit.
+
+  SkyPaletteArgs skyPalette;  // rtx.skyProvider.palette* (applySkyDisplayLimit)
 };
