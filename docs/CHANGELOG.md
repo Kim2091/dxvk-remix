@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Neural radiance cache: path data follows the render resolution
+With `rtx.neuralRadianceCache.includeDirectLighting` off, one image of the neural radiance cache kept its old size after a change of the resolution or the upscaler mode. After a change to a larger picture, part of it had no path data. The image is made again now. The option is on by default, and then nothing changes.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### The bridge server checks its launch arguments
 Starting the 64-bit bridge program by hand, without the arguments a game passes, could crash it. It writes a line to its log and closes now, also for an incomplete id.
 - Options: none.
