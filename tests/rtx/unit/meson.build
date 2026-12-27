@@ -606,6 +606,11 @@ exe = executable('test_out_of_view_rules',  files('test_out_of_view_rules.cpp'),
 test('test_out_of_view_rules', exe, env: test_env)
 tests += exe
 
+# rtx.texturemanager.streamBySizeOnScreen: which mips keep their place in a short budget (self-contained, no runtime link).
+exe = executable('test_texture_streaming',  files('test_texture_streaming.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_texture_streaming', exe, env: test_env)
+tests += exe
+
 # Each reader of the changed API assets sees every change once (self-contained, no runtime link).
 exe = executable('test_changed_assets',  files('test_changed_assets.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_changed_assets', exe, env: test_env)

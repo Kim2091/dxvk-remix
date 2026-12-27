@@ -5949,6 +5949,11 @@ namespace dxvk {
         }
         ImGui::EndDisabled();
       }
+      ImGui::BeginDisabled(RtxOptions::TextureManager::fixedBudgetEnable());
+      if (RemixGui::Checkbox("Limit Texture Budget by Graphics Card Memory", &RtxOptions::TextureManager::limitBudgetByGpuMemoryObject())) {
+        ctx->getCommonObjects()->getSceneManager().requestVramCompaction();
+      }
+      ImGui::EndDisabled();
       if (RemixGui::Checkbox("Force Fixed Texture Budget", &RtxOptions::TextureManager::fixedBudgetEnableObject())) {
         // budgeting technique changed => ask DXVK to return unused VRAM chunks to OS to better represent consumption
         ctx->getCommonObjects()->getSceneManager().requestVramCompaction();
@@ -5959,6 +5964,9 @@ namespace dxvk {
       if (RemixGui::CollapsingHeader("Advanced##texstream", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
         ImGui::Text("Streamed Texture VRAM usage: %.1f GB", float(g_streamedTextures_usedBytes) / 1024.F / 1024.F / 1024.F);
+        RemixGui::Checkbox("Stream Textures by Size on Screen", &RtxOptions::TextureManager::streamBySizeOnScreenObject());
+        RemixGui::DragInt("Largest Texture Size (0 = no limit)", &RtxOptions::TextureManager::maxResolutionObject(),
+                          64.f, 0, 1 << 16);
         ImGui::Dummy({ 0, 2 });
         RemixGui::Separator();
         ImGui::Dummy({ 0, 2 });

@@ -476,7 +476,10 @@ Non-opaque geometry runs extra shader work in every ray pass. For the cost, see 
   the budget has nothing to cut.
 - **Size by what the player sees.** Texture streaming stays within `rtx.texturemanager.budgetPercentageOfAvailableVram`
   (50%). Beyond it, textures load at lower quality, so oversized textures can cost you the sharpness of the ones that
-  matter.
+  matter. With `rtx.texturemanager.streamBySizeOnScreen` (off by default), the detail that the fewest pixels show goes
+  first and no texture falls to its smallest mips while others keep more than they need.
+  `rtx.texturemanager.maxResolution` caps the size of every replacement texture, for example 2048, and
+  `rtx.texturemanager.limitBudgetByGpuMemory` sets a budget by the size of the card.
 - **Stay below the staging size.** A texture larger than `rtx.texturemanager.stagingBufferSizeMiB` (96) is not
   considered for streaming.
 - **Use `preload_textures` rarely.** That material input forces textures to the highest mip.
@@ -603,7 +606,7 @@ kept").
 
 | Level | Starts at (`demand` / `budget`) | What Remix does |
 | :-- | :-- | :-- |
-| 0 | Below 90% | Drains sparse blocks, moves material textures out of them, drops mips nothing sampled for `rtx.vramBudget.idleMipFrames` and evicts micromaps unused for `rtx.vramBudget.idleMicromapFrames` (requests that wait for their bake stay). A dropped mip or micromap comes back on its next use. With `rtx.memory.keepOutOfView` both stay instead, and what was out of view the longest goes when driver usage minus free space reaches 90%. |
+| 0 | Below 90% | Drains sparse blocks, moves material textures out of them, drops mips nothing sampled for `rtx.vramBudget.idleMipFrames` and evicts micromaps unused for `rtx.vramBudget.idleMicromapFrames` (requests that wait for their bake stay). A dropped mip or micromap comes back on its next use. With `rtx.memory.keepOutOfView` both stay instead, and what was out of view the longest goes when driver usage minus free space reaches 90%. With `rtx.texturemanager.streamBySizeOnScreen` no mips are dropped by age. |
 | 1 Elevated | `rtx.vramBudget.elevatedPercent` (90) | Frees idle BLASes, scratch memory and empty blocks. OMM cache halved, replacement texture budget × 0.75. |
 | 2 High | `highPercent` (94) | OMM cache quartered, replacement texture budget × 0.5. |
 | 3 Critical | `criticalPercent` (97) | The highest level. |

@@ -1818,6 +1818,7 @@ namespace dxvk {
     constants.secondaryRayMaxInteractions = RtxOptions::secondaryRayMaxInteractions();
     constants.resolveFinalInteractionSkipsNonOpaque = RtxOptions::resolveFinalInteractionSkipsNonOpaque() ? 1u : 0u;
     constants.resolveKeepsCoplanarSurfaces = RtxOptions::resolveKeepsCoplanarSurfaces();
+    constants.samplerFeedbackCountsSamples = getCommonObjects()->getTextureManager().feedbackCountsSamples() ? 1u : 0u;
     constants.terrainMaxLayers = std::min(RtxOptions::Displacement::terrainMaxLayers(), uint32_t(TERRAIN_LAYERS_MATERIAL_MAX_LAYERS));
     // Cheaper foliage in secondary rays (rtx.foliageRays.*).
     constants.foliageRaysCullNonOpaqueFromBounce =

@@ -29,6 +29,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### Texture streaming by size on screen, and a texture budget by card memory (both off by default)
+Replacement textures can now be streamed by how many pixels show each mip level. When they do not fit the budget, the detail that the fewest pixels show goes first and the choice settles; before, the textures at the end of the list fell to their smallest mips. A second option limits the budget by the size of the card, and a third caps the size of every streamed texture. Ported from NVIDIA (2b67b9fed38), where the first two are on by default. `rtx.memory.keepOutOfView`, the memory limits of `rtx.vramBudget` and RTX IO work with it.
+- Options: added `rtx.texturemanager.streamBySizeOnScreen` (default off), `rtx.texturemanager.limitBudgetByGpuMemory` (default off), `rtx.texturemanager.maxResolution` (default 0, no limit).
+- Docs: [D3D9-Performance.md](D3D9-Performance.md)
+- Commits: the commit that adds this entry.
+
 ## 2026-12-26
 
 ### Terrain layers read gloss from normal maps that load late

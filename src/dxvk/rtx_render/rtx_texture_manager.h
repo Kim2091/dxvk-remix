@@ -37,6 +37,7 @@
 #include "rtx_out_of_view_rules.h"
 
 #include "rtx_texture_slot_uses.h"
+#include "rtx_texture_streaming.h"
 
 namespace dxvk {
   class DxvkContext;
@@ -59,8 +60,12 @@ namespace dxvk {
     uint32_t              m_cachedAssetMipcount_length{ 0 };
     uint32_t*             m_cachedGpubuf{ 0 };
 
+    // rtx.texturemanager.streamBySizeOnScreen: by stamp and feedback level, the samples at that level or finer.
+    std::vector<uint32_t> m_levelSums;
+
     bool associate(uint16_t stampWithList, uint16_t stampToAdd);
     uint32_t fetchNoisyMipCounts(const uint32_t* src_gpubuf);
+    uint32_t decodeLevelSums(const uint32_t* feedbackBuffer);
     void accumulateMipCounts(uint32_t len, uint32_t curframe, bool canReset, uint32_t idleFrames);
   };
 
@@ -142,10 +147,15 @@ namespace dxvk {
     }
 
     void prepareSamplerFeedback(DxvkContext* ctx);
+    // Whether this frame's shaders count samples per mip level (rtx.texturemanager.streamBySizeOnScreen).
+    bool feedbackCountsSamples() const {
+      return m_feedbackCountsSamples;
+    }
     void copySamplerFeedbackToHost(DxvkContext* ctx);
 
     /**
       * \brief Performs garbage collection on the resource manager.
+      * \param [in] gpuAccessedMips An earlier frame's sampler feedback, or null when there is none this frame can read.
       */
     void garbageCollection(const uint32_t* gpuAccessedMips);
     
@@ -277,6 +287,14 @@ namespace dxvk {
 
     SamplerFeedback m_sf = {};
     bool m_wasTextureBudgetPressure = false;
+
+    // rtx.texturemanager.streamBySizeOnScreen
+    TextureStreaming m_streaming;
+    bool m_feedbackCountsSamples = false;   // the option, read once per frame before the shaders run
+    bool m_streamingWithFeedback = true;    // the sampler feedback option the policy's records were made with
+    uint32_t m_feedbackReadFrame = 0;       // the frame after the last copy of sample counts to the host: it reads the copy
+    uint32_t m_feedbackSlotsWithCounts = 0; // a bit per readback buffer that holds sample counts
+    void updateStreamingBySize(const uint32_t* feedbackBuffer);
 
     RTX_OPTION("rtx.texturemanager", bool, showProgress, false, "Show texture loading progress in the HUD.");
 

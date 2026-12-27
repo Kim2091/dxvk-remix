@@ -357,6 +357,17 @@ namespace dxvk {
     }
 
 
+    // How many of a texture's largest mips are above maxTexels. At least one mip stays.
+    uint32_t countMipsAbove(const AssetInfo& info, uint32_t maxTexels) {
+      const uint32_t maxExtent = std::max(info.extent.width, info.extent.height);
+      uint32_t mips = 0;
+      while (mips + 1 < info.mipLevels && (maxExtent >> mips) > maxTexels) {
+        mips++;
+      }
+      return mips;
+    }
+
+
     // Returns null when there is no video memory for the image.
     Rc<DxvkImageView> tryAllocDeviceImage(
       DxvkDevice* device,
@@ -1322,7 +1333,9 @@ namespace dxvk {
     // Only demote textures when we're actually over budget.
     // If we're under budget, there's no reason to demote - keep textures in VRAM
     // so they're ready when the scene returns (e.g., after closing a menu).
-    if (!m_device->getCommon()->metaOutOfViewMemory().isActive() && isOverTextureBudget(m_device)) {
+    // Streaming by size on screen decides per mip level in garbageCollection instead.
+    if (!RtxOptions::TextureManager::streamBySizeOnScreen() &&
+        !m_device->getCommon()->metaOutOfViewMemory().isActive() && isOverTextureBudget(m_device)) {
       manageBudgetWithPriority();
     }
 
@@ -1544,11 +1557,133 @@ namespace dxvk {
     }
   }
 
+  // rtx.texturemanager.streamBySizeOnScreen: what the policy in rtx_texture_streaming.h gets to know
+  namespace {
+    static_assert(SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2 + 1 >= kTexStreamMaxMips, "each tracked mip has a level");
+
+    // Note: The shader measures a sample in texels of a reference-size texture, not of the sampled one.
+    // The albedo's sample also serves its related textures of other sizes => each converts it to its own mips here.
+
+    // The feedback level of a texture's largest mip: log2 of the reference size minus log2 of its own
+    int calcFeedbackLevelOfLargestMip(const TexStreamTexture& record) {
+      const int extentLog2 = 31 - int(bit::lzcnt(record.maxExtent | 1u)); // rounded down
+      return SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2 - extentLog2;
+    }
+
+    // Samples per miplevel, and the need, from a stamp's sample sums per feedback level.
+    // Note: Level n is the n smallest mips: level 1 is the smallest mip, level mipLevels the largest (mip 0).
+    uint8_t describeSamples(TexStreamTexture& record, const uint32_t* levelSums) {
+      memset(record.samplesUsingLevel, 0, sizeof(record.samplesUsingLevel));
+
+      const int lastLevel = SAMPLER_FEEDBACK_LEVEL_COUNT - 1;
+      const uint32_t allSamples = levelSums[lastLevel]; // the sums add up from the finest level: the last has them all
+      if (allSamples == 0) {
+        return 0; // not sampled
+      }
+
+      const int largestMipLevel = calcFeedbackLevelOfLargestMip(record);
+      uint8_t sampledNeedMips = 0;
+      for (uint32_t level = 1; level <= record.mipLevels; level++) {
+        const int mip = record.mipLevels - level;                             // 0 = the largest mip
+        const int feedbackLevel = std::min(largestMipLevel + mip, lastLevel); // a smaller mip is a coarser level
+        const uint32_t samplesAtOrFiner = feedbackLevel >= 0 ? levelSums[feedbackLevel] : 0; // none past the reference
+        const uint32_t samples = level == 1 ? allSamples : samplesAtOrFiner;  // the smallest mip serves all samples
+        record.samplesUsingLevel[level] = samples;
+        if (samples != 0) {
+          sampledNeedMips = uint8_t(level); // the need: the largest level with a sample
+        }
+      }
+      return sampledNeedMips;
+    }
+
+    // A record for a new or reloaded asset: its size, its mip limits and the bytes of its mips.
+    // The rest is zero: a fresh policy state.
+    TexStreamTexture describeAsset(const ManagedTexture& texture) {
+      const AssetInfo& info = texture.m_assetData->info();
+      TexStreamTexture record = {};
+      record.asset = texture.m_assetData.ptr();
+      record.maxExtent = std::max(info.extent.width, info.extent.height);
+      record.mipLevels = uint8_t(std::min(info.mipLevels, kTexStreamMaxMips));
+      record.loaderMinMips = uint8_t(std::min<uint32_t>(texture.m_assetMininumLevelsToUpload, record.mipLevels));
+
+      // Each step adds the next larger mip to the bytes of the smaller ones
+      for (uint32_t mips = 1; mips <= record.mipLevels; mips++) {
+        const uint32_t mipIndex = info.mipLevels - mips;
+        record.bytesForMips[mips] =
+          record.bytesForMips[mips - 1] + calcSizeForAsset(*texture.m_assetData, mipIndex, mipIndex + 1);
+      }
+      return record;
+    }
+
+    // The stored request if those mips are queued or uploaded, else 0: requestMips would not change them
+    uint8_t uploadedOrQueuedMips(const ManagedTexture& texture) {
+      const uint8_t storedMips = texture.m_requestedMips;
+      const ManagedTexture::State state = texture.m_state;
+      const bool queued = state == ManagedTexture::State::kQueuedForUpload;
+      const bool uploaded = state == ManagedTexture::State::kVidMem && texture.hasUploadedMips(storedMips, true);
+      return queued || uploaded ? storedMips : 0;
+    }
+
+    uint32_t residentMips(const ManagedTexture& texture) {
+      return texture.m_currentMipView != nullptr ? texture.m_currentMip_end - texture.m_currentMip_begin : 0;
+    }
+
+    // A record's inputs of this frame: its texture's state, its sampled need and its samples per level
+    void describeFrame(TexStreamTexture& record, ManagedTexture& texture, const uint32_t* levelSums,
+                       bool feedbackEnabled, bool keepOutOfView) {
+      record.managedTexture = &texture;
+      record.uploadedOrQueuedMips = uploadedOrQueuedMips(texture);
+      record.inScene = texture.m_refCount > 0;
+
+      const uint8_t sampledNeedMips = describeSamples(record, levelSums);
+
+      // Without sampler feedback, a texture in the scene needs all its mips: only the budget decides
+      if (feedbackEnabled) {
+        record.sampledNeedMips = sampledNeedMips;
+      } else {
+        record.sampledNeedMips = record.inScene ? record.mipLevels : 0;
+      }
+
+      record.residentMips = uint8_t(std::min<uint32_t>(residentMips(texture), record.mipLevels));
+      record.isLoading = texture.m_state == ManagedTexture::State::kQueuedForUpload;
+
+      // A texture can be made non-demotable after it was first seen.
+      // A failed load keeps its old view, and only a hot reload retries it: the policy leaves it alone.
+      record.canDemote = texture.m_canDemote && texture.m_state != ManagedTexture::State::kFailed;
+
+      // With rtx.memory.keepOutOfView, dropUnusedTextures has let go of what no instance uses and m_unused does not hold.
+      record.isKept = texture.m_unused.has_value();
+      record.isDropped = keepOutOfView && !record.inScene && !record.isKept;
+    }
+
+    // requestMips stores a request of at least 1 mip
+    bool requestNotUploadedOrQueued(const TexStreamTexture& record) {
+      const uint8_t newStoredMips = uint8_t(std::clamp<uint32_t>(record.requestedMips, 1, MAX_MIPS));
+      return record.canDemote && !record.isKept && record.uploadedOrQueuedMips != newStoredMips;
+    }
+
+    constexpr uint32_t kLowMemoryMaxResolution = 2048; // the cap on a low-memory GPU (rtx.lowMemoryGpu)
+    uint32_t resolutionCap() {
+      const uint32_t option = uint32_t(std::max(RtxOptions::TextureManager::maxResolution(), 0));
+      if (option == 0 && RtxOptions::lowMemoryGpu()) {
+        return kLowMemoryMaxResolution;
+      }
+      return option;
+    }
+
+    size_t feedbackBytesPerTexture(bool countsSamples) {
+      return (countsSamples ? SAMPLER_FEEDBACK_LEVEL_COUNT : 1) * sizeof(uint32_t);
+    }
+  } // unnamed namespace
+
+
   void RtxTextureManager::prepareSamplerFeedback(DxvkContext* ctx) {
     auto& res = ctx->getCommonObjects()->getResources().getRaytracingOutput();
 
+    m_feedbackCountsSamples = RtxOptions::TextureManager::streamBySizeOnScreen();
+
     // reset device-local sampler feedback buffer
-    const auto bytesToClear = m_sf.m_idToTexture_count.load() * sizeof(uint32_t);
+    const auto bytesToClear = m_sf.m_idToTexture_count.load() * feedbackBytesPerTexture(m_feedbackCountsSamples);
 
     // Note: Only clear the buffer when a non-zero clear size is requested (as Vulkan
     // does not allow for zero-sized clears).
@@ -1557,7 +1692,7 @@ namespace dxvk {
         res.m_samplerFeedbackDevice,
         0, 
         bytesToClear,
-        UINT32_MAX  // to find min during the rendering
+        m_feedbackCountsSamples ? 0 : UINT32_MAX  // to count, or to find min during the rendering
       );
     }
   }
@@ -1569,7 +1704,11 @@ namespace dxvk {
 
     const auto curframe = frameid % std::size(res.m_samplerFeedbackReadback);
     const auto prevframe = (frameid + (std::size(res.m_samplerFeedbackReadback) - 1)) % std::size(res.m_samplerFeedbackReadback);
-    const auto bytesToCopy = m_sf.m_idToTexture_count.load() * sizeof(uint32_t);
+    const auto bytesToCopy = m_sf.m_idToTexture_count.load() * feedbackBytesPerTexture(m_feedbackCountsSamples);
+
+    // Sample counts are read only right after the frame that copied them.
+    const bool prevHasCounts = (m_feedbackSlotsWithCounts & (1u << prevframe)) != 0;
+    const bool canRead = m_feedbackCountsSamples ? prevHasCounts && m_feedbackReadFrame == frameid : !prevHasCounts;
 
     // Note: Only copy the buffer when a non-zero copy size is requested (as Vulkan
     // does not allow for zero-sized copies).
@@ -1580,13 +1719,19 @@ namespace dxvk {
         res.m_samplerFeedbackDevice,
         0,
         bytesToCopy);
+      if (m_feedbackCountsSamples) {
+        m_feedbackSlotsWithCounts |= 1u << curframe;
+        m_feedbackReadFrame = frameid + 1;
+      } else {
+        m_feedbackSlotsWithCounts &= ~(1u << curframe);
+      }
     }
 
     {
       const uint32_t* gpuAccessedMips_safeToReadOnHost =
         (const uint32_t*)res.m_samplerFeedbackReadback[prevframe]->mapPtr(0); // approximately...
 
-      garbageCollection(gpuAccessedMips_safeToReadOnHost);
+      garbageCollection(canRead ? gpuAccessedMips_safeToReadOnHost : nullptr);
     }
   }
 
@@ -1640,7 +1785,11 @@ namespace dxvk {
     }
 
     // Shadow memory to reduce random access via DMA
-    memcpy(m_cachedGpubuf, src_gpubuf, textureCount * sizeof(uint32_t));
+    if (src_gpubuf != nullptr) {
+      memcpy(m_cachedGpubuf, src_gpubuf, textureCount * sizeof(uint32_t));
+    } else {
+      memset(m_cachedGpubuf, UINT8_MAX, textureCount * sizeof(uint32_t)); // as if nothing was sampled
+    }
 
     // Reset to zero to find a max value for each texture in 'src_gpubuf'
     memset(m_noisyMipcount, 0, textureCount * sizeof(m_noisyMipcount[0]));
@@ -1671,6 +1820,61 @@ namespace dxvk {
           break; // end of list
         }
         m_noisyMipcount[stampOfRelated] = std::max(m_noisyMipcount[stampOfRelated], newMipCount);
+      }
+    }
+
+    return textureCount;
+  }
+
+  // Fills m_levelSums from the sample counts of a frame, null for none. Returns the number of textures.
+  uint32_t SamplerFeedback::decodeLevelSums(const uint32_t* feedbackBuffer) {
+    uint32_t textureCount;
+    {
+      auto lock = std::unique_lock{ m_idToTexture_mutex };
+      textureCount = uint32_t(m_idToTexture.size());
+    }
+
+    m_levelSums.assign(size_t(textureCount) * SAMPLER_FEEDBACK_LEVEL_COUNT, 0);
+    if (feedbackBuffer == nullptr) {
+      return textureCount;
+    }
+
+    // Merge sums into a stamp: per feedback level, the larger sum wins
+    auto mergeLevelSums = [&](uint32_t stamp, const uint32_t* levelSums) {
+      uint32_t* merged = &m_levelSums[size_t(stamp) * SAMPLER_FEEDBACK_LEVEL_COUNT];
+      for (uint32_t level = 0; level < SAMPLER_FEEDBACK_LEVEL_COUNT; level++) {
+        merged[level] = std::max(merged[level], levelSums[level]);
+      }
+    };
+
+    // A sampled stamp's need also goes to its related stamps, at most SAMPLER_FEEDBACK_RELATED_PER_TEX.
+    // Sampler feedback is taken on an albedo texture, and its roughness, emissive and other textures need as much.
+    for (uint32_t stamp = 0; stamp < textureCount; stamp++) {
+      // Sums of its samples from the finest feedback level: each sum counts the samples at its level or finer
+      const uint32_t* levelSamples = &feedbackBuffer[size_t(stamp) * SAMPLER_FEEDBACK_LEVEL_COUNT];
+      uint32_t levelSums[SAMPLER_FEEDBACK_LEVEL_COUNT] = {};
+      uint32_t sampleSum = 0;
+      for (uint32_t level = 0; level < SAMPLER_FEEDBACK_LEVEL_COUNT; level++) {
+        // A readback buffer that nothing was copied to yet holds UINT32_MAX
+        const uint32_t samples = levelSamples[level];
+        sampleSum += samples != UINT32_MAX ? samples : 0;
+        levelSums[level] = sampleSum;
+      }
+      if (sampleSum == 0) {
+        continue;
+      }
+      mergeLevelSums(stamp, levelSums);
+
+      // The related stamps get this stamp's own sums, not those it got from others: not transitive
+      const uint16_t* relatedStamps = &m_related[size_t(stamp) * SAMPLER_FEEDBACK_RELATED_PER_TEX];
+      for (uint8_t i = 0; i < SAMPLER_FEEDBACK_RELATED_PER_TEX; i++) {
+        const uint16_t relatedStamp = relatedStamps[i];
+        if (relatedStamp == SAMPLER_FEEDBACK_INVALID) {
+          break;
+        }
+        if (relatedStamp < textureCount) {
+          mergeLevelSums(relatedStamp, levelSums);
+        }
       }
     }
 
@@ -1732,8 +1936,14 @@ namespace dxvk {
 
     OutOfViewMemory& outOfView = m_device->getCommon()->metaOutOfViewMemory();
     const uint32_t idleMipFrames = !outOfView.isActive() || outOfView.budget().isTight() ? VramBudget::idleMipFrames() : 0;
-    uint32_t sfTextureCount = m_sf.fetchNoisyMipCounts(gpuAccessedMips);
-    m_sf.accumulateMipCounts(sfTextureCount, curframe, m_wasTextureBudgetPressure, idleMipFrames);
+    const bool bySize = m_feedbackCountsSamples;
+    if (!bySize) {
+      uint32_t sfTextureCount = m_sf.fetchNoisyMipCounts(gpuAccessedMips);
+      m_sf.accumulateMipCounts(sfTextureCount, curframe, m_wasTextureBudgetPressure, idleMipFrames);
+      if (!m_streaming.m_texturesByStamp.empty()) {
+        m_streaming = {}; // turned off: turning it on again starts afresh
+      }
+    }
     m_wasTextureBudgetPressure = false;
 
     
@@ -1767,6 +1977,19 @@ namespace dxvk {
       }
     };
 
+    if (bySize) {
+      updateStreamingBySize(gpuAccessedMips);
+      for (const TexStreamTexture& record : m_streaming.m_texturesByStamp) {
+        if (!canRelocate) {
+          break;
+        }
+        if (record.asset != nullptr && record.canDemote) {
+          relocate(record.managedTexture);
+        }
+      }
+      return;
+    }
+
     // A texture is settled when its mip request is unchanged and those mips are queued or uploaded.
     // requestMips and scheduleTextureLoad would not change a settled texture, so the passes below skip them.
     const auto isSettled = [](const ManagedTexture& tex, uint32_t mips) {
@@ -1779,6 +2002,7 @@ namespace dxvk {
 
     // Read once: every RtxOptions getter takes the global option mutex.
     const bool lowMemoryGpu = RtxOptions::lowMemoryGpu();
+    const uint32_t maxResolution = uint32_t(std::max(RtxOptions::TextureManager::maxResolution(), 0));
     {
       prioritylist.clear();
       checkonlyframes.clear();
@@ -1790,7 +2014,10 @@ namespace dxvk {
             // for low memory GPUs we should do our best to not blow through all memory, lower the highest quality mip level
             // need to account for textures that dont have more than 1 mip level here too.
             const uint32_t mipLevels = tex->m_assetMipLevels;
-            const uint32_t allmipcount = mipLevels - ((lowMemoryGpu && mipLevels > 0) ? 1u : 0u);
+            uint32_t allmipcount = mipLevels - ((lowMemoryGpu && mipLevels > 0) ? 1u : 0u);
+            if (maxResolution != 0) {
+              allmipcount = std::min(allmipcount, mipLevels - countMipsAbove(tex->m_assetData->info(), maxResolution));
+            }
             uint32_t mipc = m_sf.m_accumulatedMipcount[tex->m_samplerFeedbackStamp].mipcount;
             mipc = std::min(mipc, allmipcount);
             // Size the mips the loader uploads: the smallest mipc ones, also when low memory mode leaves out the
@@ -1866,6 +2093,53 @@ namespace dxvk {
       g_streamedTextures_budgetBytes = budgetBytes;
       g_streamedTextures_usedBytes   = usedBytes;
     }
+  }
+
+  // Runs the streaming policy (rtx_texture_streaming.h) on a frame's sample counts and applies its mip requests.
+  void RtxTextureManager::updateStreamingBySize(const uint32_t* feedbackBuffer) {
+    ScopedCpuProfileZone();
+
+    const uint32_t textureCount = m_sf.decodeLevelSums(feedbackBuffer);
+
+    // Turning sampler feedback on or off starts the policy's records over: one mode's needs do not carry into the other
+    const bool feedbackEnabled = RtxOptions::TextureManager::samplerFeedbackEnable();
+    if (feedbackEnabled != m_streamingWithFeedback) {
+      m_streamingWithFeedback = feedbackEnabled;
+      m_streaming.m_texturesByStamp.clear();
+    }
+    const bool keepOutOfView = m_device->getCommon()->metaOutOfViewMemory().isActive();
+
+    m_streaming.m_texturesByStamp.resize(textureCount);
+    {
+      auto lock = std::unique_lock{ m_sf.m_idToTexture_mutex };
+      for (uint32_t stamp = 0; stamp < textureCount; stamp++) {
+        ManagedTexture* texture = m_sf.m_idToTexture[stamp].ptr();
+        const AssetData* asset = texture != nullptr ? texture->m_assetData.ptr() : nullptr;
+        TexStreamTexture& record = m_streaming.m_texturesByStamp[stamp];
+        // A new or reloaded asset starts a fresh record
+        if (record.asset != asset) {
+          record = asset != nullptr ? describeAsset(*texture) : TexStreamTexture {};
+        }
+        if (asset != nullptr) {
+          describeFrame(record, *texture, &m_sf.m_levelSums[size_t(stamp) * SAMPLER_FEEDBACK_LEVEL_COUNT],
+                        feedbackEnabled, keepOutOfView);
+        }
+      }
+    }
+
+    // The policy counts its windows in the global time: it follows a fixed or frozen frame time when one is set
+    m_streaming.update(calcTextureMemoryBudgetBytes(m_device), resolutionCap(), GlobalTime::get().absoluteTimeSeconds());
+
+    for (const TexStreamTexture& record : m_streaming.m_texturesByStamp) {
+      if (record.asset != nullptr && requestNotUploadedOrQueued(record)) {
+        record.managedTexture->requestMips(record.requestedMips);
+        scheduleTextureLoad(record.managedTexture, true);
+      }
+    }
+
+    // for debug report
+    g_streamedTextures_budgetBytes = m_streaming.m_frameBudgetBytes;
+    g_streamedTextures_usedBytes   = m_streaming.m_vramDuringLoadsBytes;
   }
 
   void RtxTextureManager::manageBudgetWithPriority() {
@@ -2035,6 +2309,21 @@ namespace dxvk {
     }
   }
 
+  // Texture budget limit for a GPU memory size (rtx.texturemanager.limitBudgetByGpuMemory).
+  // The rest is for other applications, Remix's other resources at up to 4K output, and a margin.
+  static size_t calcTextureMemoryLimit_Megabytes(VkDeviceSize gpuMemoryMib) {
+    // A row covers GPUs up to its size, plus 512 MiB for sizes between the rows.
+    constexpr struct { VkDeviceSize gpuMemoryGib; size_t limitMib; } Limits[] = {
+      { 6, 512 }, { 8, 1024 }, { 10, 2048 }, { 12, 3072 }, { 16, 4096 }, { 24, 6144 },
+    };
+    for (const auto& limit : Limits) {
+      if (gpuMemoryMib <= limit.gpuMemoryGib * MiBPerGiB + 512) {
+        return limit.limitMib;
+      }
+    }
+    return size_t(gpuMemoryMib / 4);
+  }
+
   static size_t calcTextureMemoryBudget_Megabytes(DxvkDevice* device) {
     constexpr int MinBudgetMib = 32;
 
@@ -2045,6 +2334,7 @@ namespace dxvk {
 
     // How much VRAM is free to use
     VkDeviceSize availableMemorySizeMib = 0;
+    VkDeviceSize gpuMemoryMib = 0; // the largest device-local heap: a BAR heap is smaller
     const VkPhysicalDeviceMemoryProperties memory = device->adapter()->memoryProperties();
     const DxvkAdapterMemoryInfo memHeapInfo = device->adapter()->getMemoryHeapInfo();
     for (uint32_t i = 0; i < memory.memoryHeapCount; i++) {
@@ -2052,6 +2342,8 @@ namespace dxvk {
       if (!isDeviceLocal) {
         continue;
       }
+
+      gpuMemoryMib = std::max(gpuMemoryMib, memory.memoryHeaps[i].size >> 20);
 
       VkDeviceSize remixFreeMemMib =
         (device->getMemoryStats(i).totalAllocated() >> 20) -
@@ -2092,6 +2384,10 @@ namespace dxvk {
 
 
     float percentage = std::clamp(RtxOptions::TextureManager::budgetPercentageOfAvailableVram(), 0, 100) / 100.f;
-    return std::max(size_t(wholeTextureBudgetMib * percentage), size_t(MinBudgetMib));
+    size_t budgetMib = size_t(wholeTextureBudgetMib * percentage);
+    if (RtxOptions::TextureManager::limitBudgetByGpuMemory()) {
+      budgetMib = std::min(budgetMib, calcTextureMemoryLimit_Megabytes(gpuMemoryMib));
+    }
+    return std::max(budgetMib, size_t(MinBudgetMib));
   }
 }

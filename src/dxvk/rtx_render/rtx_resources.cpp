@@ -1410,7 +1410,8 @@ namespace dxvk {
 
     // Sampler feedback buffer for texture streaming
     {
-      constexpr size_t sizeInBytes = SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT * sizeof(uint32_t);
+      // Room for the sample counts per level (rtx.texturemanager.streamBySizeOnScreen). Without them the start of it is used.
+      constexpr size_t sizeInBytes = SAMPLER_FEEDBACK_LEVEL_COUNT * SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT * sizeof(uint32_t);
       {
         DxvkBufferCreateInfo feedInfo = {};
         {
