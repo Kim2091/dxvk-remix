@@ -95,6 +95,7 @@ namespace fork_hooks {
       applyCategory(RtxOptions::highlightHostileTextures(), InstanceCategories::HighlightHostile);
       applyCategory(RtxOptions::heatSourceTextures(), InstanceCategories::HeatSource);
       applyCategory(RtxOptions::viewerLitTextures(), InstanceCategories::ViewerLit);
+      applyCategory(RtxOptions::sludgeTextures(), InstanceCategories::Sludge);
     }
   }
 

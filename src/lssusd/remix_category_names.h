@@ -60,6 +60,7 @@ namespace dxvk {
     { "remix_category:highlight_hostile",         "Highlight Hostile",         "rtx.highlightHostileTextures" },
     { "remix_category:heat_source",               "Heat Source",               "rtx.heatSourceTextures" },
     { "remix_category:viewer_lit",                "Viewer Lit",                "rtx.viewerLitTextures" },
+    { "remix_category:sludge",                    "Sludge",                    "rtx.sludgeTextures" },
   };
   // NV-DXVK end
 }

@@ -344,6 +344,14 @@ struct Surface
     get { return (uint(data0b.z) & (SURFACE_CUTOUT_FLAG | SURFACE_VIEWER_LIT_FLAG)) == SURFACE_VIEWER_LIT_FLAG; }
   }
 
+#ifdef WATER_SIM_SAMPLE
+  // Sludge that the water simulation opens into water (InstanceCategories::Sludge). Never set on a surface with a cutout.
+  property bool isSludge
+  {
+    get { return (uint(data0b.z) & (SURFACE_CUTOUT_FLAG | SURFACE_SLUDGE_FLAG)) == SURFACE_SLUDGE_FLAG; }
+  }
+#endif
+
   // The instance is drawn with the view model camera. It is set whether or not view model copies are traced.
   property bool isFirstPerson
   {

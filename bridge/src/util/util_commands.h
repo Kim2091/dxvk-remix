@@ -111,6 +111,9 @@ namespace Commands {
     RemixApi_SetConfigLayerBlends,
     RemixApi_DestroyConfigLayer,
     RemixApi_GetConfigValue,
+    // The water simulation. Both are asynchronous.
+    RemixApi_SetWaterSim,
+    RemixApi_AddWaterDisturbance,
 
     Bridge_SharedHeap_AddSeg,
     Bridge_SharedHeap_Alloc,
@@ -594,6 +597,8 @@ namespace Commands {
     case RemixApi_SetConfigLayerBlends: return "RemixApi_SetConfigLayerBlends";
     case RemixApi_DestroyConfigLayer: return "RemixApi_DestroyConfigLayer";
     case RemixApi_GetConfigValue: return "RemixApi_GetConfigValue";
+    case RemixApi_SetWaterSim: return "RemixApi_SetWaterSim";
+    case RemixApi_AddWaterDisturbance: return "RemixApi_AddWaterDisturbance";
 
     case Bridge_SharedHeap_AddSeg: return "SharedHeap_AddSeg";
     case Bridge_SharedHeap_Alloc: return "SharedHeap_Alloc";

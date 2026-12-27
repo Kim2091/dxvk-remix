@@ -154,4 +154,9 @@ class "RemixInstanceCategoryAPI" (
         displayGroup = "Remix Categories"
         displayName = "Viewer Lit"
     )
+    bool remix_category:sludge = 0 (
+        doc = "Textures of a layer that floats on water, such as sludge, duckweed or scum. It is solid until the water simulation clears it into open water around a disturbance (rtx.waterSim.sludge.enable).\nNeeds geometry beneath the layer. Without it, the holes show empty space.\nHas no effect on surfaces with a texture cutout."
+        displayGroup = "Remix Categories"
+        displayName = "Sludge"
+    )
 }

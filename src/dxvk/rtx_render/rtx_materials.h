@@ -250,6 +250,7 @@ struct RtSurface {
       flags0 |= cutoutOpaque ? uint16_t(SURFACE_CUTOUT_OPAQUE_FLAG) : uint16_t(0);
     } else {
       flags0 |= isViewerLit ? uint16_t(SURFACE_VIEWER_LIT_FLAG) : uint16_t(0);
+      flags0 |= isSludge ? uint16_t(SURFACE_SLUDGE_FLAG) : uint16_t(0);
     }
     flags0 |= isViewModel ? uint16_t(SURFACE_VIEW_MODEL_FLAG) : uint16_t(0);
 
@@ -531,6 +532,8 @@ struct RtSurface {
   bool isHeatSource = false;
   // Gets rtx.hostCalibration.viewerLight (InstanceCategories::ViewerLit). Not written for a surface with a cutout.
   bool isViewerLit = false;
+  // Sludge floats on water and opens as water where disturbed (rtx.sludgeTextures). Not written for a surface with a cutout.
+  bool isSludge = false;
   // The instance is drawn with the view model camera: the player's own weapon, hands and sight body.
   bool isFirstPerson = false;
   bool skipSurfaceInteractionSpritesheetAdjustment = false;
@@ -608,6 +611,7 @@ struct RtSurface {
       "  hasShaderLayers: ", hasShaderLayers, "\n",
       "  hasMaterialChanged: ", hasMaterialChanged, "\n",
       "  isAnimatedWater: ", isAnimatedWater, "\n",
+      "  isSludge: ", isSludge, "\n",
       "  isClipPlaneEnabled: ", isClipPlaneEnabled, "\n",
       "  isTextureFactorBlend: ", isTextureFactorBlend, "\n",
       "  isMotionBlurMaskOut: ", isMotionBlurMaskOut, "\n",

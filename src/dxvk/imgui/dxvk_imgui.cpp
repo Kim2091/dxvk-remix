@@ -292,6 +292,7 @@ namespace dxvk {
     {"highlighthostiletextures", "Lens Highlight Texture (optional)", &RtxOptions::highlightHostileTexturesObject()},
     {"heatsourcetextures", "Heat Source Texture (optional)", &RtxOptions::heatSourceTexturesObject()},
     {"viewerlittextures", "Lit From the Viewer's Side (optional)", &RtxOptions::viewerLitTexturesObject()},
+    {"sludgetextures", "Sludge on Water (optional)", &RtxOptions::sludgeTexturesObject()},
     {"beamtextures", "Beam Texture (optional)", &RtxOptions::beamTexturesObject()},
     {"lightconvertertextures", "Add Light to Textures (optional)", &RtxOptions::lightConverterObject()},
     {"decaltextures", "Decal Texture (optional)", &RtxOptions::decalTexturesObject()},
@@ -6108,6 +6109,12 @@ namespace dxvk {
       RemixGui::DragFloat("Caustic Strength", &RtxOptions::Underwater::causticStrengthObject(), 0.01f, 0.0f, 10.0f);
       RemixGui::DragFloat("Caustic Speed", &RtxOptions::Underwater::causticSpeedObject(), 0.01f, 0.0f, 10.0f);
       RemixGui::DragFloat3("Murk Absorption R,G,B per metre", &RtxOptions::Underwater::murkAbsorptionObject(), 0.02f, 0.0f, 10.0f, "%.3f", sliderFlags);
+      ImGui::Unindent();
+    }
+
+    if (RemixGui::CollapsingHeader("Water Simulation [Experimental]", collapsingHeaderClosedFlags)) {
+      ImGui::Indent();
+      common->metaWaterSim().showImguiSettings();
       ImGui::Unindent();
     }
 

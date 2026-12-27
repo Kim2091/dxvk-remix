@@ -88,6 +88,7 @@ namespace dxvk {
     constexpr size_t kInstanceInterfaceBytes = 55 * sizeof(void*);
     constexpr size_t kD3D9ImportInterfaceBytes = 57 * sizeof(void*);
     constexpr size_t kDistortionInterfaceBytes = 58 * sizeof(void*);
+    constexpr size_t kParticleBatchInterfaceBytes = 59 * sizeof(void*);
 
   }
 
@@ -105,7 +106,10 @@ namespace dxvk {
     // 1.10 to 1.16 append no slot, so they get the 1.9 interface; 1.17 appends DrawParticleBatch.
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 9, 0), kDistortionInterfaceBytes, "1.9.0 client keeps its canary");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 16, 0), kDistortionInterfaceBytes, "1.16.0 client keeps its canary");
-    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 17, 0), kCurrentInterfaceBytes, "1.17.0 client gets the whole interface");
+    // 1.18 to 1.22 append no slot, so they get the 1.17 interface; 1.23 appends SetWaterSim and AddWaterDisturbance.
+    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 17, 0), kParticleBatchInterfaceBytes, "1.17.0 client keeps its canary");
+    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 22, 0), kParticleBatchInterfaceBytes, "1.22.0 client keeps its canary");
+    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 23, 0), kCurrentInterfaceBytes, "1.23.0 client gets the whole interface");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH),
                             kCurrentInterfaceBytes, "client at the runtime's version");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH + 1),
@@ -423,6 +427,65 @@ namespace dxvk {
             "a tint update passes its checks and needs a device");
   }
 
+  // A 1.23 client gets the water simulation slots. Without a registered device they check their arguments and stop.
+  void testWaterSimSlots() {
+    // The bridge fills these structs in a process of another pointer size, and clients allocate them.
+    static_assert(sizeof(remixapi_WaterSimInfo) == 24 && offsetof(remixapi_WaterSimInfo, clearAllDisturbances) == 16);
+    static_assert(sizeof(remixapi_WaterDisturbanceInfo) == 48 && offsetof(remixapi_WaterDisturbanceInfo, position) == 16 &&
+                  offsetof(remixapi_WaterDisturbanceInfo, flags) == 36 && offsetof(remixapi_WaterDisturbanceInfo, sludgeClearStrength) == 40);
+    static_assert(REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE == 1 << 27);
+
+    remixapi_InitializeLibraryInfo info = {};
+    info.sType = REMIXAPI_STRUCT_TYPE_INITIALIZE_LIBRARY_INFO;
+    info.version = REMIXAPI_VERSION_MAKE(1, 23, 0);
+    remixapi_Interface interf = {};
+    require(remixapi_InitializeLibrary(&info, &interf) == REMIXAPI_ERROR_CODE_SUCCESS, "1.23 client initializes");
+    require(interf.SetWaterSim != nullptr && interf.AddWaterDisturbance != nullptr, "1.23 client gets the water simulation slots");
+
+    const auto accepted = REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+    const auto invalid = REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+
+    remixapi_WaterSimInfo state = {};
+    require(interf.SetWaterSim(nullptr) == invalid, "the state needs a struct");
+    require(interf.SetWaterSim(&state) == invalid, "the state needs its sType");
+    state.sType = REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO;
+    require(interf.SetWaterSim(&state) == accepted, "a state passes its checks and needs a device");
+
+    remixapi_WaterDisturbanceInfo disturbance = {};
+    require(interf.AddWaterDisturbance(nullptr) == invalid, "a disturbance needs a struct");
+    require(interf.AddWaterDisturbance(&disturbance) == invalid, "a disturbance needs its sType");
+    disturbance.sType = REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO;
+    disturbance.radius = 1.f;
+
+    const float notFinite[] = { std::nanf(""), INFINITY, -INFINITY };
+    for (const uint32_t flags : { 0u, 2u, 1u, 3u }) {
+      const bool ownClearing = (flags & REMIXAPI_WATER_DISTURBANCE_BIT_SLUDGE_CLEAR_ENABLED) != 0;
+      disturbance.flags = flags;
+      for (const float strength : { -1.f, 0.f, 1.f }) {
+        disturbance.strength = strength;
+        disturbance.sludgeClearStrength = 0.f;
+        require(interf.AddWaterDisturbance(&disturbance) == accepted, "finite strengths are accepted");
+        disturbance.sludgeClearStrength = -1.f;
+        require(interf.AddWaterDisturbance(&disturbance) == (ownClearing ? invalid : accepted),
+                "a negative clear strength is rejected only when it is read");
+        for (const float value : notFinite) {
+          disturbance.sludgeClearStrength = value;
+          require(interf.AddWaterDisturbance(&disturbance) == (ownClearing ? invalid : accepted),
+                  "a clear strength that is not finite is rejected only when it is read");
+        }
+      }
+      disturbance.sludgeClearStrength = 0.f;
+      for (const float value : notFinite) {
+        disturbance.strength = value;
+        require(interf.AddWaterDisturbance(&disturbance) == invalid, "a strength that is not finite is rejected");
+        disturbance.strength = 0.f;
+        disturbance.position.y = value;
+        require(interf.AddWaterDisturbance(&disturbance) == invalid, "a position that is not finite is rejected");
+        disturbance.position.y = 0.f;
+      }
+    }
+  }
+
 }
 
 int main() {
@@ -434,6 +497,7 @@ int main() {
     dxvk::testInstanceSlots();
     dxvk::testD3D9ImportSlots();
     dxvk::testMaterialDescriptions();
+    dxvk::testWaterSimSlots();
   } catch (const dxvk::DxvkError& error) {
     std::cerr << "TEST FAILED: " << error.message() << std::endl;
     return -1;

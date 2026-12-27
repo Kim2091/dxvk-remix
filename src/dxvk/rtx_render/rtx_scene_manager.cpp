@@ -51,6 +51,7 @@
 #include "rtx_preserved_object_picking.h"
 #include "rtx_terrain_baker.h"
 #include "rtx_texture_manager.h"
+#include "rtx_water_sim.h"
 #include "rtx_texture.h"
 #include "rtx_xess.h"
 
@@ -464,6 +465,9 @@ namespace dxvk {
     m_startInMediumMaterialIndex_inCache = kInvalidMaterialCacheIndex;
     m_lastResolvedStartInMediumMaterialIndexInCache = kInvalidMaterialCacheIndex;
     m_lastUploadedStartInMediumMaterialIndexInCache = kInvalidMaterialCacheIndex;
+    m_sludgeWaterMaterialIndex = SURFACE_INDEX_INVALID;
+    m_sludgeWaterMaterialIndex_inCache = kInvalidMaterialCacheIndex;
+    m_lastUploadedSludgeWaterMaterialIndexInCache = kInvalidMaterialCacheIndex;
   }
 
   void SceneManager::invalidateChangedReplacements(const AssetChanges& changes) {
@@ -1337,6 +1341,8 @@ namespace dxvk {
     m_startInMediumMaterialIndex = SURFACE_INDEX_INVALID;
     m_fogStartInMediumMaterialIndex_inCache = UINT32_MAX;
     m_startInMediumMaterialIndex_inCache = UINT32_MAX;
+    m_sludgeWaterMaterialIndex = SURFACE_INDEX_INVALID;
+    m_sludgeWaterMaterialIndex_inCache = kInvalidMaterialCacheIndex;
 
     if (m_uniqueObjectSearchDistance != RtxOptions::uniqueObjectDistance()) {
       m_uniqueObjectSearchDistance = RtxOptions::uniqueObjectDistance();
@@ -3660,11 +3666,13 @@ namespace dxvk {
     }
     ScopedCpuProfileZone();
 
-    // A change of the camera medium is found by comparing slots, so a remembered slot must keep its material.
-    const std::array<uint32_t, 3> mediumSlots {
+    // A change of the camera medium is found by comparing slots, so a remembered slot must keep its material. The same
+    // goes for the water that sludge opens into.
+    const std::array<uint32_t, 4> mediumSlots {
       m_externalStartInMediumMaterialIndex_inCache,
       m_lastResolvedStartInMediumMaterialIndexInCache,
-      m_lastUploadedStartInMediumMaterialIndexInCache };
+      m_lastUploadedStartInMediumMaterialIndexInCache,
+      m_lastUploadedSludgeWaterMaterialIndexInCache };
 
     const auto& materials = m_surfaceMaterialCache.getObjectTable();
     const uint32_t slotCount = uint32_t(m_surfaceMaterialSlotStates.size());
@@ -5079,7 +5087,7 @@ namespace dxvk {
 
   // Fills the per-surface material table on worker threads and uploads the records that differ from what the buffer holds
   // (all of them without rtx.incrementalSurfaceMaterialUpload). The slots of a point instancer after its first are written by
-  // the GPU culling pass from their template. The camera-medium record, if any, goes last.
+  // the GPU culling pass from their template. The records of extraSurfaceMaterialCount() go last.
   void SceneManager::uploadSurfaceMaterials(const Rc<RtxContext>& ctx) {
     const SurfaceTable& surfaceTable = m_accelManager.getSurfaceTable();
     const uint32_t runCount = uint32_t(surfaceTable.runCount());
@@ -5092,7 +5100,7 @@ namespace dxvk {
       m_uploadedSurfaceMaterialBuffer = m_surfaceMaterialBuffer;
     }
     m_surfaceMaterialRecords.begin(surfaceTable.runs());
-    if (hasMediumMaterial) {
+    for (uint32_t i = 0; i < extraSurfaceMaterialCount(); ++i) {
       m_surfaceMaterialRecords.appendSlot();
     }
 
@@ -5119,17 +5127,53 @@ namespace dxvk {
       concurrency::parallel_for<uint32_t>(0, chunkCount, processChunk);
     }
 
+    updateExtraSurfaceMaterialIndices(surfaceTable.slotCount());
     if (hasMediumMaterial) {
-      m_startInMediumMaterialIndex = surfaceTable.slotCount();
       writeRecord(runCount, m_startInMediumMaterialIndex, m_startInMediumMaterialIndex_inCache);
-    } else {
-      m_startInMediumMaterialIndex = SURFACE_INDEX_INVALID;
+    }
+    if (m_sludgeWaterMaterialIndex_inCache != kInvalidMaterialCacheIndex) {
+      writeRecord(runCount + (hasMediumMaterial ? 1 : 0), m_sludgeWaterMaterialIndex, m_sludgeWaterMaterialIndex_inCache);
     }
     m_lastUploadedStartInMediumMaterialIndexInCache = m_startInMediumMaterialIndex_inCache;
+    m_lastUploadedSludgeWaterMaterialIndexInCache = m_sludgeWaterMaterialIndex_inCache;
 
     m_surfaceMaterialRecords.upload([&](size_t offset, size_t size, const void* data) {
       ctx->writeToBuffer(m_surfaceMaterialBuffer, offset, size, data);
     });
+  }
+
+  uint32_t SceneManager::extraSurfaceMaterialCount() const {
+    return (m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex ? 1u : 0u) +
+           (m_sludgeWaterMaterialIndex_inCache != kInvalidMaterialCacheIndex ? 1u : 0u);
+  }
+
+  void SceneManager::updateExtraSurfaceMaterialIndices(uint32_t surfaceCount) {
+    uint32_t next = surfaceCount;
+    m_startInMediumMaterialIndex = m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex ? next++ : SURFACE_INDEX_INVALID;
+    m_sludgeWaterMaterialIndex = m_sludgeWaterMaterialIndex_inCache != kInvalidMaterialCacheIndex ? next++ : SURFACE_INDEX_INVALID;
+  }
+
+  void SceneManager::trackSludgeWaterMaterial() {
+    m_sludgeWaterMaterialIndex_inCache = kInvalidMaterialCacheIndex;
+    if (!RtxWaterSim::isEnabled() || !RtxWaterSim::Sludge::enable()) {
+      return;
+    }
+    TranslucentMaterialData sludgeWater;
+    sludgeWater.setRefractiveIndex(RtxWaterSim::Sludge::kWaterRefractiveIndex);
+    sludgeWater.setTransmittanceColor(RtxWaterSim::Sludge::waterTransmittance());
+    sludgeWater.setTransmittanceMeasurementDistance(RtxWaterSim::Sludge::waterMeasurementDistanceMeters() * RtxOptions::getMeterToWorldUnitScale());
+    const auto samplerIndex = trackSampler(getOrCreateExternalSampler());
+    m_sludgeWaterMaterialIndex_inCache = trackSurfaceMaterial(
+      RtSurfaceMaterial(createTranslucentSurfaceMaterial(sludgeWater, samplerIndex, true)));
+  }
+
+  bool SceneManager::hasSimulatedWater() const {
+    for (const RtInstance* instance : m_instanceManager.getInstanceTable()) {
+      if ((instance->surface.isAnimatedWater || instance->surface.isSludge) && !instance->isHidden()) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void SceneManager::prepareSceneData(Rc<RtxContext> ctx, DxvkBarrierSet& execBarriers) {
@@ -5329,6 +5373,7 @@ namespace dxvk {
       }
       m_lastResolvedStartInMediumMaterialIndexInCache = m_startInMediumMaterialIndex_inCache;
     }
+    trackSludgeWaterMaterial();
 
     // A camera cut keeps the scene and resets only temporal history (the camera's own cut detection does that).
     // A cut counts once the next frame's camera is still away from where the camera was before the cut, so a camera
@@ -5399,6 +5444,7 @@ namespace dxvk {
 
     RtxParticleSystemManager& particles = m_device->getCommon()->metaParticleSystem();
     particles.simulate(ctx.ptr());
+    m_device->getCommon()->metaWaterSim().update(ctx.ptr(), RtxWaterSim::isEnabled() && hasSimulatedWater());
 
     m_instanceManager.findPortalForVirtualInstances(m_cameraManager, m_rayPortalManager);
     m_instanceManager.createViewModelInstances(ctx, m_cameraManager, m_rayPortalManager);
@@ -5486,6 +5532,7 @@ namespace dxvk {
       }
     }
     const bool startInMediumStateChanged = m_startInMediumMaterialIndex_inCache != m_lastUploadedStartInMediumMaterialIndexInCache;
+    const bool sludgeWaterStateChanged = m_sludgeWaterMaterialIndex_inCache != m_lastUploadedSludgeWaterMaterialIndexInCache;
     bool surfaceMaterialsUploaded = false; // [PointInstancerCheck]
     // A live material written in place changes the tables without a scene change (patchLiveMaterialSlots).
     // So does a displacement scale option, which every displaced record bakes in.
@@ -5499,6 +5546,7 @@ namespace dxvk {
       !m_accelManager.wasSceneUnchangedThisFrame() ||
       TerrainBaker::needsTerrainBaking() ||
       startInMediumStateChanged ||
+      sludgeWaterStateChanged ||
       m_liveMaterialUploadPending ||
       displacementFactorsChanged;
     if (m_liveMaterialUploadPending && m_accelManager.wasSceneUnchangedThisFrame()) {
@@ -5516,15 +5564,11 @@ namespace dxvk {
 
       // A frame can have cached materials but no surface in the acceleration structure yet (for example the first
       // frames of a load); there is nothing to upload then, and a zero-sized buffer cannot be created.
-      const bool hasSurfaceMaterialEntries = m_accelManager.getSurfaceCount() > 0 ||
-        m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex;
+      const bool hasSurfaceMaterialEntries = m_accelManager.getSurfaceCount() > 0 || extraSurfaceMaterialCount() > 0;
       if (m_surfaceMaterialCache.getTotalCount() > 0 && hasSurfaceMaterialEntries) {
         ScopedGpuProfileZone(ctx, "updateSurfaceMaterials");
         // Note: We duplicate the materials in the buffer so we don't have to do pointer chasing on the GPU
-        size_t surfaceMaterialsGPUSize = m_accelManager.getSurfaceCount() * kSurfaceMaterialGPUSize;
-        if (m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex) {
-          surfaceMaterialsGPUSize += kSurfaceMaterialGPUSize;
-        }
+        const size_t surfaceMaterialsGPUSize = (size_t(m_accelManager.getSurfaceCount()) + extraSurfaceMaterialCount()) * kSurfaceMaterialGPUSize;
 
         matInfo.size = align(surfaceMaterialsGPUSize, kBufferAlignment);
         if (m_surfaceMaterialBuffer == nullptr || matInfo.size > m_surfaceMaterialBuffer->info().size) {
@@ -5544,9 +5588,7 @@ namespace dxvk {
         std::memcpy(m_uploadedDisplacementFactors, displacementFactors, sizeof(displacementFactors));
       }
     } else {
-      m_startInMediumMaterialIndex = m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex
-        ? m_accelManager.getSurfaceCount()
-        : SURFACE_INDEX_INVALID;
+      updateExtraSurfaceMaterialIndices(m_accelManager.getSurfaceCount());
     }
 
     // GPU-driven PointInstancer culling: overwrites visible instance placeholders

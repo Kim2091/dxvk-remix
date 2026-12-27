@@ -240,6 +240,14 @@ namespace dxvk {
       require((plain & (SURFACE_CUTOUT_FLAG | SURFACE_VIEWER_LIT_FLAG)) == 0, "A plain surface is not viewer lit.");
     }
 
+    void testSludgeSharesCutoutBits() {
+      const uint32_t plain = bufferFlags(pack(makeSurface()));
+      RtSurface surface = makeSurface();
+      surface.isSludge = true;
+      require((bufferFlags(pack(surface)) ^ plain) == SURFACE_SLUDGE_FLAG, "The sludge flag has a bit of its own without a cutout.");
+      require((plain & SURFACE_SLUDGE_FLAG) == 0 && (SURFACE_SLUDGE_FLAG & SURFACE_VIEWER_LIT_FLAG) == 0, "A plain surface is not sludge.");
+    }
+
   }
 
 }
@@ -254,6 +262,7 @@ int main() {
     dxvk::testAdditiveBlendSharesIndexStride();
     dxvk::testFacingSharesIndexStride();
     dxvk::testViewerLitSharesCutoutBits();
+    dxvk::testSludgeSharesCutoutBits();
   } catch (const dxvk::DxvkError& error) {
     std::cerr << "TEST FAILED: " << error.message() << std::endl;
     return -1;

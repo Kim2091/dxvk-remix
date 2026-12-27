@@ -57,6 +57,8 @@ static const uint32_t surfaceBlendTypeMask = 0xfu;
 #define SURFACE_CUTOUT_TERMS_OFFSET_MAX 7
 // Without a cutout, bit 9 marks a surface with the ViewerLit category. A surface with a cutout has no room for it.
 #define SURFACE_VIEWER_LIT_FLAG (1u << 9)
+// Without a cutout, bit 10 marks a surface with the Sludge category.
+#define SURFACE_SLUDGE_FLAG (1u << 10)
 // Bits 19-20 of the texture flags hold the mask channel. The mask's sampler index takes 11 bits: its low 10 bits are
 // texture flags bits 21-30, and its high bit is texture flags bit 16. The mask's texture index is the high 16 bits of
 // the record's last dword.

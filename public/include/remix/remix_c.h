@@ -66,7 +66,7 @@
 // The runtime writes only the part of remixapi_Interface that the caller's
 // version knows. See docs/RemixApi-Migration.md, "Version and compatibility".
 #define REMIXAPI_VERSION_MAJOR 1
-#define REMIXAPI_VERSION_MINOR 22
+#define REMIXAPI_VERSION_MINOR 23
 #define REMIXAPI_VERSION_PATCH 0
 
 // The oldest version of the Remix Plus 1.x line. A caller that passes it loads on every 1.x runtime
@@ -210,6 +210,9 @@ extern "C" {
     // Added in 1.22. Flat structs.
     REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT              = 0x4E561010,
     REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT               = 0x4E561011,
+    // Added in 1.23, for the water simulation. NVIDIA's header has the same structs as 30 and 31.
+    REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO                       = 0x4E560108,
+    REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO               = 0x4E560109,
     // NOTE: if adding a new struct, register it in 'rtx_remix_specialization.inl'
     //       and only extend this enum by appending, never adjust the order of these 
     //       as that will break backwards compatibility.
@@ -1195,6 +1198,9 @@ extern "C" {
     REMIXAPI_INSTANCE_CATEGORY_BIT_SMOOTH_NORMALS            = 1 << 24,
     REMIXAPI_INSTANCE_CATEGORY_BIT_HAIR_CARDS                = 1 << 25,
     REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL                = 1 << 26,
+    // Something opaque that floats on water, such as the slime of a toxic pool. With rtx.waterSim.sludge.enable,
+    // disturbances of the water open it (documentation/WaterSimulation.md). Ignored before version 1.23.
+    REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE                    = 1 << 27,
     // Remix Plus categories are taken from the top of the field down, so upstream additions from the bottom never
     // collide with them. A runtime that predates them ignores them.
     // Directly visible surfaces of the instance are outlined in lenses that highlight (documentation/Lens.md).
@@ -3112,6 +3118,41 @@ extern "C" {
   typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_DrawParticleBatch)(const remixapi_ParticleBatchInfo* info);
   REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawParticleBatch(const remixapi_ParticleBatchInfo* info);
 
+  // The water simulation (rtx.waterSim.*, documentation/WaterSimulation.md) moves level surfaces marked as animated water
+  // near the camera. Wind waves need no calls. Both functions do nothing while rtx.waterSim.enable is off.
+  typedef struct remixapi_WaterSimInfo {
+    remixapi_StructType sType;                // REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO
+    void*               pNext;
+    remixapi_Bool       clearAllDisturbances; // Flattens the ripples and drops the disturbances that still wait.
+  } remixapi_WaterSimInfo;
+
+  // Sets the state of the water simulation. Call it when the state changes, for example when a level starts to load.
+  // Added in 1.23. Goes through the bridge.
+  typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_SetWaterSim)(const remixapi_WaterSimInfo* info);
+
+  typedef enum remixapi_WaterDisturbanceFlagBit {
+    // Clears sludge by sludgeClearStrength instead of by the size of strength.
+    REMIXAPI_WATER_DISTURBANCE_BIT_SLUDGE_CLEAR_ENABLED = 1 << 0,
+  } remixapi_WaterDisturbanceFlagBit;
+  typedef uint32_t remixapi_WaterDisturbanceFlags;
+
+  // A round dent pressed into the simulated water, which spreads out as waves.
+  typedef struct remixapi_WaterDisturbanceInfo {
+    remixapi_StructType            sType;               // REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO
+    void*                          pNext;
+    remixapi_Float3D               position;            // In the space of this frame's instances and camera.
+    float                          radius;              // In game units.
+    float                          strength;            // Depth of the dent in game units. A negative depth raises the
+                                                        // water, and 0 makes no wave.
+    remixapi_WaterDisturbanceFlags flags;               // REMIXAPI_WATER_DISTURBANCE_BIT_*. Unknown bits are ignored.
+    float                          sludgeClearStrength; // 0 or more, in game units. Read only with SLUDGE_CLEAR_ENABLED.
+  } remixapi_WaterDisturbanceInfo;
+
+  // Queues one disturbance. The runtime applies up to 32 per frame, in the order of the calls, so send the most important
+  // first. Returns REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS for a value that is not finite or a negative clear strength.
+  // Added in 1.23. Goes through the bridge, one message per call.
+  typedef remixapi_ErrorCode(REMIXAPI_PTR* PFN_remixapi_AddWaterDisturbance)(const remixapi_WaterDisturbanceInfo* info);
+
   // NOTE: If adding a new function, append it at the END of the struct and bump REMIXAPI_VERSION_MINOR.
   //       Never insert, reorder, remove or reuse a slot: a client only knows the prefix of the struct
   //       that existed at its own version, and the runtime writes only that prefix.
@@ -3209,6 +3250,10 @@ extern "C" {
 
     // Added in 1.17. The runtime writes it only for callers that pass 1.17 or later.
     PFN_remixapi_DrawParticleBatch          DrawParticleBatch;
+
+    // Added in 1.23. The runtime writes them only for callers that pass 1.23 or later.
+    PFN_remixapi_SetWaterSim                SetWaterSim;
+    PFN_remixapi_AddWaterDisturbance        AddWaterDisturbance;
   } remixapi_Interface;
 
   REMIXAPI remixapi_ErrorCode REMIXAPI_CALL remixapi_InitializeLibrary(

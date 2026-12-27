@@ -336,6 +336,7 @@ enum class InstanceCategories : uint32_t {
   HighlightHostile,
   HeatSource,
   ViewerLit,
+  Sludge,
 
   Count,
 };
