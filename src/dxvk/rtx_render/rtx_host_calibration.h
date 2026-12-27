@@ -16,6 +16,7 @@
 // rtx.lightConversionIntensityFactor stay content factors at 1, and a game integration's own light gain should
 // only match the engine's falloff. Measure with the photometer (dev menu, Diagnostics) and the handoff's procedure.
 
+#include <algorithm>
 #include <cmath>
 
 #include "rtx_option.h"
@@ -32,6 +33,14 @@ namespace dxvk {
     RTX_OPTION("rtx.hostCalibration", float, emissiveOffsetEv, 0.0f,
                "The level of emissive surfaces relative to the lights, in stops: emissives are scaled by 2^(lightsEv + "
                "emissiveOffsetEv). Games author emissives and lights on different scales, and this sets the difference.");
+
+    RTX_OPTION("rtx.hostCalibration", float, nearLightLimit, 0.0f,
+               "The most a single small round light gives a surface right next to it, in the game's own light units (before "
+               "lightsEv): radiance x pi x radius^2 / distance^2 never passes this value. A game's lamp shines from a point "
+               "in the air and is at its brightest a fixed level, while a light at the tip of a flame burns out the candle, "
+               "the hearth or the wall beside it. Light further away hardly changes: it falls by half at the distance where "
+               "the light alone would give this value. Applies to sphere lights without a projected image. 0 = off, the "
+               "physical falloff.");
 
     RTX_OPTION("rtx.hostCalibration", bool, exposureRelativeEmissiveBlends, false,
                "Caps the brightest colour channel of blended surfaces that emit (the alpha-blended, additive and "
@@ -81,6 +90,17 @@ namespace dxvk {
                "by alpha.");
 
     static float lightScale() { return std::exp2(lightsEv()); }
+
+    // The distance that is added (as a square) to the distance from a sphere light so that its irradiance stays below
+    // nearLightLimit. In the game's light units, before lightsEv and the pre-exposure. 0 = physical falloff.
+    static float nearLightSoftening(const float radianceLuminance, const float radius, const float limit) {
+      const float intensity = radianceLuminance * 3.14159265f * radius * radius;
+      if (!(limit > 0.0f) || !std::isfinite(intensity) || !(intensity > 0.0f)) {
+        return 0.0f;
+      }
+      // Half floats carry it to the shaders.
+      return std::min(std::sqrt(intensity / limit), 65000.0f);
+    }
     static float emissiveScale() { return std::exp2(lightsEv() + emissiveOffsetEv()); }
   };
 

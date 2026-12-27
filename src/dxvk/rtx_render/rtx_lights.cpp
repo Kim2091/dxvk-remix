@@ -38,6 +38,8 @@ namespace {
   // typed light): the renderer's pre-exposure (rtx_pre_exposure.h), times the host calibration
   // (rtx_host_calibration.h) for every light but the sky provider's own. The light upload is single-threaded.
   float s_radianceEncodeScale = 1.0f;
+  // rtx.hostCalibration.nearLightLimit for this light, set with the scale above. 0 = off.
+  float s_nearLightLimit = 0.0f;
 }
 
 namespace dxvk {
@@ -463,7 +465,9 @@ void RtSphereLight::writeGPUData(unsigned char* data, std::size_t& offset, bool 
     assert(pGobo->textureIndex < BINDING_INDEX_INVALID);
     writeGPUHelper(data, offset, static_cast<uint16_t>(pGobo->textureIndex));
   } else {
-    writeGPUPadding<2>(data, offset);
+    // rtx.hostCalibration.nearLightLimit, see sphereLightCreate in sphere_light.slangh.
+    const float luminance = 0.2126f * m_radiance.x + 0.7152f * m_radiance.y + 0.0722f * m_radiance.z;
+    writeGPUHelper(data, offset, glm::packHalf1x16(HostCalibration::nearLightSoftening(luminance, m_radius, s_nearLightLimit)));
   }
 
   writeGPUHelper(data, offset, packLogLuv32(m_radiance * s_radianceEncodeScale));  // pre-exposure x calibration
@@ -1579,6 +1583,7 @@ bool RtLight::calcGoboProjection(RtLightGoboGPUData& goboData, const bool isWorl
 
 void RtLight::writeGPUData(unsigned char* data, std::size_t& offset, const bool isWorldLeftHanded) const {
   s_radianceEncodeScale = PreExposure::get() * (isSkyProviderLight ? 1.0f : HostCalibration::lightScale());
+  s_nearLightLimit = isSkyProviderLight ? 0.0f : HostCalibration::nearLightLimit();
   switch (m_type) {
   default:
     assert(false);

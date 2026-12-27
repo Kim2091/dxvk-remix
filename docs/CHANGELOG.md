@@ -276,6 +276,11 @@ RTXDI ranks its light candidates without a shadow test, so a sun that is blocked
 - Measured: a lamp-lit room at the Medium preset, option off, on, and the light BVH: mean brightness 24.5, 27.4, 27.9; change from frame to frame (p99) 1.7, 1.0, 1.0.
 - Commits: 1954ee1e7e7.
 
+### A lamp can be kept from burning out what is right next to it
+A game's lamp shines from a point in the air and never gives more than its own level. A light moved to the tip of a flame gives its candle, hearth or wall a hundred times that. The new option is the most a single sphere light gives a surface: its falloff goes from 1 / d^2 to 1 / (d^2 + s^2), with s from the light's own strength, so light further away hardly changes. It holds for surfaces, reflections of the light and fog alike. Lights with a projected image are left out.
+- Options: added `rtx.hostCalibration.nearLightLimit` (default 0 = off), in the photometer's section of the developer menu.
+- Commits: the commit that adds this entry.
+
 ### View models: lamps in the hand and scopes
 A light right beside a held object can light it as from a chosen distance, so a lamp in the player's hand no longer turns the weapon white or the dust around it into fog. The empty parts of a scope's see-through layers can be passed without a full surface evaluation.
 - Options: added `rtx.viewModel.minLightDistance` (0) and `rtx.viewModel.passSeeThroughLayers`.

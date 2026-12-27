@@ -153,6 +153,10 @@ namespace dxvk {
     }
     RemixGui::DragFloat("Host lights (stops)", &HostCalibration::lightsEvObject(), 0.05f, -24.0f, 24.0f, "%.2f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.lightsEv: converts the game's light units to physical.");
+    RemixGui::DragFloat("Most light next to a lamp", &HostCalibration::nearLightLimitObject(), 0.01f, 0.0f, 1000.0f, "%.2f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.nearLightLimit: a small light gives a surface right next to it "
+                                  "no more than this, in the game's light units, so a flame does not burn out its "
+                                  "candle or hearth. 0 = off.");
     RemixGui::DragFloat("Host emissives vs lights (stops)", &HostCalibration::emissiveOffsetEvObject(), 0.05f, -24.0f, 24.0f, "%.2f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveOffsetEv: emissives are scaled by 2^(lightsEv + this).");
     RemixGui::Checkbox("Effects glow relative to exposure", &HostCalibration::exposureRelativeEmissiveBlendsObject());

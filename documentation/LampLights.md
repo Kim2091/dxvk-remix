@@ -45,6 +45,8 @@ The runtime sends each lamp as a game point light with a pure quadratic falloff 
 
 A starting value can come from physical units. One runtime light unit with the NUMOS sky is luxPerUnit lux (1.27e5 lux over the luminance of `rtx.atmosphere.sunIlluminance` × `sunIntensity`, about 7768 lux at the defaults). If a lamp of luminance Y is a bulb of L candela and one world unit is a metre, the starting value is L / (Y × luxPerUnit). For example, a lamp of the colour (2.0, 1.95, 1.7), luminance 1.94, taken as a 60 W bulb of about 64 cd, gives 64 / (1.94 × 7768), about 0.0042. The bulb is an assumption, not a measurement.
 
+A light at the tip of a flame can burn out the candle, the hearth or the wall right beside it. `rtx.hostCalibration.nearLightLimit` is the most one sphere light gives a surface, in the game's light units. Light further away hardly changes. 0, the default, is the physical falloff.
+
 ## On and off
 
 The lamp colour decides the light every frame, so a dimmed lamp gives a dimmer light. A lamp whose colour is zero has no light. Lights are sent each frame, as a game sends its own lights. The runtime keeps a game light that stood still after the game stops sending it, so a lamp the game does not draw, for example because it is out of view, keeps lighting the room.

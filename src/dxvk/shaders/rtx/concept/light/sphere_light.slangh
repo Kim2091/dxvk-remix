@@ -33,7 +33,7 @@ float sphereLightCalcPositionalWeight(SphereLight sphereLight, vec3 position, in
   // Note: Treat the light as a point light and get the incoming luminance to the viewer
   return safePositiveDivide(
     calcBt709Luminance(sphereLightCalcPower(sphereLight) / (4.0f * pi)),
-    lightDistance2,
+    lightDistance2 + sphereLight.nearSoftening2,
     lightWeightEpsilon
   );
 }
@@ -68,6 +68,9 @@ SphereLight sphereLightCreate(DecodedPolymorphicLight decodedPolymorphicLight)
   sphereLight.gobo = lightGoboCreate(
     sphereLight.shaping.enabled && (decodedPolymorphicLight.data3.w & lightFlagGobo) != 0u,
     data03.y, decodedPolymorphicLight.data2, decodedPolymorphicLight.data3);
+  // Note: A light with a gobo has the gobo's texture index in these bits.
+  sphereLight.nearSoftening2 = (decodedPolymorphicLight.data3.w & lightFlagGobo) != 0u
+    ? 0.0f : square(uint16BitsToF32(data03.y));
 
   return sphereLight;
 }
@@ -186,7 +189,9 @@ LightSample sphereLightSampleArea(SphereLight sphereLight, vec2 sampleCoordinate
 
   lightSample.position = spherePositionSample;
   lightSample.normal = sphereNormalSample;
-  lightSample.radiance = sphereLight.radiance * lightShaping;
+  // Note: The factor turns the falloff 1 / d^2 into 1 / (d^2 + s^2), so the irradiance has an upper bound.
+  lightSample.radiance = sphereLight.radiance * lightShaping
+    * (lightDistance2 / max(lightDistance2 + sphereLight.nearSoftening2, lightSamplingEpsilon));
   lightSample.solidAnglePdf = solidAnglePdf;
 
   return lightSample;
