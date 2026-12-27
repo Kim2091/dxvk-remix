@@ -3060,7 +3060,7 @@ layouts, revisions and slots mean the same thing on both lines:
   (`REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`).
 - 1.22 is the cover layer (`remixapi_MaterialInfoCoverEXT`, `0x4E561010`) and the falloff of a light
   (`remixapi_LightInfoFalloffEXT`, `0x4E561011`), and the category bit `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`
-  (`1u << 31`), which uses up the category bits. The dielectric specular gets revision 3, and
+  (`1u << 31`). The dielectric specular gets revision 3, and
   `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` comes to this line. It appends no interface slot.
 - 1.23 is the water simulation: the slots `SetWaterSim` and `AddWaterDisturbance` with `remixapi_WaterSimInfo`
   (`0x4E560108`) and `remixapi_WaterDisturbanceInfo` (`0x4E560109`), and the category bit

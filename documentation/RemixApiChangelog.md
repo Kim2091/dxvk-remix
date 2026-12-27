@@ -142,8 +142,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the flag, and through the 32-bit bridge it reaches the runtime as before. See
   `docs/RemixApi.md`, "Dielectric specular".
 - 2026-12-26: version 1.22.0, `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT` (`1u << 31`): the
-  instance gets the light of `rtx.hostCalibration.viewerLight`, which is off by default. It is
-  the last free category bit. An older runtime ignores it. The 32-bit bridge forwards the
+  instance gets the light of `rtx.hostCalibration.viewerLight`, which is off by default. An
+  older runtime ignores it. The 32-bit bridge forwards the
   category flags as they are.
 - 2026-12-26: version 1.22.0, the falloff of a light. The flat struct
   `remixapi_LightInfoFalloffEXT` (`REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT` = 0x4E561011),
