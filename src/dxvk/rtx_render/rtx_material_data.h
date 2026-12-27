@@ -131,6 +131,8 @@
   X(DielectricSpecular,               dielectric_specular,                    Vector3,        Vector3(0.f),               Vector3(1.f),               Vector3(0.f)) \
   /* The dielectric F0 lights highlights only (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY). */ \
   X(DielectricSpecularDirectOnly,     dielectric_specular_direct_only,        bool,           false,                      true,                       false) \
+  /* The dielectric F0 is multiplied by the normal texture's alpha (..._FLAG_LEVEL_IN_NORMAL_ALPHA). */ \
+  X(DielectricSpecularInNormalAlpha,  dielectric_specular_in_normal_alpha,    bool,           false,                      true,                       false) \
   /* Specular occlusion (remixapi_MaterialInfoSpecularOcclusionEXT, rtx.specularOcclusion.enable): the share of open */ \
   /* directions above the surface (1 = none occluded) and how strongly it applies. 1 and 1 = no occlusion.            */ \
   X(SpecularOcclusionConstant,        specular_occlusion_constant,            float,          0.f,                        1.f,                        1.f) \
@@ -204,7 +206,25 @@
   X(FilterMode,                       filter_mode,                        uint8_t,  lss::Mdl::Filter::Nearest,  lss::Mdl::Filter::Linear,  lss::Mdl::Filter::Linear)  \
   X(WrapModeU,                        wrap_mode_u,                        uint8_t,  lss::Mdl::WrapMode::Clamp,  lss::Mdl::WrapMode::Clip,  lss::Mdl::WrapMode::Repeat) \
   X(WrapModeV,                        wrap_mode_v,                        uint8_t,  lss::Mdl::WrapMode::Clamp,  lss::Mdl::WrapMode::Clip,  lss::Mdl::WrapMode::Repeat) \
-  LIST_TEXTURE_TRANSFORM_CONSTANTS(X)
+  LIST_TEXTURE_TRANSFORM_CONSTANTS(X) \
+  /* Per-material normal and animated-water values (remixapi_MaterialInfoTranslucentAnimatedNormalEXT). Each applies  */ \
+  /* only while its TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set in AnimatedNormalFlags, and replaces the global       */ \
+  /* rtx.translucentMaterial setting. With no bit set (the default) the material uses the global settings.            */ \
+  X(AnimatedNormalFlags,              animated_normal_flags,              uint8_t,  0,                          127,                       0) \
+  X(AnimatedNormalIntensity,          animated_normal_intensity,          float,    0.f,                        16.f,                      1.f) \
+  X(AnimatedNormalPrimaryMotionU,     animated_normal_primary_motion_u,   float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalPrimaryMotionV,     animated_normal_primary_motion_v,   float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryMotionU,   animated_normal_secondary_motion_u, float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryMotionV,   animated_normal_secondary_motion_v, float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryScale,     animated_normal_secondary_scale,    float,    1.f / 64.f,                 64.f,                      1.f) \
+  /* Revision 2: the thick medium's look, each only while its AnimatedNormalFlags bit is set (IN_SCATTER,              */ \
+  /* REFLECTION_SCALE, SHORE_FADE). No global setting is replaced; with the bit clear the material looks as before.    */ \
+  X(InScatterColor,                   in_scatter_color,                   Vector3,  Vector3(0.f),               Vector3(64.f),             Vector3(0.f)) \
+  X(ReflectionScale,                  reflection_scale,                   float,    0.f,                        64.f,                      1.f) \
+  X(ShoreFadeDepth,                   shore_fade_depth,                   float,    0.f,                        65504.0f,                  0.f) \
+  /* Revision 3: the sparkle of the rippled surface, only while the SPARKLE bit is set.                                */ \
+  X(SparkleStrength,                  sparkle_strength,                   float,    0.f,                        64.f,                      0.f) \
+  X(SparklePower,                     sparkle_power,                      float,    1.f,                        65504.0f,                  1.f)
 
 #define LIST_TRANSLUCENT_MATERIAL_PARAMS(X)\
   LIST_TRANSLUCENT_MATERIAL_TEXTURES(X) \
@@ -241,12 +261,14 @@
 constexpr bool isHashedOnlyWhenSet(std::string_view name) {
   return name == "TextureScrollRate" || name == "TextureScrollAngle" || name == "TextureScale" ||
          name == "TextureOffset" || name == "TextureRotation" ||
-         name == "DielectricSpecular" || name == "DielectricSpecularDirectOnly" ||
+         name == "DielectricSpecular" || name == "DielectricSpecularDirectOnly" || name == "DielectricSpecularInNormalAlpha" ||
          name == "SpecularOcclusionConstant" || name == "SpecularOcclusionStrength" ||
          name == "BsdfModel" || name == "SpecularWeight" || name == "SpecularColor" || name == "SpecularIor" ||
          name == "DiffuseRoughness" || name == "CoatColor" || name == "CoatIor" || name == "CoatDarkening" ||
          name == "CoatWeightTextureChannel" || name == "CoatRoughnessRampMin" || name == "CoatRoughnessRampMax" ||
-         name == "FuzzWeight" || name == "FuzzColor" || name == "FuzzRoughness" || name == "ThinFilmIor";
+         name == "FuzzWeight" || name == "FuzzColor" || name == "FuzzRoughness" || name == "ThinFilmIor" ||
+         name.substr(0, 14) == "AnimatedNormal" || name == "InScatterColor" ||
+         name == "ReflectionScale" || name == "ShoreFadeDepth" || name == "SparkleStrength" || name == "SparklePower";
 }
 
 #define WRITE_CTOR_ARGS(name, usd_attr, type, minVal, maxVal, defaultVal) \
@@ -587,6 +609,64 @@ namespace dxvk {
     }
   };
 
+  // A cover that settled on a material from above (remixapi_MaterialInfoCoverEXT), with the struct's defaults filled in.
+  // Immutable once built, so copies of a material share it. See documentation/SurfaceMaterialExtension.md, "Entry C".
+  struct MaterialCoverData {
+    enum Texture : uint32_t {
+      kAlbedo,
+      kNormal,
+      kDetailNormal,
+      kNoise,
+      kTextureCount
+    };
+
+    struct Values {
+      Vector3 tint = Vector3(1.f);
+      float roughness = 1.f;
+      float threshold = 0.f;
+      float noiseAmount = 0.f;
+      float edge = 0.f;
+      float textureScale = 1.f;
+      float detailScale = 1.f;
+      float vertexAlphaShift = 0.f;
+      // A unit vector, or zero for the scene's up.
+      Vector3 up = Vector3(0.f);
+      Vector3 axisU = Vector3(0.f);
+      Vector3 axisV = Vector3(0.f);
+      // Not a bool, so the struct has no padding and can be hashed as it is.
+      uint32_t vertexAlpha = 0;
+    };
+    static_assert(sizeof(Values) == 20 * sizeof(float));
+
+    TextureRef textures[kTextureCount];
+    Values values;
+
+    // Calls fn(TextureRef&) for every texture slot, also for empty ones.
+    template<typename Fn> void forEachTexture(const Fn& fn) {
+      for (TextureRef& texture : textures) {
+        fn(texture);
+      }
+    }
+
+    XXH64_hash_t getHash() const {
+      XXH64_hash_t h = XXH64(&values, sizeof(values), 0);
+      for (const TextureRef& texture : textures) {
+        const XXH64_hash_t textureHash = texture.getImageHash();
+        h = XXH64(&textureHash, sizeof(textureHash), h);
+      }
+      return h;
+    }
+
+    // Returns one bit per texture that is loaded, so a material is rebuilt once a texture resolves.
+    uint32_t presenceMask() const {
+      uint32_t mask = 0;
+      for (uint32_t i = 0; i < kTextureCount; ++i) {
+        mask |= textures[i].isImageEmpty() ? 0u : (1u << i);
+      }
+      return mask;
+    }
+  };
+
   // The opaque material's layers: the detail normal and the masked layer read with the second texture coordinate set
   // (remixapi_MaterialInfoOpaqueDetailLayersEXT, documentation/SecondaryTexcoordLayers.md), and the clear coat and the
   // pearlescent tint (remixapi_MaterialInfoOpaqueClearCoatEXT, documentation/ClearCoatMaterial.md). All of them can also
@@ -681,6 +761,8 @@ namespace dxvk {
 
     // The terrain layers (remixapi_MaterialInfoTerrainLayersEXT), or null.
     std::shared_ptr<const TerrainLayersMaterialData> terrainLayers;
+    // The cover (remixapi_MaterialInfoCoverEXT), or null.
+    std::shared_ptr<const MaterialCoverData> cover;
 
     bool hasDetailNormal() const {
       return detailNormalStrength > 0.f;
@@ -707,7 +789,8 @@ namespace dxvk {
     }
 
     bool isSet() const {
-      return hasDetailNormal() || hasMaskedLayer() || hasClearCoat() || hasPearlescent() || terrainLayers != nullptr;
+      return hasDetailNormal() || hasMaskedLayer() || hasClearCoat() || hasPearlescent() || terrainLayers != nullptr ||
+             cover != nullptr;
     }
 
     // Clamps the values to the ranges the GPU encoding holds.
@@ -778,6 +861,10 @@ namespace dxvk {
       if (terrainLayers != nullptr) {
         const XXH64_hash_t terrainHash = terrainLayers->getHash();
         h = XXH64(&terrainHash, sizeof(terrainHash), h);
+      }
+      if (cover != nullptr) {
+        const XXH64_hash_t coverHash = cover->getHash();
+        h = XXH64(&coverHash, sizeof(coverHash), h);
       }
       return h;
     }

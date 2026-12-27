@@ -44,6 +44,7 @@
 * the view model covers most of the frame.
 */
 #include "rtx/pass/tonemap/tonemapping.h"
+#include "rtx/utility/glow_fog.slangh"
 
 [[vk::binding(AUTO_EXPOSURE_HALO_COLOR_INPUT)]]
 RWTexture2D<float4> InColorBuffer;
@@ -59,6 +60,10 @@ Texture2D<uint16_t> SharedFlags;
 
 layout(r8ui, binding = AUTO_EXPOSURE_HALO_PRIMARY_SURFACE_FLAGS_INPUT)
 Texture2D<uint> PrimarySurfaceFlags;
+// What glows in front of a pixel's surface or sky (geometry_resolver.slangh), or the haze in front of a surface
+// (storeHazeForMeter in composite.comp.slang, w < 0). The sky provider only.
+layout(rgba16f, binding = AUTO_EXPOSURE_HALO_FOREGROUND_INPUT)
+Texture2D<float4> AtmosphereForeground;
 
 // Per tile: x = sum(w * log), y = sum(w), z = sum of centre weight over in-scene surface
 // (non-sky, non-view-model) pixels, w = sum of centre weight over all pixels. z / w is the
@@ -66,15 +71,21 @@ Texture2D<uint> PrimarySurfaceFlags;
 layout(rgba32f, binding = AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT)
 RWTexture2D<float4> OutPartials;
 
+// The last exposure (auto_exposure_halo_resolve): x = the exposure, y = 1 once anything was metered.
+layout(rgba32f, binding = AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT)
+RWTexture1D<float4> InState;
+
 layout(push_constant)
 ConstantBuffer<ToneMappingHaloMeterArgs> cb;
 
-// Below this a pixel counts as black rather than as an enormous negative log.
-static const float kMeterFloor = 1e-4f;
 // Floor under the albedo divisor. It caps the gain on specular and emissive light at 20x.
 static const float kMeterAlbedoFloor = 0.05f;
 // The grey card the demodulated lighting is put back onto (incident-meter convention).
 static const float kMeterReferenceAlbedo = 0.18f;
+
+// rtx.autoExposure.halo.brightLimit: a pixel counts up to this exposed level, so a small flame or the sun's disc, which are
+// white at any exposure, do not darken the picture.
+static const float kBrightPixelLevel = 2.0f;
 
 static const uint kMeterThreads = AUTO_EXPOSURE_HALO_TILE * AUTO_EXPOSURE_HALO_TILE;
 
@@ -84,6 +95,8 @@ static const uint kGeometryFlagIsViewModel = 1u << 2;
 // MotionBlurSurfaceFlags::isFirstPerson is bit 4 of PrimarySurfaceFlags: the surface is drawn with the view model
 // camera, also when no view model copy is traced.
 static const uint kSurfaceFlagIsFirstPerson = 1u << 4;
+// GeometryFlags::performPSTR and performPSRR: such a pixel holds a direction in AtmosphereForeground.
+static const uint kGeometryFlagsPsr = (1u << 7) | (1u << 8);
 
 groupshared float g_meterLogSum[kMeterThreads];
 groupshared float g_meterWeightSum[kMeterThreads];
@@ -91,6 +104,8 @@ groupshared float g_meterSurfaceSum[kMeterThreads];
 groupshared float g_meterCentreSum[kMeterThreads];
 // The metered weight with the view model included.
 groupshared float g_meterAllWeightSum[kMeterThreads];
+// The radiance as the picture shows it and the number of pixels in it, while brightLimit is above 0.
+groupshared float2 g_meterBrightSum[kMeterThreads];
 
 float meterWeight(uint2 pixel, uint2 size)
 {
@@ -116,6 +131,7 @@ void meterReduce(uint index)
       g_meterSurfaceSum[index] += g_meterSurfaceSum[index + stride];
       g_meterCentreSum[index] += g_meterCentreSum[index + stride];
       g_meterAllWeightSum[index] += g_meterAllWeightSum[index + stride];
+      g_meterBrightSum[index] += g_meterBrightSum[index + stride];
     }
     GroupMemoryBarrierWithGroupSync();
   }
@@ -133,6 +149,7 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
   float surfaceWeight = 0.0f;
   float allWeight = 0.0f;
   float centreWeight = 0.0f;
+  float2 bright = float2(0.0f);
 
   if (all(id < size))
   {
@@ -149,9 +166,68 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
     // A non-finite pixel would pin the exposure at its floor for good, so it is left out of the meter.
     // It still counts as scene coverage.
     const bool finitePixel = all(isfinite(rawRadiance));
-    const float3 radiance = finitePixel ? max(rawRadiance, float3(0.0f)) : float3(0.0f);
+    float3 radiance = finitePixel ? max(rawRadiance, float3(0.0f)) : float3(0.0f);
 
-    const bool primaryMiss = PrimaryLinearViewZ[gbufferPixel] == cb.primaryMissLinearViewZ;
+    const float primaryLinearViewZ = PrimaryLinearViewZ[gbufferPixel];
+    const bool primaryMiss = primaryLinearViewZ == cb.primaryMissLinearViewZ;
+
+    // Effects in front of the sky are left out. With rtx.hostCalibration.emissiveBlendsFollowExposure their glow follows
+    // the exposure, so one that fills the view (an aurora, a sky made of effects) would drive the exposure to its floor.
+    if (primaryMiss && cb.excludeGlowBeforeSky != 0 && (uint(SharedFlags[gbufferPixel]) & kGeometryFlagsPsr) == 0)
+    {
+      radiance = max(radiance - AtmosphereForeground[gbufferPixel].rgb * cb.invPreExposure, float3(0.0f));
+    }
+
+    // What lies in front of a surface comes off in the reverse order of the composite pass, which lays the haze over it, then
+    // the fog that shines by itself, then the effects. The depth of a pixel seen in a mirror or through water is not that of
+    // its fog, and its AtmosphereForeground holds a direction, so such a pixel stays as it is.
+    const bool surfacePixel = !primaryMiss && (uint(SharedFlags[gbufferPixel]) & kGeometryFlagsPsr) == 0;
+    const float2 view = (gbufferUv * 2.0f - 1.0f) * float2(cb.viewTangentX, cb.viewTangentY);
+    const float surfaceDistance = abs(primaryLinearViewZ) * sqrt(1.0f + dot(view, view));
+    const float4 foreground = surfacePixel && cb.glowUnitsPerKm > 0.0f ? AtmosphereForeground[gbufferPixel] : float4(0.0f);
+
+    // Effects in front of a surface: a cloud on a mountain, a fire. Their glow follows the exposure as well, so the
+    // pixel counts only for what the surface behind adds. AtmosphereForeground.w is the distance of the nearest effect,
+    // or of the surface itself where only that one glows; such a surface stays in the meter.
+    float surfaceShare = 1.0f;
+    if (foreground.w > 0.0f && foreground.w * cb.glowUnitsPerKm < 0.99f * surfaceDistance)
+    {
+      const float glow = (foreground.r + foreground.g + foreground.b) * cb.invPreExposure;
+      const float total = radiance.r + radiance.g + radiance.b;
+      surfaceShare = total > 0.0f && isfinite(glow) ? saturate(1.0f - glow / total) : 1.0f;
+      radiance *= surfaceShare;
+    }
+
+    // The fog that shines by itself: only the light of the surface behind it counts. The same as applyGlowFog in the
+    // composite pass.
+    if (surfacePixel && cb.glowFogMax > 0.0f)
+    {
+      const float share = glowFogShare(surfaceDistance, cb.glowFogStart, cb.glowFogInverseRange, cb.glowFogPower, cb.glowFogMax,
+                                       cb.glowFogCutAtMax != 0);
+      float2 weights = glowFogWeights(share, cb.glowFogDisplayBlend != 0);
+      const float3 fogRadiance = glowFogRadianceAt(share, cb.glowFogNearRadiance, cb.glowFogRadiance);
+      if (cb.glowFogDisplayBlend != 0 && cb.glowFogSurfaceLight > 0.0f)
+      {
+        const float3 albedo = PrimaryAlbedo[gbufferPixel].rgb;
+        weights.y = glowFogSurfaceKept(share, max(albedo.r, max(albedo.g, albedo.b)) * cb.glowFogSurfaceLight,
+                                       max(fogRadiance.r, max(fogRadiance.g, fogRadiance.b)));
+      }
+      radiance = max(radiance - fogRadiance * weights.x, float3(0.0f)) / max(weights.y, 0.05f);
+    }
+
+    // rtx.autoExposure.halo.excludeHaze: the air in front of the surface, as the composite pass stored it. Divided by a
+    // dark surface's albedo below, haze counts as several times the light it is, and every misty view came out too dark.
+    // Only the light of the surface itself counts, as it is without the air. The less of it is left, the less the pixel.
+    const float3 seen = radiance;  // with the haze, for brightLimit
+    if (foreground.w < 0.0f)
+    {
+      const float through = min(-foreground.w, 1.0f);
+      const float haze = (foreground.r + foreground.g + foreground.b) * cb.invPreExposure;
+      const float total = radiance.r + radiance.g + radiance.b;
+      const float share = total > 0.0f && isfinite(haze) ? saturate(1.0f - haze / total) : 0.0f;
+      radiance *= share / max(through, 0.02f);
+      surfaceShare = through * smoothstep(0.0f, 0.1f, share);
+    }
 
     float3 lighting = radiance;
     if (cb.demodulateAlbedo != 0)
@@ -191,10 +267,18 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
         : 1.0f;
       skyFactor = saturate(cb.skyWeightMax) * ramp;
     }
-    allWeight = finitePixel ? centreWeight * skyFactor : 0.0f;
+    // The view model's share of the metered weight compares allWeight with weight, so both leave out effects and haze.
+    allWeight = finitePixel ? centreWeight * skyFactor * surfaceShare : 0.0f;
     weight = allWeight * inScene;
-    weightedLog = weight * log(max(average, kMeterFloor));
+    weightedLog = weight * log(max(average, cb.pixelFloor));
     surfaceWeight = primaryMiss ? 0.0f : centreWeight * inScene;
+
+    if (cb.brightLimit > 0.0f && finitePixel && inScene > 0.0f)
+    {
+      const float4 state = InState[0];
+      const float highest = state.y > 0.5f && state.x > 0.0f ? kBrightPixelLevel / state.x : 3.0e38f;
+      bright = float2(min((seen.r + seen.g + seen.b) * (1.0f / 3.0f), highest), 1.0f);
+    }
   }
 
   g_meterLogSum[index] = weightedLog;
@@ -202,11 +286,12 @@ void main(uint2 id : SV_DispatchThreadID, uint2 group : SV_GroupID, uint index :
   g_meterSurfaceSum[index] = surfaceWeight;
   g_meterCentreSum[index] = centreWeight;
   g_meterAllWeightSum[index] = allWeight;
+  g_meterBrightSum[index] = bright;
   meterReduce(index);
 
   if (index == 0u)
   {
     OutPartials[uint2(group.x * 2u, group.y)] = float4(g_meterLogSum[0], g_meterWeightSum[0], g_meterSurfaceSum[0], g_meterCentreSum[0]);
-    OutPartials[uint2(group.x * 2u + 1u, group.y)] = float4(0.0f, g_meterAllWeightSum[0], 0.0f, 0.0f);
+    OutPartials[uint2(group.x * 2u + 1u, group.y)] = float4(g_meterBrightSum[0].x, g_meterAllWeightSum[0], g_meterBrightSum[0].y, 0.0f);
   }
 }

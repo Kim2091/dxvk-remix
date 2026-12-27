@@ -3,6 +3,7 @@ lssUsd_src = files([
   'usd_mesh_importer.cpp',
   'usd_mesh_importer.h',
   'usd_mesh_samplers.h',
+  'vertex_welder.h',
   'hd/usd_mesh_util.cpp',
   'hd/usd_mesh_util.h',
   'mdl_helpers.h'

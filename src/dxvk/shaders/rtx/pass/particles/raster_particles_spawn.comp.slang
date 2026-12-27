@@ -71,6 +71,29 @@ void main(uint threadIndex : SV_DispatchThreadID)
   }
   const float lifetime = lerp(emitter.motion.x, emitter.motion.y, rasterParticleRandom(state));
 
+  // A wrapped particle stays, and is hidden while something covers it (updateWrappedParticle).
+  if (wrapsAround(emitter))
+  {
+    RasterParticle wrapped;
+    wrapped.data = vec4(1.0f - emitter.size.z * rasterParticleRandom(state), 0.0f, float(rasterParticleHash(seed) & 0xffffffu), 0.0f);
+    wrapped.positionAge = vec4(position, 0.0f);
+    wrapped.velocityLifetime = vec4(emitter.velocity.xyz * wrappedPace(uint(wrapped.data.z)), 3.0e38f);
+    wrapped.light = uvec4(0);
+    updateWrappedParticle(emitter, wrapped, true);
+    // One that joins a volume already in sight fades in.
+    if (emitter.state.y <= 0.0f)
+    {
+      wrapped.data.y = 0.0f;
+    }
+    uint wrappedSlot;
+    InterlockedAdd(TargetCounts[emitter.misc.y], 1, wrappedSlot);
+    if (wrappedSlot < emitter.slice.y)
+    {
+      TargetParticles[emitter.slice.x + wrappedSlot] = wrapped;
+    }
+    return;
+  }
+
   // A spawn under cover is dropped. A free one dies where its straight path meets the scene.
   // topLevelAS is this frame's opaque TLAS (the pass runs after path tracing).
   float travel = 3.0e38f;

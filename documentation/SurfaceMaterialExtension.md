@@ -49,12 +49,12 @@ Entry B holds inputs that do not fit in entry A. Word 0 is its own flags word (`
 | 10-11 | metal tint R and G (word 10), metal tint B (word 11, low byte), unorm8 linear ([EnergyConservingBsdf.md](EnergyConservingBsdf.md), "Metal tint (F82)"); thin-film IOR as `(ior - 1) / 2`, unorm8, 0 = the default 1.5 (word 11, high byte; "Thin film") | `METAL_TINT` (4), `THIN_FILM_IOR` (5) |
 | 12-15 | reserved for the energy-conserving BSDF's inputs | |
 | 16-25 | reserved for the layer list of the deferred layered materials (sType `0x4E561005`) | bit 8 reserved |
-| 26-28 | dielectric F0, f16 linear RGB (`remixapi_MaterialInfoDielectricSpecularEXT`) | `DIELECTRIC_SPECULAR` (9), `DIELECTRIC_SPECULAR_DIRECT_ONLY` (10) |
+| 26-28 | dielectric F0, f16 linear RGB (`remixapi_MaterialInfoDielectricSpecularEXT`) | `DIELECTRIC_SPECULAR` (9), `DIELECTRIC_SPECULAR_DIRECT_ONLY` (10), `DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA` (15) |
 | 29 | the specular occlusion texture's index | `SPECULAR_OCCLUSION_TEXTURE` (13) |
 | 30 | specular occlusion: constant (low byte) and strength (high byte), unorm8 (`remixapi_MaterialInfoSpecularOcclusionEXT`) | `SPECULAR_OCCLUSION` (11) |
 | 31 | OpenPBR base diffuse roughness, unorm8 in the low byte; the high byte is reserved ([EnergyConservingBsdf.md](EnergyConservingBsdf.md)) | `OPEN_PBR` (12) |
 
-Bits 14-15 are free. `OPEN_PBR` and `COAT` are written only while `rtx.opaqueMaterial.energyConservingBsdf.mode` lets
+Bit 14 (`COVER`) says that entry C follows. No bit of word 0 is free: a further flag needs one of the reserved words. `OPEN_PBR` and `COAT` are written only while `rtx.opaqueMaterial.energyConservingBsdf.mode` lets
 the energy-conserving BSDF shade the material, and are read only by the `layers` kernels (`docs/ShaderVariants.md`).
 `COAT` is written only for a coat whose colour, IOR or darkening differs from the default. `COAT_WEIGHT_TEXTURE` and
 `COAT_ROUGHNESS_RAMP` follow the same modes and are written only when they do something (a texture; a lower bound below
@@ -96,13 +96,23 @@ The shader reads entry T in `opaqueSurfaceMaterialInteractionCreate` and in the 
 only when entry A has the `TERRAIN_LAYERS` flag. Entry A reports the textures of entry T and of the height entry with
 its own textures (`forEachTextureIndex`).
 
+## Entry C: the cover entry
+
+Entry C holds the cover of `remixapi_MaterialInfoCoverEXT` (`docs/RemixApi.md`, "Cover layer"). The words are the
+`SURFACE_MATERIAL_COVER_*` constants in `shared_constants.h`. It is the last entry of the run: after B, and after entry T
+and the height entry when the material has them. A material with shader layers has no cover.
+
+Entry B's flag `COVER` (bit 14) says that the run has an entry C, so a material with a cover always has an entry B. The
+shader finds C from entry A's index and the flags of A and T (`opaqueSurfaceMaterialCoverIndex`). A material without the
+flag reads nothing more than before.
+
 ## How the CPU keeps the entries together
 
 - `RtSubsurfaceMaterial` keeps B's words with entry A (`setDielectricSpecular`, `setSpecularOcclusion`, `setOpenPbr`, `setCoat`, `setCoatWeightSources`) and makes the
   B entry with `bsdfEntry()`. Entry A has a B entry when any B flag is set.
 - `RtSubsurfaceMaterial::setTerrainLayers` keeps entry T and the height entry with entry A, already in their GPU
   encoding (`RtTerrainLayersEntries`). `successorEntries()` returns the entries that follow A, in order: B, T, the
-  height entry, the layer entries, each when present.
+  height entry, the layer entries, entry C, each when present.
 - `SceneManager::trackSurfaceExtension` stores the run with `SparseUniqueCache::trackWithSuccessors`: entry A goes in
   the cache's map, and the entries after it are appended right after it without a map entry. Entry A's hash folds in
   their words, so two materials share a run only when all its entries match. The extension cache is never freed entry

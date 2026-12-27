@@ -370,6 +370,7 @@ namespace dxvk {
     w.transientMoved += cpu.transientMoved;
     w.transientPosed += cpu.transientPosed;
     w.transientWind += cpu.transientWind;
+    w.transientContent += cpu.transientContent;
     w.transientBuilt += cpu.transientBuilt;
     w.transientDeclined += cpu.transientDeclined;
     w.transientUnseenKept += cpu.transientUnseenKept;
@@ -592,7 +593,7 @@ namespace dxvk {
                        ",builtNew:", f2(double(w.transientBuiltNew) / n), ",builtMovedFull:", f2(double(w.transientBuiltMovedFull) / n),
                        ",builtDesc:", f2(double(w.transientBuiltDescription) / n), ",builtAssets:", f2(double(w.transientBuiltAssets) / n),
                        ",builtBlocked:", f2(double(w.transientBuiltBlocked) / n),
-                       ",wind:", f2(double(w.transientWind) / n)) +
+                       ",wind:", f2(double(w.transientWind) / n), ",content:", f2(double(w.transientContent) / n)) +
            str::format(" lightSlotsUploadedPerFrame=", f2(double(w.lightSlotsUploaded) / n)) +
            str::format(" apiLightsReplacedPerFrame=", f2(double(w.apiLightsReplaced) / n)) +
            triple("csExecAll", w.csExecMs) + triple("csIdleAll", w.csIdleMs) + triple("appWaitOnCs", w.appOnCsMs) +

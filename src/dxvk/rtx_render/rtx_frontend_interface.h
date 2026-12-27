@@ -285,7 +285,8 @@ namespace dxvk {
       enum class Kind : uint8_t {
         Accepted,  // built: the scene owns it
         Rejected,  // the scene cannot take the description, and nothing of it is built
-        Released,  // a later rebuild could not take it any more, and nothing of it stays built
+        Released,  // a later rebuild could not take it any more and nothing of it stays built, or its mesh replacement
+                   // has been read since (ReplacementQuery::loading)
       };
       InstanceHandle handle = 0;
       Kind kind = Kind::Accepted;
@@ -315,6 +316,9 @@ namespace dxvk {
       bool found = false;
       // A prim of the replacement keeps the original mesh, so the description must carry the original geometry.
       bool keepsOriginal = false;
+      // The replacement's geometry is still being read (rtx.usd.loadMeshesOnDemand). Until then it holds at most the
+      // original mesh, and without that there is nothing to build.
+      bool loading = false;
       // The replacement has a mesh of its own. With neither, it hides the original.
       bool hasMesh = false;
       // The replacement has a light.

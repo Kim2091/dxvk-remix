@@ -49,6 +49,7 @@ class AssetReplacements;
 // Defined in rtx_asset_replacer.h, which includes this header. Only passed by reference
 // here, so the declaration is enough.
 struct AssetChanges;
+struct ReplacementBucket;
 
 // The kinds of game asset a mod replaces, in the order of lss::ModAssetHashes (mod_asset_keys.h).
 enum class ModAssetKind : uint8_t {
@@ -138,6 +139,9 @@ public:
   virtual bool checkForChanges(const Rc<DxvkContext>& context) = 0;
   // Render-thread apply step. Returns true iff a pending rebuild was applied.
   virtual bool applyPendingRebuild(const Rc<DxvkContext>& context, AssetChanges& changes) { return false; }
+  // Asks for the geometry of a mesh replacement a draw needs, given the unread bucket the lookup found.
+  // applyPendingRebuild exchanges the bucket once the geometry is there. Render thread only.
+  virtual void requestMesh(XXH64_hash_t hash, const std::shared_ptr<const ReplacementBucket>& bucket) {}
   // Teardown hook: joins any background worker while what it reads is still alive.
   virtual void onDestroy() {}
 
@@ -168,6 +172,11 @@ public:
   // The mod's folder name. Ownership files and dependency lists name a mod by it.
   const std::string& name() const {
     return m_name;
+  }
+
+  // How many mods are being loaded or loaded again. Any thread may ask, also while the mods are listed anew.
+  static std::uint32_t loadingCount() {
+    return s_loadingCount.load(std::memory_order_acquire);
   }
 
   State state() const {
@@ -202,7 +211,7 @@ protected:
       progressState == ProgressState::OpeningUSD ||
       progressState == ProgressState::Loaded
     );
-    m_progressState.store(progressState, std::memory_order_release);
+    storeProgressState(progressState);
   }
 
   void setProgressWithCount(ProgressState progressState, std::uint32_t progressCount) {
@@ -212,7 +221,7 @@ protected:
       progressState == ProgressState::ProcessingLights
     );
     m_progressCount.store(progressCount, std::memory_order_relaxed);
-    m_progressState.store(progressState, std::memory_order_release);
+    storeProgressState(progressState);
   }
 
   // Takes a queued manual reload request, clearing it. Render thread only.
@@ -256,6 +265,26 @@ protected:
   friend class ModManager;
   std::string m_status = "Unloaded";
 
+private:
+  static bool isLoadingState(ProgressState progressState) {
+    return progressState != ProgressState::Unloaded && progressState != ProgressState::Loaded;
+  }
+
+  void storeProgressState(ProgressState progressState) {
+    // The count goes up before the state and down after it, so it never misses a mod that is loading.
+    const bool isLoading = isLoadingState(progressState);
+    if (isLoading) {
+      s_loadingCount.fetch_add(1, std::memory_order_acq_rel);
+    }
+    const bool wasLoading = isLoadingState(m_progressState.exchange(progressState, std::memory_order_acq_rel));
+    if (wasLoading) {
+      s_loadingCount.fetch_sub(1, std::memory_order_acq_rel);
+    }
+  }
+
+  inline static std::atomic<std::uint32_t> s_loadingCount { 0 };
+
+protected:
   static_assert(decltype(m_progressState)::is_always_lock_free, "Mod progress state atomic should be lock-free for performance.");
 
   std::unique_ptr<AssetReplacements> m_replacements;

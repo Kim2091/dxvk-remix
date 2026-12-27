@@ -89,6 +89,10 @@ namespace lss {
                                                size_t elementSize,
                                                pxr::VtValue* triangulated) const;
 
+    // Returns true if ComputeTriangulatedFaceVaryingPrimvar would copy numElements values without changing any:
+    // every face is a triangle, none of them is a hole, and the winding stays.
+    bool IsPlainTriangleList(size_t numElements) const;
+
     // --------------------------------------------------------------------
     /// \anchor PrimitiveParamEncoding
     /// \name Primitive Param bit encoding

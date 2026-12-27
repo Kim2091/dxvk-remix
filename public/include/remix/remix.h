@@ -1253,6 +1253,19 @@ namespace remix {
     }
   };
 
+  // Chain on a sphere light's LightInfo to shape its falloff, see remixapi_LightInfoFalloffEXT.
+  struct LightInfoFalloffEXT : remixapi_LightInfoFalloffEXT {
+    LightInfoFalloffEXT() {
+      sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT;
+      pNext = nullptr;
+      bodySize = 16;
+      revision = 1;
+      nearLightLimit = 0.0f;
+      reach = 0.0f;
+      STATIC_ASSERT_SIZEOF(remixapi_LightInfoFalloffEXT, 32);
+    }
+  };
+
   struct LightInfoDomeEXT : remixapi_LightInfoDomeEXT {
     LightInfoDomeEXT() {
       sType = REMIXAPI_STRUCT_TYPE_LIGHT_INFO_DOME_EXT;

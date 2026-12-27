@@ -260,6 +260,8 @@ namespace dxvk {
     RTX_OPTION("rtx", fast_unordered_set, heatSourceTextures, {},
                   "Textures on draw calls that are hot in thermal lens images.\n"
                   "Other surfaces are warm when emissive and otherwise at ambient temperature with a small sun term.");
+    RTX_OPTION("rtx", fast_unordered_set, viewerLitTextures, {},
+                  "Textures on draw calls that get rtx.hostCalibration.viewerLight, usually people: skin, hair and clothes.");
     RTX_OPTION("rtx", float, hairCardMipBias, -32.0f,
                "The mip level bias applied to textures on materials tagged as hair cards. Large negative values preserve thin strand detail at a distance.");
     RTX_OPTION("rtx", float, hairCardRoughnessScale, 1.0f,
@@ -671,6 +673,27 @@ namespace dxvk {
                  "Absorption per metre of depth below the water surface, per colour channel. Red is absorbed fastest by "
                  "default, so deep water turns blue. Higher values darken faster with depth.");
     } underwater;
+
+    // The room's own light on indirect rays, see rtx/algorithm/room_light.slangh.
+    struct RoomLight {
+      friend class ImGUI;
+      RTX_OPTION("rtx.roomLight", float, strength, 0.0f,
+                 "How much of the room's own light (rtx.roomLight.posX to negZ) reaches the scene. Games light rooms with a light without a source, a colour per direction that reaches everything; this adds it over the indirect rays, and only as far as they see free space (rtx.roomLight.reach), so corners, undersides and gaps stay dark. 1 gives an open spot all of it, 0 turns it off and costs nothing. A host sets it, for interiors only.");
+      RTX_OPTION("rtx.roomLight", float, reach, 0.0f,
+                 "The distance in world units over which 63 % of the room's light arrives along a ray before it hits a surface (95 % over three times that). Smaller values fill narrow places, higher values keep them dark. 0 uses 1.5 metres (rtx.sceneScale).");
+      RTX_OPTION("rtx.roomLight", Vector3, posX, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +X side, linear radiance. A surface that faces +X gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negX, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -X side, linear radiance. A surface that faces -X gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, posY, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +Y side, linear radiance. A surface that faces +Y gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negY, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -Y side, linear radiance. A surface that faces -Y gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, posZ, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +Z side, linear radiance. A surface that faces +Z gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negZ, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -Z side, linear radiance. A surface that faces -Z gets the most of it.");
+    } roomLight;
 
     // Per-frame feature mask, see rtx_fork_frame_features.h.
     struct FrameFeatures {
@@ -2016,6 +2039,13 @@ namespace dxvk {
                  "ones. Each buffer keeps a few copies in rotation, so the GPU never reads a copy that is being written. "
                  "Skinned surfaces, refreshes while rtx.hostImport.deviceLocalStaticMeshes is on, and refreshes with "
                  "other sizes take the usual path. The image is the same. Takes effect immediately.");
+      RTX_OPTION("rtx.hostImport", bool, keepBlasOnContentRefresh, false,
+                 "Saves GPU and CPU time for meshes whose colors or texture coordinates the host refreshes every frame "
+                 "with remixapi_MeshInfoRefreshGeometryEXT while their positions stay the same, such as glows, mist and "
+                 "scrolling foam. The runtime compares the positions, normals and indices with the last refresh. When "
+                 "they are the same, it only copies the new vertices and keeps the acceleration structure and the "
+                 "instances. Skinned surfaces, meshes that sway in the wind, generated smooth normals and view models "
+                 "take the usual path. The image is the same. Takes effect with the second refresh of a mesh.");
       RTX_OPTION("rtx.hostImport", bool, deviceLocalStaticMeshes, false,
                  "Uploads static (non-skinned, indexed) Remix API meshes to GPU memory when they are created, and uses "
                  "those buffers directly, instead of keeping a CPU-visible copy and a second GPU copy. Saves system "

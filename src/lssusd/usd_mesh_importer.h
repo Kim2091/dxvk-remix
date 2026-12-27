@@ -54,7 +54,7 @@ namespace lss {
     };
 
     struct SubMesh {
-      SubMesh(const std::vector<uint32_t>&& ib, const pxr::UsdPrim& _prim)
+      SubMesh(std::vector<uint32_t>&& ib, const pxr::UsdPrim& _prim)
         : indexBuffer(std::move(ib))
         , prim(_prim) { }
 
@@ -130,7 +130,7 @@ namespace lss {
                      std::vector<uint32_t>& indicesOut,
                      FaceToTriangleMap& triangleMapOut);
 
-    static const std::vector<uint32_t> generateSubsetIndices(const pxr::UsdGeomSubset& subset, const std::vector<uint32_t>& indices, const FaceToTriangleMap& triangleMap);
+    static std::vector<uint32_t> generateSubsetIndices(const pxr::UsdGeomSubset& subset, const std::vector<uint32_t>& indices, const FaceToTriangleMap& triangleMap);
     void generateTriangleSamplers(UsdMeshUtil& meshUtil, const pxr::VtVec3iArray& usdIndices, const pxr::VtIntArray& trianglePrimitiveParams, std::unique_ptr<GeomPrimvarSampler>* ppMeshSamplers);
     uint32_t generateVertexDeclaration(std::unique_ptr<GeomPrimvarSampler>* ppMeshSamplers);
 

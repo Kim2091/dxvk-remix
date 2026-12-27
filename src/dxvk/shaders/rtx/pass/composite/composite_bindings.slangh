@@ -41,8 +41,9 @@ layout(binding = COMPOSITE_SHARED_RADIANCE_RG_INPUT)
 Texture2D<float2> SharedRadianceRG;
 layout(binding = COMPOSITE_SHARED_RADIANCE_B_INPUT)
 Texture2D<float> SharedRadianceB;
-layout(binding = COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
-Texture2D<float4> AtmosphereForeground;
+// Read and, for the light meter, written (storeHazeForMeter).
+layout(rgba16f, binding = COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
+RWTexture2D<float4> AtmosphereForeground;
 
 // Sky provider (NUMOS) outputs, see composite_binding_indices.h. The Atmosphere* names are
 // numos_host.slangh's binding contract (ATMOSPHERE_AVAILABLE): the far fog's lighting reads them.

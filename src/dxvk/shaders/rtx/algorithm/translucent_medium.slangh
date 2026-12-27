@@ -1,0 +1,269 @@
+/*
+* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+*
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in
+* all copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+* DEALINGS IN THE SOFTWARE.
+*/
+#pragma once
+
+// The look of a thick translucent medium (water), remixapi_MaterialInfoTranslucentAnimatedNormalEXT revision 2:
+// in-scatter (TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER) and the shore fade (TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE).
+// The reflection scale lives in translucent_surface_material_interaction.slangh.
+// Also the sparkle of its rippled surface, revision 3 (TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE).
+//
+// Every function here returns exactly what the caller computed before when the material's flags are clear: the
+// transmittance comes from the same translucentSurfaceMaterialEval*VolumeTransmittance call with the same distance,
+// and no in-scatter is reported (the callers add nothing then).
+//
+// The including file binds the common ray tracing resources and includes sky_provider.slangh.
+
+// True when the material's medium scatters sky light (its in-scatter flag is set).
+bool translucentMediumHasInScatter(TranslucentSurfaceMaterial translucentSurfaceMaterial)
+{
+  return (translucentSurfaceMaterial.animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER) != 0;
+}
+
+// Returns the material's shore fade depth in world units, 0 when it has none.
+float translucentMediumShoreFadeDepth(TranslucentSurfaceMaterial translucentSurfaceMaterial)
+{
+  return (translucentSurfaceMaterial.animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE) != 0
+    ? float(translucentSurfaceMaterial.shoreFadeDepth)
+    : 0.0f;
+}
+
+// Returns the shore fade weight for a distance to the bed: 0 at the bed, 1 from shoreFadeDepth on.
+float translucentMediumShoreWeight(float shoreFadeDepth, float distance)
+{
+  return smoothstep(0.0f, shoreFadeDepth, distance);
+}
+
+// Returns the sky light that lights the in-scatter, from the same source the scene's sky comes from (dome light, sky
+// provider with its clouds, or the rasterized sky probe). It follows time of day and weather, and it is dark wherever the
+// scene's sky is dark.
+// With a sky provider it is the average over straight up and four directions at 45 degrees, by how much of their light a
+// level surface gets. Straight up alone, one sunlit cloud overhead turned a whole river yellow and too bright.
+vec3 translucentMediumSkyLight()
+{
+  const vec3 up = cb.isZUp != 0 ? vec3(0.0f, 0.0f, 1.0f) : vec3(0.0f, 1.0f, 0.0f);
+  if (cb.domeLightArgs.active)
+  {
+    return cb.domeLightArgs.radiance * sampleDomeLightTexture(LinearWrapSampler, up, cb.domeLightArgs.textureIndex, cb.domeLightArgs.worldToLightTransform);
+  }
+  else if (skyProviderActive())
+  {
+    const vec3 side0 = vec3(1.0f, 0.0f, 0.0f);
+    const vec3 side1 = cb.isZUp != 0 ? vec3(0.0f, 1.0f, 0.0f) : vec3(0.0f, 0.0f, 1.0f);
+    const float tilt = 0.70710678f;
+    const vec3 slanted = skyProviderAmbient((up + side0) * tilt) + skyProviderAmbient((up - side0) * tilt)
+                       + skyProviderAmbient((up + side1) * tilt) + skyProviderAmbient((up - side1) * tilt);
+    return (skyProviderAmbient(up) + slanted * tilt) / (1.0f + 4.0f * tilt);
+  }
+  return cb.skyBrightness * SkyProbe.SampleLevel(up, 0).rgb;
+}
+
+// Keeps the random numbers of these rays apart from the ones the callers draw.
+static const uint kWaterSkyShareRngOffset = 0x5753u;
+
+// Returns how much of the sky light reaches a point of the medium's surface: 1 under the open sky, 0 below a roof.
+// Water under a dock or a bridge, or between trees, would show its colour in full daylight otherwise.
+// One or two rays into the upper hemisphere, more of them steep as a level surface gets its light, so the caller's
+// pixel is noisy for one frame. rtx.skyProvider.waterShade sets how much of the shade counts (0 traces no ray).
+float translucentMediumSkyShare(TranslucentSurfaceMaterial translucentSurfaceMaterial, vec3 position, uint rayCount, inout RNG rng)
+{
+  if (!(cb.waterSkyShade > 0.0f) || !translucentMediumHasInScatter(translucentSurfaceMaterial))
+  {
+    return 1.0f;
+  }
+  const float turn = getNextSampleBlueNoise(rng);
+  const float tilt = getNextSampleBlueNoise(rng);
+  float open = 0.0f;
+  for (uint i = 0; i < rayCount; ++i)
+  {
+    // The second ray goes to the other side and to the other half of the tilts.
+    const float share = float(i) / float(rayCount);
+    float pdf;
+    const vec3 local = calcCosineHemisphereDirectionSample(vec2(frac(turn + share), frac(tilt + share)), pdf);
+    RayDesc rayDesc;
+    rayDesc.Origin = position;
+    rayDesc.Direction = cb.isZUp != 0 ? local : vec3(local.x, local.z, local.y);
+    rayDesc.TMin = 0.0f;
+    rayDesc.TMax = 1e6f;
+    // Opaque geometry only, alpha-tested cutouts counted as solid. The water itself is outside the mask.
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> rayQuery =
+      RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH>();
+    rayQuery.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                            OBJECT_MASK_OPAQUE, rayDesc);
+    while (rayQuery.Proceed())
+    {
+    }
+    open += rayQuery.CommittedStatus() != COMMITTED_TRIANGLE_HIT ? 1.0f : 0.0f;
+  }
+  return lerp(1.0f, open / float(rayCount), saturate(cb.waterSkyShade));
+}
+
+// Evaluates one segment of a ray inside the material's medium. Returns the segment's transmittance and writes into
+// inScatter the light the medium scatters toward the segment's start over it, before the throughput in front of the
+// segment. Returns false in hasInScatter when the medium adds none, and then the caller adds nothing.
+// skyShare: how much of the sky light reaches the medium where the segment starts (translucentMediumSkyShare).
+// hasHit: the segment ends at a surface (distance is its length); otherwise it runs to infinity.
+// applyShoreFade: the segment starts at a camera-visible surface of the medium (a PSR transmission), where the shore
+// fade weakens absorption and in-scatter over its first shoreFadeDepth units. The weight uses the segment's own length,
+// so no extra ray is needed; it is never weaker than the surface's fade, which uses the (shorter or equal) depth.
+vec3 translucentMediumEvalSegment(
+  TranslucentSurfaceMaterial translucentSurfaceMaterial, bool hasHit, float distance, bool applyShoreFade, float skyShare,
+  out bool hasInScatter, out vec3 inScatter)
+{
+  hasInScatter = false;
+  inScatter = vec3(0.0f);
+
+  vec3 volumeTransmittance;
+  if (hasHit)
+  {
+    const float shoreFadeDepth = applyShoreFade ? translucentMediumShoreFadeDepth(translucentSurfaceMaterial) : 0.0f;
+    // Scaling the distance by the weight scales the absorption coefficient by it: T^w.
+    const float segmentDistance = shoreFadeDepth > 0.0f
+      ? distance * translucentMediumShoreWeight(shoreFadeDepth, distance)
+      : distance;
+    volumeTransmittance = translucentSurfaceMaterialEvalVolumeTransmittance(translucentSurfaceMaterial, segmentDistance);
+  }
+  else
+  {
+    volumeTransmittance = translucentSurfaceMaterialEvalInfiniteVolumeTransmittance(translucentSurfaceMaterial);
+  }
+
+  if (translucentMediumHasInScatter(translucentSurfaceMaterial))
+  {
+    const vec3 inScatterColor = vec3(
+      float(translucentSurfaceMaterial.inScatterColorR),
+      float(translucentSurfaceMaterial.inScatterColorG),
+      float(translucentSurfaceMaterial.inScatterColorB));
+    // Single scattering with the colour as the albedo: what the segment absorbs from what lies behind it is replaced by
+    // the sky light it scatters. Deep or long segments tend to inScatterColor x sky light.
+    inScatter = inScatterColor * translucentMediumSkyLight() * (cb.waterSkyLight * skyShare) * (vec3(1.0f) - volumeTransmittance);
+    hasInScatter = true;
+  }
+
+  return volumeTransmittance;
+}
+
+// Returns the shore fade weight of a camera-visible surface point of the material: 1 when the material has no shore
+// fade (no ray is traced then), else smoothstep(0, shoreFadeDepth, d), d being the distance to the first opaque
+// surface behind the point along the inward geometry normal (straight down for water), shoreFadeDepth when none is
+// that close.
+// Why the normal and not the view ray: the shore fades of games' own water shaders measure the bed's depth below the
+// plane, not the view path, so the band keeps its width at every view angle; along the view ray the
+// band would shrink to nothing at grazing angles and move with the camera.
+float translucentMediumSurfaceShoreWeight(
+  TranslucentSurfaceMaterial translucentSurfaceMaterial, vec3 position, vec3 inwardNormal)
+{
+  const float shoreFadeDepth = translucentMediumShoreFadeDepth(translucentSurfaceMaterial);
+  if (!(shoreFadeDepth > 0.0f))
+  {
+    return 1.0f;
+  }
+
+  RayDesc rayDesc;
+  rayDesc.Origin = position;
+  rayDesc.Direction = inwardNormal;
+  rayDesc.TMin = 0.0f;
+  rayDesc.TMax = shoreFadeDepth;
+
+  // Opaque geometry only, alpha-tested cutouts counted as solid: the bed, rocks, banks. The medium's own surface and
+  // other translucent or blended geometry are outside the mask.
+  RayQuery<RAY_FLAG_FORCE_OPAQUE> rayQuery = RayQuery<RAY_FLAG_FORCE_OPAQUE>();
+  rayQuery.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_OPAQUE, OBJECT_MASK_OPAQUE, rayDesc);
+  while (rayQuery.Proceed())
+  {
+  }
+
+  const float distance = rayQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? rayQuery.CommittedRayT() : shoreFadeDepth;
+  return translucentMediumShoreWeight(shoreFadeDepth, distance);
+}
+
+// The light a white surface facing each distant light (the sun, the moons) would send back, summed over the lights that
+// reach the position: cloud shadow from the sky provider, everything else from one shadow ray per light. geometryNormal
+// is the unrippled surface; lights behind it add nothing.
+vec3 translucentMediumSunLight(vec3 position, vec3 geometryNormal)
+{
+  const LightRangeInfo range = cb.lightRanges[lightTypeDistant];
+  // A sky has a sun and a few moons at most; more distant lights than that are not counted.
+  const uint count = min(range.count, 8u);
+  vec3 sunLight = vec3(0.0f);
+  for (uint i = 0; i < count; ++i)
+  {
+    const DecodedPolymorphicLight decodedLight = decodePolymorphicLight(lights[range.offset + i]);
+    const DistantLight distantLight = distantLightCreate(decodedLight);
+    const vec3 directionToLight = -distantLight.direction;
+    if (dot(directionToLight, geometryNormal) <= 0.0f)
+    {
+      continue;
+    }
+    // The stored radiance is the disk's x sin^2(half angle) (distantLightSampleArea), the light's irradiance / pi.
+    vec3 lightRadiance = distantLight.radiance;
+    if (skyProviderActive() && decodedLight.atmosphereCloudShadowed)
+    {
+      lightRadiance *= skyProviderCloudShadow(position, directionToLight);
+    }
+    if (!any(lightRadiance > 0.0f))
+    {
+      continue;
+    }
+
+    RayDesc rayDesc;
+    rayDesc.Origin = position;
+    rayDesc.Direction = directionToLight;
+    rayDesc.TMin = 0.0f;
+    rayDesc.TMax = 1e6f;
+    // Opaque geometry only, alpha-tested cutouts counted as solid. The water itself is outside the mask.
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> rayQuery =
+      RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH>();
+    rayQuery.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+                            OBJECT_MASK_OPAQUE, rayDesc);
+    while (rayQuery.Proceed())
+    {
+    }
+    if (rayQuery.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    {
+      sunLight += lightRadiance;
+    }
+  }
+  return sunLight;
+}
+
+// Returns the sparkle of a camera-visible point of the material's surface, 0 when it has none (no ray is traced then).
+// Some games' water shaders add this look on top of the water: every ripple whose slope points one fixed way glints, whatever the view and the sun's position. shoreWeight fades it like the ripples.
+vec3 translucentMediumSurfaceSparkle(
+  TranslucentSurfaceMaterial translucentSurfaceMaterial, vec3 position, vec3 geometryNormal, vec3 rippledNormal, float shoreWeight)
+{
+  if ((translucentSurfaceMaterial.animatedNormalFlags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE) == 0)
+  {
+    return vec3(0.0f);
+  }
+  // 0.0990 in both horizontal axes and 0.9900 up: 8.05 degrees from the vertical.
+  const vec3 glintDirection = cb.isZUp != 0
+    ? vec3(-0.0990148f, -0.0990148f, 0.9901475f)
+    : vec3(-0.0990148f, 0.9901475f, -0.0990148f);
+  const float glint = pow(saturate(dot(rippledNormal, glintDirection)), float(translucentSurfaceMaterial.sparklePower));
+  const float weight = float(translucentSurfaceMaterial.sparkleStrength) * glint * shoreWeight;
+  // Too weak to see on a sunlit surface: most points of the water, which then cost no shadow ray.
+  if (!(weight > 1e-3f))
+  {
+    return vec3(0.0f);
+  }
+  return weight * translucentMediumSunLight(position, geometryNormal);
+}

@@ -238,8 +238,8 @@ class SceneManager : public CommonDeviceObject, public ResourceCache {
   friend class RtxMemoryReport; // Counts what the scene's caches keep
   RTX_OPTION("rtx.geometry", bool, optimizeAnimatedTexcoords, false,
     "Updates UV-only animation of compatible fixed-function geometry without a BLAS refit, which saves GPU time. Shader "
-    "capture, skinning, smooth normals and active opacity micromaps keep the refit. Turn it off to always refit "
-    "animated geometry.");
+    "capture, skinning, wind, view models, smooth normals and active opacity micromaps keep the refit. Turn it off to "
+    "always refit animated geometry.");
 
 public:
   SceneManager(SceneManager const&) = delete;
@@ -601,6 +601,12 @@ private:
     // There was no memory for the geometry. The entry holds what it held before the call.
     kOutOfMemory = -2
   };
+  // Whether the vertices of a draw can be copied over the ones its geometry holds, which keeps its BLAS
+  // (mesh_refresh::canCopyVerticesInPlace).
+  bool canCopyVerticesInPlace(const SceneDraw& drawCall, const RasterGeometry& input, const RaytraceGeometry& cached) const;
+  // Copies them. The first copy of a frame waits until the last frame's rays have read the buffers.
+  void copyVerticesInPlace(const Rc<DxvkContext>& ctx, const RasterGeometry& input, RaytraceGeometry& cached);
+
   // Handles conversion of geometry data coming from a draw call, to the data used by the raytracing backend
   template<bool isNew>
   ObjectCacheState processGeometryInfo(Rc<DxvkContext> ctx, const SceneDraw& drawCallState, BlasEntry* pBlas);
@@ -710,6 +716,8 @@ private:
   std::shared_ptr<const RtTerrainLayersEntries> buildTerrainLayersEntries(const TerrainLayersMaterialData& terrain, bool hasTexcoords,
                                                                           bool displaced, uint16_t& samplerFeedbackStamp,
                                                                           uint32_t& heightTextureIndex);
+  // Returns the extension entry of a material's cover, with its textures and its sampler tracked.
+  std::shared_ptr<const RtCoverEntry> buildCoverEntry(const MaterialCoverData& cover);
   void noteLiveMaterialSlot(uint64_t handle, uint32_t slot, XXH64_hash_t materialHash, const SurfaceMaterialBuild& build,
                             const RtSurfaceMaterial& material);
   // Writes the surface materials of a live material in place, and returns false when one has to be rebuilt instead.
@@ -1168,6 +1176,8 @@ private:
   // the last line.
   uint64_t m_windRetainedUpdates = 0;
   uint64_t m_windFullUpdates = 0;
+  // The frame of the last copyVerticesInPlace.
+  uint32_t m_vertexCopyFrame = kInvalidFrameIndex;
   struct WindLog {
     uint64_t frames = 0, instances = 0, vertices = 0, dispatches = 0, retainedUpdates = 0, fullUpdates = 0;
   } m_windLog;
