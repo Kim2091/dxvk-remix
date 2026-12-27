@@ -76,7 +76,10 @@ range, and a particle outside of it takes the nearest place the cache holds, so 
 air in front of it. A water drop refracts nearly the whole half space behind it, so for rain that light is added
 (`rtx.rasterParticles.backgroundLight`, the emitter's `backgroundLight`). It is the sky provider's sky and cloud
 radiance on the drop's far side, mixed with a dim ground by the view's elevation. It changes slowly across the
-image, with no edge at the horizon, and it follows day and night without settings. Lamps reach
+image, with no edge at the horizon, and it follows day and night without settings. Where a game
+shapes the picture of its sky (`rtx.skyProvider.displayGain`, `displayLimit`, `displayFloor`, `palette*`), the drop shows the
+sky as the picture does, as water and mirrors do. With `rtx.rasterParticles.rainSeesFog` it also shows that sky through the
+fog behind it. Lamps reach
 the drop through the cache only. A drop takes the sky only where it is open: each frame it traces one
 ray toward the sky it refracts, over three directions in turn (three rays when it spawns), and keeps the blended
 result. For the rest it shows the frame around it on screen (five taps: behind, above and to the sides), so a drop

@@ -623,7 +623,7 @@ namespace dxvk {
       d.lifetimeMin = d.lifetimeMax = 2.0f * d.extentMeters.z / speed + 0.5f;
       d.velocity = up * -speed + windMeters;
       d.speed = 0.06f * speed;
-      d.sizeStart = d.sizeEnd = 0.012f;
+      d.sizeStart = d.sizeEnd = rainDropSize();
       d.sizeJitter = 0.3f;
       d.stretchSeconds = rainStreakSeconds();
       d.colorStart = d.colorEnd = Vector4(0.75f, 0.78f, 0.82f, rainOpacity());
@@ -644,7 +644,12 @@ namespace dxvk {
       d.turbulence = 0.8f;
       d.sizeStart = d.sizeEnd = 0.03f;
       d.sizeJitter = 0.5f;
-      d.colorStart = d.colorEnd = Vector4(0.92f, 0.93f, 0.96f, snowOpacity());
+      // The sky may be shown in another colour than its light has (rtx.skyProvider.displayGain). Flakes lit by that light
+      // stand out in the wrong hue beside such a sky, so they go half the way with it.
+      const Vector3 gain = RtxNumos::displayGain();
+      const float top = std::max({ gain.x, gain.y, gain.z, 1e-3f });
+      const auto part = [top](float own, float shown) { return own * (0.5f + 0.5f * std::clamp(shown / top, 0.0f, 1.0f)); };
+      d.colorStart = d.colorEnd = Vector4(part(0.92f, gain.x), part(0.93f, gain.y), part(0.96f, gain.z), snowOpacity());
       d.softDistance = 0.2f;
     }
     emitter->enabled = amount > 0.0f;
@@ -1391,7 +1396,7 @@ namespace dxvk {
     ctx.getCommonObjects()->metaNumos().bindCompositeResources(ctx, skyActive, skyUnitsPerKm, skyRadianceScale,
                                                                skyHostOverride, skyCloudsValid);
     const bool cameraInMedium = rtOutput.m_raytraceArgs.startInMediumMaterialIndex != SURFACE_INDEX_INVALID;
-    args.flags = uvec4 { uint32_t(debugView()), hideAtViewModel() ? 1u : 0u, skyHostOverride, 0 };
+    args.flags = uvec4 { uint32_t(debugView()), hideAtViewModel() ? 1u : 0u, skyHostOverride, rainSeesFog() ? 1u : 0u };
     float jitter[2] = { 0.0f, 0.0f };
     camera.getJittering(jitter);
     args.jitter = vec4(jitter[0], jitter[1], 0.0f, 0.0f);
@@ -1528,6 +1533,8 @@ namespace dxvk {
       RemixGui::DragFloat("Snow", &snowObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::Checkbox("Shelter", &shelterObject());
       RemixGui::DragFloat("Rain Drops per Second", &rainSpawnRateObject(), 100.0f, 0.0f, 500000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::DragFloat("Rain Streak Width (m)", &rainDropSizeObject(), 0.0005f, 0.001f, 0.1f, "%.4f", ImGuiSliderFlags_AlwaysClamp);
+      RemixGui::Checkbox("Rain Shows the Fog behind It", &rainSeesFogObject());
       RemixGui::DragFloat("Rain Opacity", &rainOpacityObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Rain Speed (m/s)", &rainSpeedObject(), 0.1f, 0.0f, 50.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::DragFloat("Rain Streak Length (s)", &rainStreakSecondsObject(), 0.001f, 0.0f, 0.5f, "%.3f", ImGuiSliderFlags_AlwaysClamp);

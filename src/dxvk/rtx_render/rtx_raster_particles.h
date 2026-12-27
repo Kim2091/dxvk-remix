@@ -46,6 +46,12 @@ namespace dxvk {
                     "the camera.", args.minValue = 0.0f, args.maxValue = 500000.0f);
     RTX_OPTION_ARGS("rtx.rasterParticles", float, rainOpacity, 0.3f,
                     "Opacity of a rain streak at its centre.", args.minValue = 0.0f, args.maxValue = 1.0f);
+    RTX_OPTION_ARGS("rtx.rasterParticles", float, rainDropSize, 0.012f,
+                    "Width of a rain streak, in metres. Thinner streaks make finer rain.",
+                    args.minValue = 0.001f, args.maxValue = 0.1f);
+    RTX_OPTION("rtx.rasterParticles", bool, rainSeesFog, false,
+               "Rain drops show the sky through the fog behind them. In rain that fog is most of what the sky shows, and without it "
+               "drops take the light of the clear sky or the clouds above the fog. Costs three short fog evaluations per drop.");
     RTX_OPTION_ARGS("rtx.rasterParticles", float, rainSpeed, 9.0f,
                     "Fall speed of rain drops, in metres per second.", args.minValue = 0.0f, args.maxValue = 50.0f);
     RTX_OPTION_ARGS("rtx.rasterParticles", float, rainStreakSeconds, 0.025f,

@@ -86,7 +86,7 @@ struct RasterParticleArgs {
   vec4 ambient;
   // output width, height, render width, height
   uvec4 resolution;
-  // debug view, hide at view model pixels, 1 while the host overrides the sky (no air composite), unused
+  // debug view, hide at view model pixels, 1 while the host overrides the sky (no air composite), rtx.rasterParticles.rainSeesFog
   uvec4 flags;
   // x: 1 when the sky provider's air and fog apply (documentation/RasterParticles.md, Media), y: 1 / its radiance
   // scale (its radiance to this frame's pre-exposed radiance), z: 1 while the camera is inside a medium, w: world

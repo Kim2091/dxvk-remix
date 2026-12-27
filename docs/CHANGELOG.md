@@ -48,6 +48,12 @@ Many engines lay snow, moss, dust or sand on a mesh in the shader, wherever the 
 - Commits: the commit that adds this entry.
 - Docs: [RemixApi.md](RemixApi.md)
 
+### Rain and snow match a sky a game has shaped
+A rain drop shows the sky around it, but took the light of the real one. Where a game shows its sky darker or in another color, rain came out white. Drops now take the sky as the picture shows it, and snow flakes go half the way with its color. Two new options show the fog behind a drop and set the width of a streak. Without settings under `rtx.skyProvider` that change the visible sky, nothing changes.
+- Options: added `rtx.rasterParticles.rainSeesFog` (off) and `rtx.rasterParticles.rainDropSize` (0.012, as before).
+- Commits: the commit that adds this entry.
+- Docs: [RasterParticles.md](../documentation/RasterParticles.md)
+
 ### A game can give the sun and the shade its own colors
 A clear sky lights the shade a deep blue, and its sun turns snow and pale rock warm. Many games light a sunny place with a warm sun plus a nearly grey light from everywhere, and grade the picture for that. Two game values now give the sky's diffuse light and the sun's light on surfaces a game's color at the same brightness. The visible sky, the clouds, the haze and reflections keep theirs.
 - Game values: added `__sky.shadeLight` and `__sky.sunLight` = `"<r> <g> <b> <amount>"`, read while `rtx.weather.gameSky` is on. Without them nothing changes.
