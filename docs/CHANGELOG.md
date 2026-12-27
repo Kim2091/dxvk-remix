@@ -29,6 +29,15 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-27
+
+### The shaders built at the start follow the settings
+Remix builds the shaders it expects to need while the game starts. For the first ray traced pass that list was fixed. It missed kernels, for example the one for in-game screens with `rtx.enableStochasticAlphaBlend` off, so the game stuttered when the first screen came into view, and it had kernels the settings never use. The list now follows the settings: it has every kernel a scene can ask for with them, and no other. Kernels that turn out identical after compilation are built once and shared, which saves work at the start. The key that tells shaders apart now covers the whole shader. Reloading shaders while the game runs no longer races with threads that ask for one.
+Remix's own list of known shaders starts over once after this update. The driver's cache is not affected.
+- Options: none.
+- From upstream 0fd0dec77ef, with a shorter list than upstream's.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-26
 
 ### Terrain layers read gloss from normal maps that load late

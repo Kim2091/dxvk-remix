@@ -85,6 +85,26 @@ namespace dxvk {
     return kGbufferRayQueryFeaturesPsrInline + featureMask;
   }
 
+  // The feature sets that frames of a configuration can select, as a bit per feature variant. Scene content decides
+  // about raytraced render targets, and the menu about PSR, the debug view and object picking.
+  constexpr uint32_t gbufferReachableRayQueryFeatureVariants(const bool raytracedRenderTargetAllowed, const bool stochasticAlphaEnabled) {
+    uint32_t variants = 0;
+    for (uint32_t i = 0; i < (1u << 5); i++) {
+      const bool debugView = (i & 1u) != 0;
+      const bool psr = (i & 2u) != 0;
+      const bool nrc = (i & 4u) != 0;
+      const bool raytracedRenderTarget = (i & 8u) != 0;
+      const bool objectPicking = (i & 16u) != 0;
+      if (raytracedRenderTarget && !raytracedRenderTargetAllowed) {
+        continue;
+      }
+      variants |= 1u << selectGbufferRayQueryFeatureVariant(debugView, objectPicking, psr,
+                                                            gbufferUsesPsrPrepare(psr, nrc, raytracedRenderTarget),
+                                                            raytracedRenderTarget, stochasticAlphaEnabled);
+    }
+    return variants;
+  }
+
   // The feature sets with slim variants: PSR Prepare without NRC and inline PSR with NRC, each with or without
   // stochastic alpha.
   constexpr bool gbufferIsSlimFeatureSet(const uint32_t rayQueryFeatureVariant, const bool nrc) {

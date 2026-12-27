@@ -750,17 +750,14 @@ namespace dxvk {
         return;
       }
 
-      const uint32_t featureVariants[] = {
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_NO_PSR,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_NO_PSR + 3u,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_PSR_INLINE,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_PSR_INLINE + 3u,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_PSR_PREPARE,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_PSR_PREPARE + 1u,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_DEBUG,
-      };
+      // Every feature set a frame of this configuration can select, and no other.
+      const uint32_t reachableVariants = gbufferReachableRayQueryFeatureVariants(
+        RtxOptions::RaytracedRenderTarget::enable(), CompositePass::enableStochasticAlphaBlend());
 
-      for (const uint32_t featureVariant : featureVariants) {
+      for (uint32_t featureVariant = 0; featureVariant < kGbufferRayQueryFeatureVariantCount; featureVariant++) {
+        if ((reachableVariants & (1u << featureVariant)) == 0) {
+          continue;
+        }
         for (int32_t isPSRPass = 1; isPSRPass >= 0; isPSRPass--) {
           for (int32_t useNRC = nrcEnabled; useNRC >= 0; useNRC--) {
             getGbufferRayQueryComputeShader(getGbufferRayQueryVariantKey(featureVariant, isPSRPass, useNRC, wboitEnabled));

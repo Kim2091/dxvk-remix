@@ -1057,13 +1057,14 @@ namespace dxvk {
       CompiledPass result;
       result.localSize = pending.localSize;
       result.codeHash = pending.codeHash;
+      const SpirvCodeBuffer code(static_cast<uint32_t>(pending.code.size()), pending.code.data());
       result.shader = device->createShader(
         VK_SHADER_STAGE_COMPUTE_BIT,
         static_cast<uint32_t>(pending.slots.size()), pending.slots.data(),
         { 0, 0, 0, sizeof(ExternalEffectArgs) },
-        SpirvCodeBuffer(static_cast<uint32_t>(pending.code.size()), pending.code.data()));
+        code);
       result.shader->setDebugName(pending.debugName.c_str());
-      result.shader->generateShaderKey();
+      result.shader->generateShaderKey(code);
       device->registerShader(result.shader, true);
       compiled.push_back(std::move(result));
     }
