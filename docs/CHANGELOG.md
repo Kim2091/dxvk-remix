@@ -47,7 +47,7 @@ The shadow terminator offset moves the start of a shadow ray off its triangle. W
 - Commits: the commit that adds this entry.
 
 ### A limit for how far particles fade in front of surfaces
-Particles fade out in front of the surface behind them over a share of the view distance (`rtx.particleSoftnessFactor`, 5 %). At 14 m that is 70 cm, so a fire in front of its logs nearly disappeared. The new option limits that distance.
+Particles fade out in front of the surface behind them over a share of the view distance (`rtx.particleSoftnessFactor`, 5 %). At 14 m that is 70 cm, so a fire in front of its logs nearly disappeared. The new option limits that distance, for path traced particles and for those the raster particle pass draws.
 - Options: added `rtx.particleSoftnessMaxMeters` (default 0 = no limit, as before).
 - Commits: the commit that adds this entry.
 

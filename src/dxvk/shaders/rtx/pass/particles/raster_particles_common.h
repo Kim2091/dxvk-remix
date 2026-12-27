@@ -172,7 +172,8 @@ struct RasterHostParticleDrawArgs {
 struct RasterTaggedParticleDrawArgs {
   uint firstVertex;
   uint flags;
-  // The soft fade distance as a share of the particle's distance (rtx.particleSoftnessFactor), or 0.
+  // The soft fade distance as a share of the particle's distance (rtx.particleSoftnessFactor, limited by
+  // rtx.particleSoftnessMaxMeters), or 0.
   float softness;
   // The texture factor, as D3D9 packs it.
   uint tFactor;

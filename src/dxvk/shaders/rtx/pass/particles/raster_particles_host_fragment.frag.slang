@@ -65,8 +65,13 @@ float4 main(RasterHostParticleVertexOutput input) : SV_Target
   {
     albedo.a = 1.0f - albedo.a;
   }
-  // The path tracer's particles fade in over a share of their distance.
-  const float softScale = hostDraw.softness > 0.0f ? 1.0f / max(input.distances.x * hostDraw.softness, 1e-6f) : 0.0f;
+  // The path tracer's particles fade in over a share of their distance, up to a limit (particleSoftBlendFactor).
+  float softRange = input.distances.x * hostDraw.softness;
+  if (cb.particleSoftnessMaxDistance > 0.0f)
+  {
+    softRange = min(softRange, cb.particleSoftnessMaxDistance);
+  }
+  const float softScale = hostDraw.softness > 0.0f ? 1.0f / max(softRange, 1e-6f) : 0.0f;
 #else
   // The albedo is linearized after the vertex colour multiplies it, as the path tracer does for its particles.
   vec4 albedo = HostTexture.Sample(input.texcoord) * input.color;

@@ -202,7 +202,7 @@ first draw: until the render thread's answer arrives, the original mesh is path 
   positions come from the vertex buffers with the draw's world matrix. Vertex-shader positions come from the vertex
   capture or world space capture, whose buffer never returns to the CPU. A capture of such a draw is never skipped as unchanged.
 - **Light and occlusion.** As for host batches, with a sky light share of 0, as the path tracer gives such particles none. The
-  soft fade uses `rtx.particleSoftnessFactor`.
+  soft fade uses `rtx.particleSoftnessFactor`, with the limit `rtx.particleSoftnessMaxMeters`.
 - **Material.** The game's texture, sampler (filter and address modes), texture transform, texture factor, texture stage and
   alpha test, through the path tracer's own code (`legacyTextureOpsApply`), and the first user clip plane. A corner that fails the alpha test
   is discarded also with inverted alpha blending, where the path tracer keeps it opaque.
