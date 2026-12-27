@@ -163,6 +163,27 @@ namespace dxvk {
     }
   }
 
+  // A game value "r g b amount": the colour (luminance 1) a light of the sky takes, and how much of it, 0 to 1
+  // (docs/RemixSkyAPI.md). False = none, the light keeps its own.
+  static bool gameLightColor(const char* key, Vector3& color, float& amount) {
+    std::string text;
+    if (!NumosWeather::gameSky() || !fork_game_state::GameStateStore::get().tryGet(key, text)) {
+      return false;
+    }
+    std::istringstream in(text);
+    float r = 0.0f, g = 0.0f, b = 0.0f, share = 0.0f;
+    if (!(in >> r >> g >> b >> share)) {
+      return false;
+    }
+    const float luminance = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    if (!std::isfinite(luminance) || !std::isfinite(share) || std::min({ r, g, b }) < 0.0f || luminance <= 1e-6f) {
+      return false;
+    }
+    color = Vector3(r / luminance, g / luminance, b / luminance);
+    amount = std::clamp(share, 0.0f, 1.0f);
+    return amount > 0.0f;
+  }
+
   struct RtxNumos::Impl {
     NumosGpu gpu;
     numos::Renderer renderer;
@@ -592,6 +613,17 @@ namespace dxvk {
     constants.waterSkyShade = std::isfinite(waterShade()) ? std::clamp(waterShade(), 0.0f, 1.0f) : 1.0f;
 
     constants.skyBelowHorizonLight = std::clamp(belowHorizonLight(), 0.0f, 1.0f);
+    {
+      // __sky.shadeLight = "r g b amount": the colour a game lights its shade with (docs/RemixSkyAPI.md).
+      constants.skyShadeColor = vec3(1.0f, 1.0f, 1.0f);
+      constants.skyShadeAmount = 0.0f;
+      Vector3 color;
+      float amount = 0.0f;
+      if (gameLightColor("__sky.shadeLight", color, amount)) {
+        constants.skyShadeColor = vec3(color.x, color.y, color.z);
+        constants.skyShadeAmount = amount;
+      }
+    }
     constants.skyVisibleToCamera = visibleToCamera() ? 1u : 0u;
     {
       const auto gain = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 16.0f) : 1.0f; };
@@ -943,11 +975,20 @@ namespace dxvk {
       s_flashOn = flash.active;
     }
 
+    Vector3 sunColor;
+    float sunColorAmount = 0.0f;
+    gameLightColor("__sky.sunLight", sunColor, sunColorAmount);
+
     for (uint32_t i = 0; i < std::size(m_impl->lights); ++i) {
       const numos::EmittedLight& emitted = outputs.lights[i];
       RtLight*& slot = m_impl->lights[i];
-      const Vector3 radiance(std::max(emitted.radiance.x * invScale, 0.0f), std::max(emitted.radiance.y * invScale, 0.0f),
-                             std::max(emitted.radiance.z * invScale, 0.0f));
+      Vector3 radiance(std::max(emitted.radiance.x * invScale, 0.0f), std::max(emitted.radiance.y * invScale, 0.0f),
+                       std::max(emitted.radiance.z * invScale, 0.0f));
+      if (i == numos::FrameOutputs::kSunLight && sunColorAmount > 0.0f) {
+        // As bright as before, on surfaces only: the sky, the clouds and the haze have the sun's own colour.
+        const float luminance = 0.2126f * radiance.x + 0.7152f * radiance.y + 0.0722f * radiance.z;
+        radiance = radiance * (1.0f - sunColorAmount) + sunColor * (luminance * sunColorAmount);
+      }
 
       if (logLights() && i != numos::FrameOutputs::kLightningLight && (emitted.active || m_impl->lights[i] != nullptr)) {
         const bool sun = i == numos::FrameOutputs::kSunLight;

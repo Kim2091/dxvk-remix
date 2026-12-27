@@ -48,6 +48,12 @@ Many engines lay snow, moss, dust or sand on a mesh in the shader, wherever the 
 - Commits: the commit that adds this entry.
 - Docs: [RemixApi.md](RemixApi.md)
 
+### A game can give the sun and the shade its own colors
+A clear sky lights the shade a deep blue, and its sun turns snow and pale rock warm. Many games light a sunny place with a warm sun plus a nearly grey light from everywhere, and grade the picture for that. Two game values now give the sky's diffuse light and the sun's light on surfaces a game's color at the same brightness. The visible sky, the clouds, the haze and reflections keep theirs.
+- Game values: added `__sky.shadeLight` and `__sky.sunLight` = `"<r> <g> <b> <amount>"`, read while `rtx.weather.gameSky` is on. Without them nothing changes.
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md)
+
 ### Fog a game paints itself: a veil over far land and a fog that shines
 The physical haze needs light and leaves mountains a few kilometers away nearly clear, where many games hide them in a painted fog or fill a cave with glowing mist. A game can now lay a veil in the color of the air over far land, blend the haze the way a game blends fog over its finished picture, and set a fog that shines by itself. Auto exposure takes that fog off the surfaces before it measures them. Everything is off by default.
 - Options: `rtx.skyProvider.farVeilMax` (0), `farVeilMeters` (2500), `farVeilNearColor`, `farVeilFarColor` (1, 1, 1), `farVeilAirColor` (black), `hazeDisplayBlend` (0), `glowFogMax` (0), `glowFogColor` (black), `glowFogNearColor` (-1, -1, -1), `glowFogCutAtMax` (off), `glowFogDisplayLevel` (1), `glowFogStartMeters` (0), `glowFogEndMeters` (1000), `glowFogPower` (1), `glowFogDisplayBlend` (off), `glowFogSurfaceLight` (0).

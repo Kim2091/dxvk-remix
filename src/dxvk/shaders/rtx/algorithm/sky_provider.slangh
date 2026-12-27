@@ -30,6 +30,15 @@ float skyProviderBelowHorizonShare(vec3 directionWorld)
   return lerp(1.0f, cb.skyBelowHorizonLight, smoothstep(0.0f, 0.1f, down));
 }
 
+// Returns the sky's diffuse light in the colour a game gives its shade (__sky.shadeLight), as bright as before. A clear
+// sky lights the shade a deep blue, many games light it nearly grey, and a grade made for the one overdoes the other.
+vec3 skyProviderShadeLight(vec3 radiance)
+{
+  return cb.skyShadeAmount > 0.0f
+       ? lerp(radiance, cb.skyShadeColor * dot(radiance, vec3(0.2126f, 0.7152f, 0.0722f)), cb.skyShadeAmount)
+       : radiance;
+}
+
 // Returns the height of a direction above the horizon, in degrees.
 float skyProviderHeight(vec3 directionWorld)
 {
@@ -56,7 +65,7 @@ vec3 skyBackdrop(vec3 directionWorld)
 
 // Returns the radiance of the sky along a ray that left the scene. Camera rays (isPrimaryRay) get the sky
 // without clouds, which the composite lays over it later. Every other ray gets the sky with its clouds.
-// applySkyIndirectScale is set when the ray was a diffuse sky gather.
+// applySkyIndirectScale is set when the ray was a diffuse sky gather. Only those take the game's shade colour.
 // skyDisks (NUMOS_SKY_DISKS_*) says whether the ray carries the sun and moon disks. The sun and moons are
 // also lights, sampled by next-event estimation at every opaque surface, and the shadow rays of that
 // sampling pass through translucent surfaces and alpha cutouts. So a ray carries the disks only when
@@ -74,9 +83,10 @@ vec3 skyProviderRadiance(vec3 directionWorld, uvec2 pixelCoordinate, bool isPrim
     // rtx.skyProvider.argsProbe: green when skyArgs is this frame's AtmosphereArgs, red otherwise.
     return (skyArgs.cloudRenderFrameIdx | 0x80000000u) == cb.skyArgsProbe ? vec3(0.0f, 4.0f, 0.0f) : vec3(4.0f, 0.0f, 0.0f);
   }
-  return evalSkyRadiance(directionWorld, skyArgs, pixelCoordinate, cb.frameIdx, cb.isZUp != 0, isPrimaryRay,
-                         applySkyIndirectScale, skyDisks)
-       * (cb.skyRadianceUnscale * skyProviderBelowHorizonShare(directionWorld));
+  const vec3 radiance = evalSkyRadiance(directionWorld, skyArgs, pixelCoordinate, cb.frameIdx, cb.isZUp != 0, isPrimaryRay,
+                                        applySkyIndirectScale, skyDisks)
+                      * (cb.skyRadianceUnscale * skyProviderBelowHorizonShare(directionWorld));
+  return applySkyIndirectScale ? skyProviderShadeLight(radiance) : radiance;
 }
 
 // Returns the sky radiance a secondary ray that left the scene at originWorld sees through the v3 haze
@@ -128,8 +138,9 @@ float skyProviderCloudShadowAndReflectionShare(vec3 worldPosition, vec3 directio
 vec3 skyProviderAmbient(vec3 directionWorld)
 {
   const vec3 directionYUp = normalize(worldToAtmosphereYUp(directionWorld, cb.isZUp != 0, skyArgs.flipUpAxis != 0u));
-  return sampleSkyAmbientForVolume(directionYUp, skyArgs, AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut,
-                                   AtmosphereSkyViewSampler) * cb.skyRadianceUnscale;
+  return skyProviderShadeLight(sampleSkyAmbientForVolume(directionYUp, skyArgs, AtmosphereSkyViewLut,
+                                                         AtmosphereCloudSkyTransmittanceLut, AtmosphereSkyViewSampler)
+                               * cb.skyRadianceUnscale);
 }
 
 // Converts a world-unit distance to NUMOS km, for the foreground split's AtmosphereForeground.w, which the

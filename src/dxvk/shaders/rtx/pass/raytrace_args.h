@@ -803,6 +803,10 @@ struct RaytraceArgs {
   // the camera are layers of the backdrop, their emission is multiplied by skyBackdropLayerGain.
   float skyBackdropLayerDistance;
   float skyBackdropLayerGain;
+  // __sky.shadeLight (docs/RemixSkyAPI.md): the colour the sky's diffuse light on surfaces takes, with a luminance of 1,
+  // and how much of it (0 = the sky's own colour), see skyProviderShadeLight (sky_provider.slangh).
+  vec3 skyShadeColor;
+  float skyShadeAmount;
 
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.

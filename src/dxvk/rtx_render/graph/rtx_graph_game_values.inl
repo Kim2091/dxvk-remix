@@ -15,6 +15,8 @@ X("__sky.originalStops", "number", "Stops on the brightness of the game's origin
 X("__sky.originalExposureBias", "number", "Exposure bias in stops while the game's original sky is shown.", "Tone mapping", "rtx.weather.gameSky")
 X("__sky.exposureBias", "number", "Exposure bias in stops, added to the tone mapper's.", "Tone mapping", "rtx.weather.gameSky")
 X("__sky.nightCompensation", "number", "How much of the Halo Meter's night compensation applies, 0 to 1 (1 without the value): 0 keeps dim interiors from being darkened like a night.", "Auto exposure", "rtx.weather.gameSky")
+X("__sky.shadeLight", "text", "The color of the sky's diffuse light on surfaces, at the same brightness: \"<r> <g> <b> <amount>\", linear, amount 0 to 1.", "Sky light", "rtx.weather.gameSky")
+X("__sky.sunLight", "text", "The color of the sun's light on surfaces, at the same brightness: \"<r> <g> <b> <amount>\", linear, amount 0 to 1.", "Sky light", "rtx.weather.gameSky")
 X("__sky.interior", "bool", "\"1\" while the player is in an interior: the second cloud layer is off and the v3 haze uses its interior settings.", "NUMOS weather", "rtx.atmosphere.hazeMode")
 X("__sky.sealed", "bool", "\"1\" while the interior has no sky at all: the v3 haze then leaves out the sun and the sky.", "NUMOS weather", "rtx.atmosphere.hazeMode")
 X("__precip.scale", "number", "Multiplies the rain and snow amounts (0..1); 0 in interiors and wherever the game shows no weather.", "Raster particles", "rtx.rasterParticles.enable")
