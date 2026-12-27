@@ -60,6 +60,12 @@ A clear sky lights the shade a deep blue, and its sun turns snow and pale rock w
 - Commits: the commit that adds this entry.
 - Docs: [RemixSkyAPI.md](RemixSkyAPI.md)
 
+### Distant clouds on mountains stand in a game's fog
+A game that paints its fog into the color of its effects showed them wrong far away: before the sky, which has no such fog, a cloud stood dark or bright in it, and before a mountain the fog that shines by itself lay on the cloud a second time and made it glow at night. With the game's fog range set, the fog's part of such an effect takes the light of the sky behind it, and the effect hides the shining fog behind it. Off by default. Not seen in a game yet.
+- Options: added `rtx.skyProvider.layerFogMax` (0), `layerFogStartMeters` (0), `layerFogEndMeters` (1000), `layerFogPower` (1).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "Fog a game paints itself"
+
 ### Fog a game paints itself: a veil over far land and a fog that shines
 The physical haze needs light and leaves mountains a few kilometers away nearly clear, where many games hide them in a painted fog or fill a cave with glowing mist. A game can now lay a veil in the color of the air over far land, blend the haze the way a game blends fog over its finished picture, and set a fog that shines by itself. Auto exposure takes that fog off the surfaces before it measures them. Everything is off by default.
 - Options: `rtx.skyProvider.farVeilMax` (0), `farVeilMeters` (2500), `farVeilNearColor`, `farVeilFarColor` (1, 1, 1), `farVeilAirColor` (black), `hazeDisplayBlend` (0), `glowFogMax` (0), `glowFogColor` (black), `glowFogNearColor` (-1, -1, -1), `glowFogCutAtMax` (off), `glowFogDisplayLevel` (1), `glowFogStartMeters` (0), `glowFogEndMeters` (1000), `glowFogPower` (1), `glowFogDisplayBlend` (off), `glowFogSurfaceLight` (0).

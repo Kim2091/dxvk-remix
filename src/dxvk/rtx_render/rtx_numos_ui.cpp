@@ -911,6 +911,18 @@ namespace dxvk {
         RemixGui::SetTooltipToLastWidgetOnHover("On: the fog near you is as thick as without a maximum. Off: the maximum makes "
                                                 "the fog thinner everywhere.");
         ImGui::EndDisabled();
+        RemixGui::DragFloat("Fog on Distant Clouds and Smoke###rtx.skyProvider.layerFogMax",
+                            &RtxNumos::layerFogMaxObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("For games that paint their fog into clouds on mountains and other glowing effects "
+                                                "far away. How much of the effect that fog covers at most. 0 turns it off.");
+        ImGui::BeginDisabled(RtxNumos::layerFogMax() <= 0.0f);
+        RemixGui::DragFloat("Fog on Them Starts At (m)###rtx.skyProvider.layerFogStartMeters",
+                            &RtxNumos::layerFogStartMetersObject(), 1.0f, 0.0f, 100000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Fog on Them Is Full At (m)###rtx.skyProvider.layerFogEndMeters",
+                            &RtxNumos::layerFogEndMetersObject(), 1.0f, 0.0f, 100000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Fog on Them Curve###rtx.skyProvider.layerFogPower",
+                            &RtxNumos::layerFogPowerObject(), 0.01f, 0.05f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
         RemixGui::DragFloat("Haze Blends Like a Game's###rtx.skyProvider.hazeDisplayBlend",
                             &RtxNumos::hazeDisplayBlendObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
         RemixGui::SetTooltipToLastWidgetOnHover("Games lay their fog over the finished picture, where a thin fog hardly lifts dark "

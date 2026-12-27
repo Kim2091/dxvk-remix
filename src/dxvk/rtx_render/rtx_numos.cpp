@@ -596,6 +596,15 @@ namespace dxvk {
     ctx.generateMipmaps(m_impl->shapingAtlas.view, VK_FILTER_LINEAR);
   }
 
+  Vector4 RtxNumos::layerFog() {
+    const float range = (layerFogEndMeters() - layerFogStartMeters()) * RtxOptions::getMeterToWorldUnitScale();
+    if (!(layerFogMax() > 0.0f) || !std::isfinite(range) || !(range > 0.0f)) {
+      return Vector4(0.0f, 0.0f, 1.0f, 0.0f);
+    }
+    return Vector4(std::max(layerFogStartMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale(), 1.0f / range,
+                   std::clamp(layerFogPower(), 0.05f, 8.0f), std::min(layerFogMax(), 1.0f));
+  }
+
   SkyPaletteArgs RtxNumos::skyPalette() {
     const auto unit = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
     // Display colours, in linear light with a strongest channel of 1. Black has no hue: white then.
@@ -685,6 +694,16 @@ namespace dxvk {
         m_glowFog.displayBlend = glowFogDisplayBlend();
         m_glowFog.cutAtMax = glowFogCutAtMax();
         m_glowFog.surfaceLight = glowFogSurfaceLight() > 0.0f ? std::pow(std::min(glowFogSurfaceLight(), 16.0f), 2.2f) * white : 0.0f;
+        // Glowing layers have a level of their own (rtx.hostCalibration.emissiveBlend*). The host's fog in their color is multiplied
+        // by their picture, a cloud's is about 0.85 (0.7 as light), so they need 1.4 times the level of the fog. While the
+        // glowing fog is only a part of the game's (dusk), so is the lift.
+        const float whole = layerFog().w;
+        const float shown = HostCalibration::emissiveBlendShown(RtxOptions::emissiveIntensity(),
+          RtxOptions::emissiveBlendOverrideEmissiveIntensity(), exposure);
+        if (whole > 0.0f && std::isfinite(shown) && shown > 0.0f) {
+          const float lift = std::clamp(1.4f * glowFogDisplayLevel() / shown, 1.0f, 8.0f);
+          m_glowFog.layerLift = 1.0f + (lift - 1.0f) * std::min(m_glowFog.maxShare / whole, 1.0f);
+        }
       }
     }
     constants.indirectHazeWeight = 1.0f;

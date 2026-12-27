@@ -35,6 +35,19 @@ float glowFogShare(float distance, float startDistance, float inverseRange, floa
   return cutAtMax ? min(grown, maxShare) : maxShare * grown;
 }
 
+// rtx.skyProvider.layerFog*: how far a see-through layer in fog of that share counts as part of the distance. Layers near the camera,
+// flames and river mist, keep what they have: 0 up to half of the most the fog takes, 1 from four fifths of it on.
+float layerFogFar(float share, float maxShare)
+{
+  return smoothstep(0.5f, 0.8f, share / max(maxShare, 1e-3f));
+}
+
+// The same for how much a layer hides of what is behind it: light that is only added (an aurora, a lit window) hides nothing.
+float layerFogCovers(float opacity)
+{
+  return smoothstep(0.0f, 0.25f, opacity);
+}
+
 // The light of the fog where it takes that share of the picture: from the color of its thin part (rtx.skyProvider.glowFogNearColor)
 // to that of its thick part, mixed as display values.
 float3 glowFogRadianceAt(float share, float3 nearRadiance, float3 farRadiance)

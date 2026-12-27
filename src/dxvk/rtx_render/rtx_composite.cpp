@@ -639,6 +639,9 @@ namespace dxvk {
                                 veilAirMost > 1e-3f;
       compositeArgs.farVeilAirColor = veilAirKnown ? vec3 { veilAir.x / veilAirMost, veilAir.y / veilAirMost, veilAir.z / veilAirMost } : vec3 { 1.0f, 1.0f, 1.0f };
       compositeArgs.farVeilAirShare = veilAirKnown ? std::min(veilAirMost, 1.0f) : 0.0f;
+      const Vector4 layerFog = RtxNumos::layerFog();
+      compositeArgs.layerFog = { layerFog.x, layerFog.y, layerFog.z, layerFog.w };
+      compositeArgs.layerFogLift = fog.layerLift;
     }
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool skyAuthored = settings.gameSkyRasterized || compositeArgs.skyProviderActive || compositeArgs.skyIsBackdrop || domeLightArgs.active;

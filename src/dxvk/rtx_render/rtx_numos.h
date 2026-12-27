@@ -210,6 +210,17 @@ namespace dxvk {
       "With rtx.skyProvider.glowFogDisplayBlend: the display value (1 = white) a white surface has in the light of this hour without "
       "fog. Bright surfaces such as moonlit snow then fade into the fog as fast as in the game. Without it they show through. "
       "Range 0 to 16, 0 = not known.");
+    RTX_OPTION("rtx.skyProvider", float, layerFogMax, 0.0f,
+      "The largest share, 0 to 1, that the game's own distance fog takes of see-through layers far away that glow (clouds on "
+      "mountains), where a game plugin mixes that fog into their color itself. Before the sky the fog's part of a layer then takes "
+      "the color of the sky behind it, so it does not stand dark or bright in it. Before a surface the layer hides the fog of "
+      "rtx.skyProvider.glowFogMax behind it. Layers near the camera do not change. A game plugin sets it. 0 = off.");
+    RTX_OPTION("rtx.skyProvider", float, layerFogStartMeters, 0.0f,
+      "Where the fog of rtx.skyProvider.layerFogMax begins, in meters.");
+    RTX_OPTION("rtx.skyProvider", float, layerFogEndMeters, 1000.0f,
+      "Where the fog of rtx.skyProvider.layerFogMax would hide everything, in meters. It stops growing at its largest share.");
+    RTX_OPTION("rtx.skyProvider", float, layerFogPower, 1.0f,
+      "How the fog of rtx.skyProvider.layerFogMax grows between its start and its end: 1 evenly, below 1 sooner. Range 0.05 to 8.");
     RTX_OPTION("rtx.skyProvider", float, hazeDisplayBlend, 0.0f,
       "How far the haze over surfaces blends as in a game that lays its fog over the finished picture, 0 to 1. A thin haze in "
       "front of something in the shade then lifts it much less; far away, where the haze covers nearly everything, nothing "
@@ -315,8 +326,11 @@ namespace dxvk {
       bool displayBlend = false;
       bool cutAtMax = false;
       float surfaceLight = 0.0f;  // of a white surface, pre-exposed, 0 = not known
+      float layerLift = 1.0f;     // brings a glowing see-through layer to the level of this fog, at least 1
     };
     const GlowFog& glowFog() const { return m_glowFog; }
+    // rtx.skyProvider.layerFog*: start and 1 / range in world units, power, max. Max 0 = off.
+    static Vector4 layerFog();
 
     // rtx.skyProvider.palette* and displayLimitContrast as the shaders take them (RaytraceArgs::skyPalette).
     static SkyPaletteArgs skyPalette();

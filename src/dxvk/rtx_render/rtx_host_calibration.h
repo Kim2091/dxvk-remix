@@ -120,6 +120,19 @@ namespace dxvk {
     }
 
     static float emissiveScale() { return std::exp2(lightsEv() + emissiveOffsetEv()); }
+
+    // The exposed level, before tone mapping, that a white, opaque blended emitter with a material intensity of 1 shows, as
+    // opaqueSurfaceMaterialInteractionCreate works it out. emissiveIntensity: rtx.emissiveIntensity.
+    // referenceIntensity: rtx.emissiveBlendOverrideEmissiveIntensity.
+    static float emissiveBlendShown(const float emissiveIntensity, const float referenceIntensity, const float exposure) {
+      const float shown = emissiveIntensity * emissiveScale() * exposure;
+      if (!exposureRelativeEmissiveBlends()) {
+        return shown;
+      }
+      const float level = std::max(emissiveBlendDisplayLevel(), 0.0f);
+      return emissiveBlendsKeepShading() && emissiveBlendsFollowExposure() && referenceIntensity > 0.0f
+        ? level / std::max(referenceIntensity, 1.0f) : std::min(shown, level);
+    }
   };
 
 }

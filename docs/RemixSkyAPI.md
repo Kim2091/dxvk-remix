@@ -271,6 +271,7 @@ settings lie on top of the haze, are off by default, and change nothing but the 
 | `rtx.skyProvider.farVeilAirColor` | The color of the air in the game's own picture, which the two colors above then stand next to. Its strongest channel says how much of it the veil takes. |
 | `rtx.skyProvider.hazeDisplayBlend` | How far the haze over surfaces blends as in a game that lays its fog over the finished picture: thin haze lifts what lies in the shade much less. |
 | `rtx.skyProvider.glowFogMax`, `glowFog*` | A fog that shines by itself, for a cave with glowing mist and other places whose air glows without a light. It has a display color for its thin and its thick part, a start, an end and a power, all in the way games describe their fog. |
+| `rtx.skyProvider.layerFogMax`, `layerFog*` | The game's own distance fog on glowing see-through effects far away, such as clouds on a mountain, where the integration has mixed that fog into their color. Before the sky the fog's part of the effect takes the light of the sky behind it. Before a surface the effect hides the glowing fog behind it, which otherwise lies on it a second time. It has a start, an end and a power like the fog that shines, and leaves effects near the camera alone. |
 
 The fog that shines by itself keeps its brightness in the exposed picture, and auto exposure takes it off the surfaces
 before it measures them. It lights nothing, and a camera under water sees none of it.

@@ -1340,7 +1340,8 @@ bool isOpenSky(uint2 pixelCoordinate, bool primaryMiss)
 
 // rtx.skyProvider.glowFog*: lays the fog that shines by itself over a surface. The sky has none. Returns what it lets through.
 // albedo: the surface's, 0 where it is not known.
-float applyGlowFog(float viewDistance, bool primaryMiss, float radianceScale, vec3 albedo, inout vec3 radianceOutput)
+// through: how much of this fog the see-through layers in front of it let through (applyLayerFog), 1 = all of it.
+float applyGlowFog(float viewDistance, bool primaryMiss, float radianceScale, vec3 albedo, vec3 through, inout vec3 radianceOutput)
 {
   if (primaryMiss || cb.glowFogMax <= 0.0f || cb.skyCameraInMedium != 0)
   {
@@ -1355,8 +1356,43 @@ float applyGlowFog(float viewDistance, bool primaryMiss, float radianceScale, ve
   {
     weights.y = glowFogSurfaceKept(share, skyDisplayStrength(albedo) * cb.glowFogSurfaceLight, skyDisplayStrength(fog));
   }
-  radianceOutput = radianceOutput * weights.y + fog * (scale * weights.x);
+  radianceOutput = radianceOutput * weights.y + fog * (scale * weights.x) * through;
   return weights.y;
+}
+
+// rtx.skyProvider.layerFog*: see-through layers far away (clouds on a mountain) in the same fog as what is behind them. The host has
+// mixed its fog into their color already. Before the sky, which has no such fog, that color stood dark or bright in it: the fog's
+// part of the layer takes the light of the sky behind it there. Before a surface the glowing fog between that surface and the layer
+// is hidden by the layer. It was added in full on top of the layer, which so had it twice and shone at night.
+// behind: the sky with its haze and clouds as the layers let it through. layers: their own light.
+// Returns how much of the glowing fog of the surface behind they let through.
+vec3 applyLayerFog(float layerDistance, bool primaryMiss, vec3 throughput, vec3 behind, inout vec3 layers)
+{
+  const float share = cb.layerFog.w > 0.0f && layerDistance > 0.0f && cb.skyCameraInMedium == 0
+    ? glowFogShare(layerDistance, cb.layerFog.x, cb.layerFog.y, cb.layerFog.z, cb.layerFog.w, true) : 0.0f;
+  const vec3 hidden = saturate(vec3(1.0f) - throughput);
+  const float amount = layerFogFar(share, cb.layerFog.w) * layerFogCovers(calcBt709Luminance(hidden));
+  if (share <= 0.0f || amount <= 0.0f)
+  {
+    return vec3(1.0f);
+  }
+  if (primaryMiss)
+  {
+    if (!cb.skyIsBackdrop)
+    {
+      vec3 sky = max(behind, vec3(0.0f)) / max(throughput, vec3(0.01f));
+      // The disk of the sun or a moon does not shine through the fog.
+      if (cb.skyDisplayLimit > 0.0f)
+      {
+        sky *= min(1.0f, 2.0f * cb.skyDisplayLimit / max(skyDisplayStrength(sky), 1e-12f));
+      }
+      layers = lerp(layers, sky * hidden, share * amount);
+    }
+    return vec3(1.0f);
+  }
+  // Only as far as the glowing fog takes the place of the light in the air at this hour.
+  layers *= lerp(1.0f, cb.layerFogLift, amount);
+  return lerp(vec3(1.0f), saturate(throughput), amount);
 }
 
 vec4 compositeResult(
@@ -1756,7 +1792,14 @@ vec4 compositeResult(
   }
   applyHazeCheckViews(pixelCoordinate);
   // Effects in front of the surface stand in less of this fog. A game integration fogs their colour itself.
-  const float glowFogTransmittance = applyGlowFog(viewDistance, primaryMiss, radianceScale, primaryAlbedo, radianceOutput);
+  vec3 glowFogThrough = vec3(1.0f);
+#if COMPOSITE_SKY_PROVIDER
+  if (separateForeground)
+  {
+    glowFogThrough = applyLayerFog(numosKmToWorld(foreground.w, skyArgs), primaryMiss, primaryAttenuation, radianceOutput, foregroundRadiance);
+  }
+#endif
+  const float glowFogTransmittance = applyGlowFog(viewDistance, primaryMiss, radianceScale, primaryAlbedo, glowFogThrough, radianceOutput);
   radianceLayer *= glowFogTransmittance;
   radianceOutput += foregroundRadiance;
   radianceLayer += foregroundLayer;
