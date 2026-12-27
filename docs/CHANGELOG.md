@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### The automatic graphics preset looks at the card in use
+On a PC with two NVIDIA cards the automatic preset (`rtx.graphicsPreset` on Auto) was picked for the first card, also when the game runs on the other one. It is picked for the card that renders now. If that card cannot be told apart, the first one still decides, and the log says so.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Neural radiance cache: path data follows the render resolution
 With `rtx.neuralRadianceCache.includeDirectLighting` off, one image of the neural radiance cache kept its old size after a change of the resolution or the upscaler mode. After a change to a larger picture, part of it had no path data. The image is made again now. The option is on by default, and then nothing changes.
 - Options: none.

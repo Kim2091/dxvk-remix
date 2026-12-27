@@ -32,7 +32,6 @@
 #include <iomanip>
 #include <optional>
 #include <filesystem>
-#include <nvapi.h>
 #include <InterMd.ttf.h>
 #include <InterBd.ttf.h>
 #include <RobotoMonoRg.ttf.h>
@@ -5406,9 +5405,6 @@ namespace dxvk {
         }
         ImGui::Unindent();
       }
-
-      const VkPhysicalDeviceProperties& props = m_device->adapter()->deviceProperties();
-      const NV_GPU_ARCHITECTURE_ID archId = RtxOptions::getNvidiaArch();
 
       // Shader Execution Reordering
       if (RtxOptions::isShaderExecutionReorderingSupported()) {
