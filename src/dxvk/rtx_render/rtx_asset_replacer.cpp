@@ -345,7 +345,7 @@ uint32_t AssetReplacer::applyTextureRefreshes() {
     return 0;
   }
   uint32_t refreshed = 0;
-  auto refresh = [&](TextureRef& tex) {
+  const auto refresh = [&](TextureRef& tex) {
     if (!tex.isValid()) {
       return;
     }
@@ -364,42 +364,18 @@ uint32_t AssetReplacer::applyTextureRefreshes() {
     if (!material) {
       continue;
     }
-    switch (material->getType()) {
-    case MaterialDataType::Opaque: {
-      OpaqueMaterialData& m = material->getOpaqueMaterialData();
-      refresh(m.getAlbedoOpacityTexture());
-      refresh(m.getNormalTexture());
-      refresh(m.getTangentTexture());
-      refresh(m.getHeightTexture());
-      refresh(m.getRoughnessTexture());
-      refresh(m.getMetallicTexture());
-      refresh(m.getEmissiveColorTexture());
-      refresh(m.getSubsurfaceTransmittanceTexture());
-      refresh(m.getSubsurfaceThicknessTexture());
-      refresh(m.getSubsurfaceSingleScatteringAlbedoTexture());
-      refresh(m.getSubsurfaceRadiusTexture());
-      refresh(m.getSecondaryTexture());
-      refresh(m.getCoatWeightTexture());
-      refresh(m.getSpecularOcclusionTexture());
-      refresh(m.getLayers().detailNormalTexture);
-      refresh(m.getLayers().layerMaskTexture);
-      break;
-    }
-    case MaterialDataType::Translucent: {
-      TranslucentMaterialData& m = material->getTranslucentMaterialData();
-      refresh(m.getNormalTexture());
-      refresh(m.getTransmittanceTexture());
-      refresh(m.getEmissiveColorTexture());
-      break;
-    }
-    case MaterialDataType::RayPortal: {
-      RayPortalMaterialData& m = material->getRayPortalMaterialData();
-      refresh(m.getMaskTexture());
-      refresh(m.getMaskTexture2());
-      break;
-    }
-    default:
-      break;
+    forEachTexture(*material, refresh);
+    // The terrain layers are shared between copies of the material, so they are refreshed on a copy.
+    if (material->getType() == MaterialDataType::Opaque) {
+      auto& layers = material->getOpaqueMaterialData().getLayers();
+      if (layers.terrainLayers != nullptr) {
+        auto terrain = std::make_shared<TerrainLayersMaterialData>(*layers.terrainLayers);
+        const uint32_t before = refreshed;
+        terrain->forEachTexture(refresh);
+        if (refreshed != before) {
+          layers.terrainLayers = std::move(terrain);
+        }
+      }
     }
   }
   m_pendingTextureRefreshes.clear();

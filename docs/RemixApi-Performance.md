@@ -113,7 +113,7 @@ The `[SceneRetained]` line, logged every 600 frames, counts both lanes and says 
 | `category`, `texture category` | A world matte instance while `rtx.worldSpaceUiBackgroundOffset` is not 0. | Leave the option at 0 unless you need it. |
 | `not plain after creation` | A rare instance that needs billboards it could not predict. | Nothing. |
 
-A legacy entry loses its pin when you update, move, hide or destroy it. All pins drop when the scene origin changes,
+A legacy entry loses its pin when you update, move, hide or destroy it. All pins drop when the render origin moves,
 the hidden policy changes, the texture cache is cleared, or object picking is active. Keep picking output off in
 normal play. Particle, skinned, billboard, portal and view-model instances are never pinned.
 
@@ -133,7 +133,7 @@ An unchanged instance costs almost nothing, so the guide to retained performance
 | A mesh refresh, `DestroyMaterial`, or `CreateMaterial` with changed data for a material it uses | Rebuilds every entry that uses the asset | One rebuild per user |
 | `remixapi_UpdateMaterial` with parameters or textures other than the albedo | Writes the material's GPU data | One write per material variant, none per user |
 | `remixapi_UpdateMaterial` with alpha, blend, opacity, the albedo texture or the sampler | Rebuilds every entry that uses the material | One rebuild per user |
-| `DrawRetainedInstances` with another origin | Moves every instance | Scene-wide (see [Origin shifts](#origin-shifts)) |
+| A new render origin, for example another one in `DrawRetainedInstances` | Moves every instance | Scene-wide (see [Origin shifts](#origin-shifts)) |
 | A cleared texture cache, including `RequestTextureVramFree` | Every retained entry takes its full path | Scene-wide, for one frame |
 | `SetConfigVariable` changing an option that invalidates draw translation, such as `rtx.enableAlphaTest` | Every retained entry takes its full path | Scene-wide, for one frame |
 
@@ -171,6 +171,9 @@ possibly an opacity micromap bake, and it loses motion history.
 | 2 (default) | Resident, not ray traced | Your host hides objects it wants gone from the image. |
 | 1 | Resident and still ray traced | Your host hides only for culling, never to remove an object. |
 | 0 | Freed, rebuilt when shown | VRAM is very tight. It can cause a VRAM spike and a hitch when objects return. |
+
+While `rtx.memory.keepOutOfView` is on, 0 acts like 2, and the runtime releases the instances that were hidden the
+longest when memory runs short. They are built again when you show them, so the host has nothing to do.
 
 The first toggle of an instance in a merged BLAS rebuilds the bucket it leaves. The geometry then keeps its own BLAS
 for `rtx.ownBlasForToggledInstancesFrames` (600), so later toggles only add or remove a TLAS instance. Toggling many
@@ -237,13 +240,12 @@ The automatic size is only as good as `rtx.sceneScale`, so set that correctly.
 ### Origin shifts
 
 `DrawRetainedInstances(origin)` subtracts the origin from every retained transform. A new origin moves every instance
-and dirties merged BLASes. Move it rarely, in large steps, and rebase your camera and lights to match. Do not send a
-new origin every frame. For the precision side (why far coordinates shake, and how to pick and send an origin), see
-[LargeWorldPrecision.md](LargeWorldPrecision.md).
+and dirties merged BLASes, in whichever way you tell it. Move it rarely, in large steps, and send your camera and
+lights relative to the same origin. Do not send a new origin every frame. For the precision side (why far coordinates
+shake, and how to pick and send an origin), see [LargeWorldPrecision.md](LargeWorldPrecision.md).
 
-On a test host, `rtx.scene.originShiftEvent` with `rtx.accel.originTranslation` rebuilt 1 bucket at a shift instead of
-42 plus 13 refits. Both are off by default because the translation still has an unexplained image mismatch, so test
-before relying on them.
+On a test host, `rtx.accel.originTranslation` rebuilt 1 bucket at a shift instead of 42 plus 13 refits. It is off by
+default because the translation still has an unexplained image mismatch, so test before relying on it.
 
 ## 3. Meshes
 
@@ -285,8 +287,13 @@ because of this difference.
 **Particle BLASes.** With `rtx.rebuildParticleBlas` (off by default), the BLAS of geometry with the particle category
 is rebuilt on every frame its vertices change instead of refit. Particles respawn in new places all the time, so a
 refit keeps the tree of the frame the BLAS was built and rays through the cloud test large, overlapping boxes. The
-rebuild alternates between the geometry's BLAS and a spare one, so it allocates nothing per frame. The `[AccelMem]` line
-counts `particle rebuilds` and how many went into the spare.
+rebuild alternates between the geometry's BLAS and a spare one, so it allocates nothing per frame.
+
+**Moving geometry with cutouts.** A BLAS with an opacity micromap must not be refit, so skinned or refreshed geometry with
+one (hair, clothes with holes) is built in full on every frame it changes. Like particles, it alternates between its BLAS
+and a spare one. The memory of the spare is released 60 frames after the last such build, also when the geometry is
+hidden, and after 2 to 3 frames when little video memory is left. The `[AccelMem]` line counts `micromap rebuilds` and
+`particle rebuilds`, and how many of both went into a spare. Its pool numbers include the spares.
 
 **Keep surfaces few.** Each surface of a mesh becomes its own instance in the scene. The legacy lane's preserve path
 applies only to single-surface draws. Merge surfaces that share a material before you send them.
@@ -370,6 +377,10 @@ same, as long as the draw matches its entry (see [Per-frame draws](#per-frame-dr
 - A BLAS refit every frame slowly loses trace quality. `rtx.maxBlasRefitsBeforeRebuild` (0 = never) rebuilds it every
   N refits, at the cost of one full build per N frames per skinned BLAS. Try it if long-lived characters get slower.
 - Small skinned meshes do not sit with static geometry, so they do not rebuild a merged bucket of static clutter.
+  They share merged buckets with other small skinned meshes, and each new pose dirties that bucket. With
+  `rtx.refitMergedBucketsInPlace` such a bucket refits its own BLAS instead of rebuilding one from the pool. Set
+  `rtx.maxBlasRefitsBeforeRebuild` with it. The `[AccelSkinned]` log line (with `rtx.accelMemoryLogIntervalFrames`)
+  counts this work.
 
 **CPU deformation:** Use the refresh extension in [Meshes](#3-meshes), for facial morphs and similar. Throttle it per
 object: a refresh rebuilds the entries that use the mesh.
@@ -434,6 +445,7 @@ Keep the expensive part of your scene work off the render thread and off your ho
 | `remixapi_SetConfigLayerBlends`, `remixapi_DestroyConfigLayer` | Any | API mutex to queue |
 | `remixapi_GetConfigValue` | Any | Option lock |
 | `GetMemoryPressure`, `RequestVramCompaction`, `RequestTextureVramFree`, host settings | Any | Atomic or no lock |
+| `remixapi_GetMemoryReport` | Any | API mutex for a moment, then the allocator's locks. Not every frame. |
 | `PrepareD3D11TextureEx` | The immediate-context thread, outside deferred recording | |
 | `RegisterD3D11Device`, `RenderD3D11`, `DrawScreenOverlayD3D11` | The game's render thread | |
 
@@ -525,11 +537,23 @@ if (pfnGetMemoryPressure(&pressure) == REMIXAPI_ERROR_CODE_SUCCESS && pressure.r
 It is safe per frame, from any thread, with no locks. Set `structSize` first. All values are zero while `rtx.vramBudget`
 is off (it is on by default).
 
+**Look for leaks with `remixapi_GetMemoryReport`.** Its counts of unused meshes, materials and textures should level
+off while you play. A count that only rises names objects you never destroy. The menu shows the same figures under
+"VRAM Budget" > "Memory Report", and the log warns when a count rises for five minutes in a row.
+
+**Expect a full card with `rtx.memory.keepOutOfView`.** The runtime then keeps what is only out of view until memory use
+reaches `rtx.vramBudget.elevatedPercent`, so the driver's figure climbs to that line and stays there. That is no leak.
+`usageBytes` leaves out what is only kept, and the memory report in the menu shows how much it is. The geometry of an
+instance that you destroyed is part of that, and coming back to it costs no geometry copy or BLAS build. It goes at once
+when you destroy or change its mesh.
+
 **Never gate your loading on driver usage.** Allocated and usage figures include free space inside the allocator's
 chunks, which does not shrink when you free things. One host paused its resolves above 90% of allocated memory. With
 3.6 GiB free inside chunks and none empty, the figure never fell, loading stopped for good, and the game's own
-renderer showed through. `usageBytes` already subtracts that free space. `level` runs from 0 to 3, and
-`requestHostRelease` is set from `rtx.vramBudget.hostSignalLevel` (level 2).
+renderer showed through. `usageBytes` already subtracts the free space new allocations can fill (gaps of 1 MiB or
+more). `level` runs from 0 to 3, and
+`requestHostRelease` is set from `rtx.vramBudget.hostSignalLevel` (level 2) while `bytesToRelease` is above 0. The level
+itself holds for a while after usage falls, so do not release on `level` alone.
 
 **Release whole areas.** A resource can only go back to the driver when its chunk empties. In one test a host parked
 about 4000 scattered objects, which only added free space: 5.2 GB sat in 147 chunks, none empty. The runtime now
@@ -553,9 +577,10 @@ memory the old scene held.
 | `[AccelMem]` | `rtx.accelMemoryLogIntervalFrames` (300; 0 = off) | BLAS memory, what dirtied merged buckets, and the heap |
 | `[VramBudget]` | `rtx.vramBudget.logIntervalFrames` (300) and on level change | Demand against budget, what was freed, allocation time |
 | `[VramGrowth]` | When usage moved by 128 MiB (at most every 5 s), else every minute; never held back by the repeat limit | Driver usage, allocator totals and every category, D3D9 textures the game holds, images alive after the game released them, change since the last line |
+| `[VramBlocks]` | With every `[VramBudget]` line | Blocks opened and freed, own allocations, free and usable free space per block kind |
 | `[SceneRetained]` | Every 600 frames | Direct and legacy counts, why entries are legacy |
 | `[SceneInput]` | Every 300 frames, when anything was counted | Rejected and fixed input, and `liveMesh` repeats |
-| `[PerfFrame]`, `[PerfGpu]`, `[PerfCpu]`, `[PerfApi]`, `[SceneStats]`, `[Spike]` | `rtx.profile.detailedLogging` | The detail below |
+| `[PerfFrame]`, `[PerfGpu]`, `[PerfCpu]`, `[PerfApi]`, `[SceneStats]`, `[Spike]`, `[SpikeRest]` | `rtx.profile.detailedLogging` | The detail below |
 
 Logs are in the game's `rtx-remix/logs/remix-dxvk.log`.
 
@@ -571,6 +596,8 @@ compare whole-frame times with it either on in both runs or off in both.
 - **`[PerfApi]`** gives `calls/frame, µs/frame, max µs` per API call as seen on your thread, plus `totalUsPerFrame`.
   Look for calls you did not expect to be per-frame, such as `CreateMaterial`.
 - **`[Spike]`** breaks down one slow frame: CPU phases, GPU stages, BLAS and surface changes, and API calls that frame.
+- **`[SpikeRest]`** follows it and says where the rest of that frame went: shaders, waits, or your own code
+  (`outsideRuntime`). See [slow frames](../documentation/PerformanceTools.md#slow-frames).
 
 In **`[PerfCpu]`**, look at:
 

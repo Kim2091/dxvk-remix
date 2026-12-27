@@ -150,6 +150,7 @@ constexpr uint32_t runtimeStructRevision(uint32_t function, remixapi_StructType 
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_DETAIL_LAYER_WEIGHTS_EXT:
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SKY_LIT_PARTICLE_EXT:
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPEN_PBR_EXT:
+    case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT:
       return 1;
     // Revision 2 takes occlusionTexture (per-pixel specular occlusion map).
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_SPECULAR_OCCLUSION_EXT:
@@ -179,8 +180,11 @@ constexpr uint32_t runtimeStructRevision(uint32_t function, remixapi_StructType 
     switch (sType) {
     case REMIXAPI_STRUCT_TYPE_CAMERA_INFO:
     case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT:
-    case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT:
+    case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT:
       return 1;
+    // Revision 2 takes REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK.
+    case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT:
+      return 2;
     default:
       return 0;
     }
@@ -290,6 +294,9 @@ constexpr bool bridgeForwardsStructForVersion(uint32_t function, remixapi_Struct
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SKY_LIT_PARTICLE_EXT:
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_ALBEDO_TINT_EXT:
       return true;
+    // The terrain layers carry texture paths, so the bridge serializes them field by field.
+    case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT:
+      return vnextClient;
     default:
       return materialClient && isFlatStruct(sType);
     }
@@ -329,7 +336,7 @@ constexpr bool bridgeForwardsStructForVersion(uint32_t function, remixapi_Struct
     }
   case REMIXAPI_FUNCTION_SETUP_CAMERA:
     return sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO || sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT ||
-           sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT;
+           sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT || sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT;
   case REMIXAPI_FUNCTION_CREATE_TEXTURE:
     return sType == REMIXAPI_STRUCT_TYPE_TEXTURE_INFO ||
            (materialClient && sType == REMIXAPI_STRUCT_TYPE_TEXTURE_INFO_HOST_IMPORT_EXT);

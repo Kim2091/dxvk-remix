@@ -19,6 +19,7 @@
 #include "../dxso/dxso_texture_roles.h"
 #include "../dxso/dxso_output_constants.h"
 #include "../dxvk/dxvk_buffer.h"
+#include "../dxvk/rtx_render/rtx_derived_texture_cache.h"
 #include "../dxvk/rtx_render/rtx_image_utils.h"
 #include "../dxvk/rtx_render/rtx_material_probe.h"
 #include "../dxvk/rtx_render/rtx_capture_no_pixels.h"
@@ -1362,6 +1363,8 @@ namespace dxvk {
       bool lightmap = false;            // rtx.lightmapTextures
       bool ignoreBakedLighting = false; // rtx.ignoreBakedLightingTextures
       bool ui = false;                  // rtx.uiTextures
+      bool rasterParticle = false;      // rtx.rasterParticleTextures
+      bool pathTracedParticle = false;  // rtx.pathTracedParticleTextures
     };
     static constexpr size_t kMaxTextureListCacheEntries = 65536;
     fast_unordered_cache<TextureListInfo> m_textureListCache;
@@ -1447,15 +1450,26 @@ namespace dxvk {
     VkDeviceSize m_emissionProductBytes = 0;
     // Gives a draw whose color texture is in rtx.glowTextures that texture's bright texels as its emissive map.
     void applyGlow();
+    // rtx.fnvProtocol.enable: the material hints of render states 149, 169 and 177 (rtx_legacy_material_protocol.h).
+    void applyLegacyMaterialProtocol();
     struct GlowTexture {
       Rc<DxvkImageView> view;
       RtxImageUtils::GlowShape shape;
     };
     // The emissive maps of rtx.glowTextures by color texture hash, rebuilt when the threshold or softness changes.
-    fast_unordered_map<GlowTexture> m_glowTextures;
+    DerivedTextureCache<XXH64_hash_t, Rc<DxvkImageView>, GlowTexture> m_glowTextures;
     // rtx.worldSpaceCapture.glossInAlpha: the repacked spec/gloss map of a gloss texture, made once per image hash.
     Rc<DxvkImageView> specGlossRepacked(D3D9CommonTexture& gloss);
-    fast_unordered_map<Rc<DxvkImageView>> m_specGlossRepacked;
+    DerivedTextureCache<XXH64_hash_t, Rc<DxvkImageView>, Rc<DxvkImageView>> m_specGlossRepacked;
+    // Lets go of derived textures by the rules of DerivedTextureCache, twice a second.
+    void sweepDerivedTextures();
+    // Removes an image that Remix made from a game texture from the texture cache.
+    void releaseDerivedImage(const Rc<DxvkImageView>& view);
+    // Every lookup of a derived texture takes the time at the end of the last frame.
+    DerivedTextureClock m_derivedTextureClock;
+    uint64_t m_lastDerivedTextureSweepMs = 0;
+    uint64_t m_lastDerivedTextureLogMs = 0;
+    uint64_t m_loggedDerivedTextureDrops = 0;
 
     // rtx.vertexColorLights: scans the draw's baked vertex colors into the light grid once per capture inputs.
     void scanVertexColorLights(XXH64_hash_t slot, XXH64_hash_t inputs, const VertexContext vertexContext[caps::MaxStreams],
@@ -1539,7 +1553,9 @@ namespace dxvk {
     // rtx.worldSpaceCapture.logChangingConstants: the color textures whose size, mips and sampler were logged.
     fast_unordered_set m_loggedTextureQuality;
     // Views of DXT5nm normal maps that read alpha as red, keyed by the view they were made from.
-    std::unordered_map<const DxvkImageView*, std::pair<Rc<DxvkImageView>, Rc<DxvkImageView>>> m_swizzledNormalViews;
+    // The entry's source keeps the key's address from being reused.
+    DerivedTextureCache<const DxvkImageView*, Rc<DxvkImageView>, Rc<DxvkImageView>> m_swizzledNormalViews { swizzledViewPolicy() };
+    static DerivedTexturePolicy swizzledViewPolicy();
     Rc<DxvkImageView> normalMapView(const Rc<DxvkImageView>& view);
     // rtx.worldSpaceCapture.normalMapsFollowShader: turns the draw's normal map the way its shaders take it, or takes it
     // off the draw when that way is not proven. Needs the draw's vertices and indices and its replay constants.
@@ -3703,6 +3719,13 @@ namespace dxvk {
 
     template<bool FixedFunction>
     bool processTextures();
+    // The stage of the current draw's color texture (processTextures).
+    uint32_t m_colorTextureStage = 0;
+    // Why the current draw is not one for the raster particle pass, or Reason::None when it is one, from all but the sky
+    // category and the geometry (rtx_tagged_particles.h). Valid once the draw's textures are processed.
+    tagged_particles::Reason rasterParticleReason();
+    // The draw goes to the raster particle pass (prepareDrawBody).
+    bool m_rasterParticleDraw = false;
 
     PrepareDrawFlags internalPrepareDraw(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams], const DrawContext& drawContext);
     // internalPrepareDraw = head + body (the early change test runs between them). The head (post-injection

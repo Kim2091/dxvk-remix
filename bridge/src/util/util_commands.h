@@ -83,6 +83,9 @@ namespace Commands {
     RemixApi_PollHostSettings,
     // GetVramStats (waits: the result, then the stats as one item).
     RemixApi_GetVramStats,
+    // GetMemoryPressure and GetMemoryReport answer in the same way.
+    RemixApi_GetMemoryPressure,
+    RemixApi_GetMemoryReport,
     // The v-next calls, sent only for clients that initialized with version 1.5 or later
     // (docs/api-vnext-design.md, section 6.6). All are asynchronous, except an ImportD3D9TextureVNext that asks for
     // the runtime's hash, which waits for the server's answer.
@@ -100,6 +103,14 @@ namespace Commands {
     RemixApi_ImportD3D9TextureVNext,
     // Waits: whether the runtime's API initialized when the server started, as a remixapi_ErrorCode.
     RemixApi_GetInitializationStatus,
+    // Updates of live materials and textures. Both are asynchronous.
+    RemixApi_UpdateMaterial,
+    RemixApi_UpdateTexture,
+    // Config layers. CreateConfigLayer and GetConfigValue wait for the server's answer. The others are asynchronous.
+    RemixApi_CreateConfigLayer,
+    RemixApi_SetConfigLayerBlends,
+    RemixApi_DestroyConfigLayer,
+    RemixApi_GetConfigValue,
 
     Bridge_SharedHeap_AddSeg,
     Bridge_SharedHeap_Alloc,
@@ -562,6 +573,8 @@ namespace Commands {
     case RemixApi_ClearHostSettings: return "RemixApi_ClearHostSettings";
     case RemixApi_PollHostSettings: return "RemixApi_PollHostSettings";
     case RemixApi_GetVramStats: return "RemixApi_GetVramStats";
+    case RemixApi_GetMemoryPressure: return "RemixApi_GetMemoryPressure";
+    case RemixApi_GetMemoryReport: return "RemixApi_GetMemoryReport";
     case RemixApi_CreateBufferFromData: return "RemixApi_CreateBufferFromData";
     case RemixApi_ImportD3D9Buffer: return "RemixApi_ImportD3D9Buffer";
     case RemixApi_ReleaseBuffer: return "RemixApi_ReleaseBuffer";
@@ -575,6 +588,12 @@ namespace Commands {
     case RemixApi_DestroyInstances: return "RemixApi_DestroyInstances";
     case RemixApi_ImportD3D9TextureVNext: return "RemixApi_ImportD3D9TextureVNext";
     case RemixApi_GetInitializationStatus: return "RemixApi_GetInitializationStatus";
+    case RemixApi_UpdateMaterial: return "RemixApi_UpdateMaterial";
+    case RemixApi_UpdateTexture: return "RemixApi_UpdateTexture";
+    case RemixApi_CreateConfigLayer: return "RemixApi_CreateConfigLayer";
+    case RemixApi_SetConfigLayerBlends: return "RemixApi_SetConfigLayerBlends";
+    case RemixApi_DestroyConfigLayer: return "RemixApi_DestroyConfigLayer";
+    case RemixApi_GetConfigValue: return "RemixApi_GetConfigValue";
 
     case Bridge_SharedHeap_AddSeg: return "SharedHeap_AddSeg";
     case Bridge_SharedHeap_Alloc: return "SharedHeap_Alloc";

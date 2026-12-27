@@ -29,6 +29,7 @@
 
 #include "dxvk_device.h"
 #include "dxvk_instance.h"
+#include "dxvk_memory_fault_injection.h"
 #include "../util/util_once.h"
 #include "../util/util_sentry.h"
 #include "../util/util_string.h"
@@ -117,6 +118,7 @@ namespace dxvk {
         info.heaps[i].memoryBudget    = memProps.memoryProperties.memoryHeaps[i].size;
         info.heaps[i].memoryAllocated = m_heapAlloc[i].load();
       }
+      info.heaps[i].memoryBudget = DxvkMemoryFaultInjection::limitBudget(info.heaps[i].memoryBudget, info.heaps[i].heapFlags);
     }
 
     return info;
@@ -472,7 +474,7 @@ namespace dxvk {
 
     DxvkDeviceExtensions devExtensions;
 
-    std::array<DxvkExt*, 45> devExtensionList = {{
+    std::array<DxvkExt*, 46> devExtensionList = {{
       &devExtensions.amdMemoryOverallocationBehaviour,
       &devExtensions.amdShaderFragmentMask,
       &devExtensions.ext4444Formats,
@@ -520,6 +522,7 @@ namespace dxvk {
       &devExtensions.extShaderAtomicFloat,
       &devExtensions.extMutableDescriptorType,
       &devExtensions.khrShaderIntegerDotProduct,
+      &devExtensions.khrShaderClock,
     }};
 
     // Only enable Cuda interop extensions in 64-bit builds in
@@ -707,6 +710,16 @@ namespace dxvk {
         ", VK_EXT_device_fault ", enableDeviceFault ? "enabled" : "not available"));
     }
 
+    // Lets a compute pipeline choose its subgroup size (RtxWaveSize). GPUs with a single size have nothing to choose.
+    const auto& subgroupSizes = m_deviceInfo.extSubgroupSizeControl;
+    const bool enableSubgroupSizeControl = m_deviceFeatures.extSubgroupSizeControl.subgroupSizeControl
+      && subgroupSizes.minSubgroupSize != subgroupSizes.maxSubgroupSize;
+    if (enableSubgroupSizeControl) {
+      devExtensions.extSubgroupSizeControl.setMode(DxvkExtMode::Optional);
+      std::array subgroupSizeExtensions = { &devExtensions.extSubgroupSizeControl };
+      m_deviceExtensions.enableExtensions(subgroupSizeExtensions.size(), subgroupSizeExtensions.data(), extensionsEnabled);
+    }
+
     // The ML versions of AMD FSR run only on AMD GPUs, so other vendors keep their device unchanged.
     // AMD's SDK does not list what those shaders need. These are the features its Vulkan sample enables
     // that the runtime does not already enable.
@@ -714,7 +727,6 @@ namespace dxvk {
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR fsrCooperativeMatrixFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR };
     FsrShaderFloat8Features fsrFloat8Features = { kFsrShaderFloat8FeaturesType };
     VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR fsrDerivativesFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR };
-    VkPhysicalDeviceSubgroupSizeControlFeatures fsrSubgroupSizeFeatures = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES };
     const bool enableFsrMlFeatures = fork_hooks::fsrRuntimeAvailable()
       && m_deviceInfo.core.properties.vendorID == static_cast<uint32_t>(DxvkGpuVendor::Amd);
     if (enableFsrMlFeatures) {
@@ -722,8 +734,6 @@ namespace dxvk {
       const bool hasCooperativeMatrix = m_deviceExtensions.supports(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) != 0;
       const bool hasFloat8 = m_deviceExtensions.supports(devExtensions.extShaderFloat8.name()) != 0;
       const bool hasDerivatives = m_deviceExtensions.supports(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME) != 0;
-      const bool hasSubgroupSizeExtension = m_deviceExtensions.supports(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME) != 0;
-      const bool hasSubgroupSize = hasSubgroupSizeExtension || m_deviceInfo.core.properties.apiVersion >= VK_API_VERSION_1_3;
       if (hasCooperativeMatrix) {
         fsrCooperativeMatrixFeatures.pNext = std::exchange(features2.pNext, &fsrCooperativeMatrixFeatures);
       }
@@ -732,9 +742,6 @@ namespace dxvk {
       }
       if (hasDerivatives) {
         fsrDerivativesFeatures.pNext = std::exchange(features2.pNext, &fsrDerivativesFeatures);
-      }
-      if (hasSubgroupSize) {
-        fsrSubgroupSizeFeatures.pNext = std::exchange(features2.pNext, &fsrSubgroupSizeFeatures);
       }
       m_vki->vkGetPhysicalDeviceFeatures2(m_handle, &features2);
 
@@ -750,14 +757,10 @@ namespace dxvk {
       if (fsrDerivativesFeatures.computeDerivativeGroupQuads || fsrDerivativesFeatures.computeDerivativeGroupLinear) {
         devExtensions.khrComputeShaderDerivatives.setMode(DxvkExtMode::Optional);
       }
-      if (hasSubgroupSizeExtension && fsrSubgroupSizeFeatures.subgroupSizeControl) {
-        devExtensions.extSubgroupSizeControl.setMode(DxvkExtMode::Optional);
-      }
       std::array fsrMlExtensions = {
         &devExtensions.khrCooperativeMatrix,
         &devExtensions.extShaderFloat8,
         &devExtensions.khrComputeShaderDerivatives,
-        &devExtensions.extSubgroupSizeControl,
       };
       m_deviceExtensions.enableExtensions(fsrMlExtensions.size(), fsrMlExtensions.data(), extensionsEnabled);
 
@@ -765,8 +768,8 @@ namespace dxvk {
         " shaderFloat8=", fsrFloat8Features.shaderFloat8, " shaderFloat8CooperativeMatrix=", fsrFloat8Features.shaderFloat8CooperativeMatrix,
         " computeDerivativeGroupQuads=", fsrDerivativesFeatures.computeDerivativeGroupQuads,
         " computeDerivativeGroupLinear=", fsrDerivativesFeatures.computeDerivativeGroupLinear,
-        " subgroupSizeControl=", fsrSubgroupSizeFeatures.subgroupSizeControl,
-        " computeFullSubgroups=", fsrSubgroupSizeFeatures.computeFullSubgroups));
+        " subgroupSizeControl=", m_deviceFeatures.extSubgroupSizeControl.subgroupSizeControl,
+        " computeFullSubgroups=", m_deviceFeatures.extSubgroupSizeControl.computeFullSubgroups));
     }
 
     // Enable additional extensions if necessary
@@ -944,6 +947,12 @@ namespace dxvk {
       enabledFeatures.extOpacityMicromap.micromap = VK_TRUE;
     }
 
+    if (devExtensions.khrShaderClock && m_deviceFeatures.khrShaderClock.shaderSubgroupClock) {
+      enabledFeatures.khrShaderClock.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR;
+      enabledFeatures.khrShaderClock.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrShaderClock);
+      enabledFeatures.khrShaderClock.shaderSubgroupClock = VK_TRUE;
+    }
+
     if (devExtensions.extMutableDescriptorType && m_deviceFeatures.extMutableDescriptorType.mutableDescriptorType) {
       enabledFeatures.extMutableDescriptorType.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT;
       enabledFeatures.extMutableDescriptorType.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extMutableDescriptorType);
@@ -954,6 +963,11 @@ namespace dxvk {
       enabledFeatures.khrShaderIntegerDotProduct.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
       enabledFeatures.khrShaderIntegerDotProduct.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.khrShaderIntegerDotProduct);
       enabledFeatures.khrShaderIntegerDotProduct.shaderIntegerDotProduct = VK_TRUE;
+    }
+
+    if (enableSubgroupSizeControl) {
+      enabledFeatures.extSubgroupSizeControl = m_deviceFeatures.extSubgroupSizeControl;
+      enabledFeatures.extSubgroupSizeControl.pNext = std::exchange(enabledFeatures.core.pNext, &enabledFeatures.extSubgroupSizeControl);
     }
 
     if (enableFsrMlFeatures) {
@@ -973,9 +987,6 @@ namespace dxvk {
       }
       if (devExtensions.khrComputeShaderDerivatives) {
         fsrDerivativesFeatures.pNext = std::exchange(enabledFeatures.core.pNext, &fsrDerivativesFeatures);
-      }
-      if (fsrSubgroupSizeFeatures.subgroupSizeControl) {
-        fsrSubgroupSizeFeatures.pNext = std::exchange(enabledFeatures.core.pNext, &fsrSubgroupSizeFeatures);
       }
     }
 
@@ -1309,7 +1320,6 @@ namespace dxvk {
       vk::removeStructFromPNextChain(&enabledFeatures.core.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR);
       vk::removeStructFromPNextChain(&enabledFeatures.core.pNext, kFsrShaderFloat8FeaturesType);
       vk::removeStructFromPNextChain(&enabledFeatures.core.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR);
-      vk::removeStructFromPNextChain(&enabledFeatures.core.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES);
     };
     if (vr != VK_SUCCESS && enableFsrMlFeatures) {
       Logger::warn(str::format("[FSR] vkCreateDevice failed (", vr, ") with the features for the ML versions; retrying without them"));
@@ -1317,7 +1327,6 @@ namespace dxvk {
       extensionsEnabled.disableExtension(devExtensions.khrCooperativeMatrix);
       extensionsEnabled.disableExtension(devExtensions.extShaderFloat8);
       extensionsEnabled.disableExtension(devExtensions.khrComputeShaderDerivatives);
-      extensionsEnabled.disableExtension(devExtensions.extSubgroupSizeControl);
       extensionNameList = extensionsEnabled.toNameList();
       info.enabledExtensionCount      = extensionNameList.count();
       info.ppEnabledExtensionNames    = extensionNameList.names();
@@ -1325,6 +1334,18 @@ namespace dxvk {
     }
     if (enableFsrMlFeatures) {
       unlinkFsrMlFeatures();
+    }
+
+    // The choice of a subgroup size must never cost the device. Without it, the driver chooses.
+    if (vr != VK_SUCCESS && enableSubgroupSizeControl) {
+      Logger::warn(str::format("[WaveSize] vkCreateDevice failed (", vr, ") with subgroupSizeControl; retrying without it"));
+      vk::removeStructFromPNextChain(&enabledFeatures.core.pNext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES);
+      enabledFeatures.extSubgroupSizeControl = VkPhysicalDeviceSubgroupSizeControlFeatures();
+      extensionsEnabled.disableExtension(devExtensions.extSubgroupSizeControl);
+      extensionNameList = extensionsEnabled.toNameList();
+      info.enabledExtensionCount      = extensionNameList.count();
+      info.ppEnabledExtensionNames    = extensionNameList.names();
+      vr = m_vki->vkCreateDevice(m_handle, &info, nullptr, &device);
     }
 
     // A diagnostics-only extension must never cost the device.
@@ -1536,6 +1557,12 @@ namespace dxvk {
   }
 
 
+  bool DxvkAdapter::supportsSubgroupSizeControl() const {
+    return m_deviceInfo.core.properties.apiVersion >= VK_API_VERSION_1_3
+      || m_deviceExtensions.supports(VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME);
+  }
+
+
   void DxvkAdapter::queryDeviceInfo() {
     m_deviceInfo = DxvkDeviceInfo();
     m_deviceInfo.core.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
@@ -1608,6 +1635,11 @@ namespace dxvk {
     if (m_deviceExtensions.supports(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME)) {
       m_deviceInfo.nvRayTracingInvocationReorderProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_PROPERTIES_NV;
       m_deviceInfo.nvRayTracingInvocationReorderProperties.pNext = std::exchange(m_deviceInfo.core.pNext, &m_deviceInfo.nvRayTracingInvocationReorderProperties);
+    }
+
+    if (supportsSubgroupSizeControl()) {
+      m_deviceInfo.extSubgroupSizeControl.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES;
+      m_deviceInfo.extSubgroupSizeControl.pNext = std::exchange(m_deviceInfo.core.pNext, &m_deviceInfo.extSubgroupSizeControl);
     }
 
     // Query full device properties for all enabled extensions
@@ -1718,6 +1750,11 @@ namespace dxvk {
       m_deviceFeatures.extOpacityMicromap.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extOpacityMicromap);
     }
 
+    if (m_deviceExtensions.supports(VK_KHR_SHADER_CLOCK_EXTENSION_NAME)) {
+      m_deviceFeatures.khrShaderClock.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CLOCK_FEATURES_KHR;
+      m_deviceFeatures.khrShaderClock.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.khrShaderClock);
+    }
+
     if (m_deviceExtensions.supports(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME)) {
       m_deviceFeatures.extMutableDescriptorType.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT;
       m_deviceFeatures.extMutableDescriptorType.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extMutableDescriptorType);
@@ -1728,6 +1765,11 @@ namespace dxvk {
      || m_deviceExtensions.supports(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME)) {
       m_deviceFeatures.khrShaderIntegerDotProduct.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
       m_deviceFeatures.khrShaderIntegerDotProduct.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.khrShaderIntegerDotProduct);
+    }
+
+    if (supportsSubgroupSizeControl()) {
+      m_deviceFeatures.extSubgroupSizeControl.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
+      m_deviceFeatures.extSubgroupSizeControl.pNext = std::exchange(m_deviceFeatures.core.pNext, &m_deviceFeatures.extSubgroupSizeControl);
     }
 
     if (m_deviceExtensions.supports(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) {

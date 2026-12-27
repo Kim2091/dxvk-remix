@@ -178,8 +178,24 @@ namespace dxvk {
     return m_stateCache != nullptr ? m_stateCache->backgroundShaderCompilationCount() : 0;
   }
 
+  void DxvkPipelineManager::setCompilesAhead(bool ahead) const {
+    if (m_stateCache != nullptr) {
+      m_stateCache->setCompilesAhead(ahead);
+    }
+  }
+
+  uint32_t DxvkPipelineManager::aheadShaderCompilationCount() const {
+    return m_stateCache != nullptr ? m_stateCache->aheadShaderCompilationCount() : 0;
+  }
+
+  void DxvkPipelineManager::dropQueuedPipelines() const {
+    if (m_stateCache != nullptr) {
+      m_stateCache->dropQueuedPipelines();
+    }
+  }
+
   uint32_t DxvkPipelineManager::pendingPipelineCount() const {
-    const uint32_t queued = remixShaderCompilationCount() + backgroundShaderCompilationCount();
+    const uint32_t queued = allShaderCompilationCount();
     const uint32_t creating = m_cache->creationsInProgress();
     return std::max({ queued, creating, isCompilingShaders() ? 1u : 0u });
   }

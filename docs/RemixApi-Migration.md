@@ -43,7 +43,7 @@ made) with the version the runtime was built with:
 
 The 32-bit bridge client applies the same rule to the version a 32-bit game passes to it.
 
-Remix Plus reports API version **1.19.0**. `rebased-9-19` and the first Remix Plus release candidate report
+Remix Plus reports API version **1.21.0**. `rebased-9-19` and the first Remix Plus release candidate report
 `0.1000.1`. Major 1 marks the Remix Plus line as distinct from NVIDIA dxvk-remix (0.x) and from other forks
 (for example 0.1003.x), whose tables have other layouts.
 
@@ -85,6 +85,8 @@ What each minor added (details in [RemixApi.md](RemixApi.md) and `documentation/
 | 1.17 | `DrawParticleBatch` | `remixapi_ParticleBatchInfo`, `remixapi_InstanceInfoRayVisibilityEXT` |
 | 1.18 | none | no struct here yet (mesh levels of detail; sType `0x4E56100E` is reserved) |
 | 1.19 | none | `remixapi_LightInfoIndirectEXT` (a light's bounce light factor) |
+| 1.20 | none | none; the named export `remixapi_GetMemoryReport` with `remixapi_MemoryReport` |
+| 1.21 | none | `remixapi_MaterialInfoTerrainLayersEXT`, `remixapi_CameraInfoLensEXT`, `REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK` |
 
 **Reserved sType `0x4E561005`.** Layered materials (`remixapi_MaterialInfoLayersEXT`, a per-hit blend of up to four
 albedo, normal and roughness layers) were planned for 1.7 and are deferred to a later API version. The value is
@@ -484,6 +486,10 @@ if (pfnGetMemoryPressure(&pressure) == REMIXAPI_ERROR_CODE_SUCCESS && pressure.r
 }
 ```
 
+`remixapi_GetMemoryReport` (1.20) says what fills the memory, and counts meshes, materials and textures that nothing
+has used for minutes. Look at it first when the memory of a long session keeps growing: see
+[RemixApi.md](RemixApi.md#remixapi_getmemoryreport-named-export-120).
+
 `RequestVramCompaction`, `RequestTextureVramFree` and `GetVramStats` are unchanged table slots. Fire the requests at
 scene turnover, not every frame.
 
@@ -547,8 +553,11 @@ another device from the same `IDirect3D9Ex` replaces the registered one (unverif
 
 `SetGameValue` and `GetGameValue` are unchanged: a thread-safe string map that survives `Shutdown`. The runtime
 reads one convention from it: with `rtx.worldOrigin.enable` on, a host that renders relative to a moving origin
-publishes that origin in `__mcrtx.world_origin.x`, `.y` and `.z` before each `SetupCamera`, and the runtime moves the
-camera and instance history with it. The `__weather.*` keys are gone (section 5).
+publishes that origin in `__mcrtx.world_origin.x`, `.y` and `.z` before each `SetupCamera`, and the runtime moves
+everything it keeps from earlier frames with it. The values are read in double precision, so print them with `%.17g`.
+A host whose main camera comes from its D3D9 draws, with no `SetupCamera`, publishes the origin before the frame's first
+draw instead. Once any main-camera `SetupCamera` has carried an origin, the runtime takes it only from there. The
+`__weather.*` keys are gone (section 5).
 
 ```c
 remix.SetGameValue("__mcrtx.world_origin.x", "4096.0");
@@ -562,7 +571,8 @@ remix.SetupCamera(&camera);
 Chain `remixapi_CameraInfoFrameEventsEXT` on the main camera's `remixapi_CameraInfo` to state what the runtime would
 otherwise guess. `CAMERA_CUT` and `HISTORY_INVALID` restart temporal history this frame without clearing the scene.
 `ORIGIN_SHIFT` says every render-space position moved by `originShift` (new = old + `originShift`), so the move is
-neither camera motion nor a cut. Retained instances follow the origin given to `DrawRetainedInstances`.
+neither camera motion nor a cut. Everything the runtime keeps from earlier frames moves with it
+([LargeWorldPrecision.md](LargeWorldPrecision.md), section 4).
 
 ```c
 remixapi_CameraInfoFrameEventsEXT events = { REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT };

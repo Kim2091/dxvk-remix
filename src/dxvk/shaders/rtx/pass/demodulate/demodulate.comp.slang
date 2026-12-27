@@ -59,7 +59,9 @@ struct DemodulationData
 
 vec3 demodulateColor(vec3 light, vec3 color)
 {
-  const vec3 demodulationEpsilon = vec3(0.01f);
+  // Note: Composite multiplies by the color itself, so a channel below this value loses light. It only has to keep the
+  // division finite.
+  const vec3 demodulationEpsilon = vec3(0.001f);
   return light / max(color, demodulationEpsilon);
 }
 
@@ -919,7 +921,7 @@ PrimaryDemodulationSignals demodulatePrimaryPath(
   // unbiased estimate without needing further scale logic. HitT stays unscaled.
   if (cb.sparseRenderingArgs.mode != SparseRenderingMode::Off)
   {
-    const float radianceScale = calculateRadianceScaleFromSamplingRate(SparseRenderingPixelSamplingRate[pixelCoordinate]);
+    const float radianceScale = calculateRadianceScaleFromSamplingRate(SparseRenderingPixelSamplingRate[pixelCoordinate], cb.sparseRenderingArgs);
     primarySignals.directDiffuseInput.xyz *= radianceScale;
     primarySignals.directSpecularInput.xyz *= radianceScale;
     primarySignals.indirectDiffuseInput.xyz *= radianceScale;

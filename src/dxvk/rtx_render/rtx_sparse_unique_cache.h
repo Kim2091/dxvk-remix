@@ -21,9 +21,13 @@
 */
 #pragma once
 
-#include <vector>
+#include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <queue>
 #include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace dxvk 
 {
@@ -65,6 +69,9 @@ public:
 
   void clear() {
     m_freeBuffers = {};
+    m_freeRuns.clear();
+    m_freeRunSlots = 0;
+    m_runs.clear();
     m_objects.clear();
     m_bufferMap.clear();
   }
@@ -86,21 +93,35 @@ public:
     return idx;
   }
 
-  // Tracks obj and, the first time, appends its successors right after it, so successor i's index is always obj's + 1 + i.
-  // Only obj goes into the map, so obj's hash and equality must cover the successors' content. A free slot would break
-  // the run, so new runs always go at the end. Use it only for a cache whose entries are never freed one by one.
+  // Tracks obj and, the first time, stores successors right after it, so successor i is always at obj's index + 1 + i.
+  // Only obj goes into the map, so obj's hash and equality must cover the successors' content. A run only takes the
+  // place of a freed run of the same length. Free it with freeAt.
   uint32_t trackWithSuccessors(const T& obj, const std::vector<T>& successors) {
+    if (successors.empty()) {
+      return track(obj);
+    }
     uint32_t idx;
     if (!find(obj, idx)) {
-      idx = uint32_t(m_objects.size());
-      m_objects.push_back(obj);
-      m_objects.insert(m_objects.end(), successors.begin(), successors.end());
+      const uint32_t length = uint32_t(successors.size()) + 1;
+      std::queue<uint32_t>& freeRuns = m_freeRuns[length];
+      if (!freeRuns.empty()) {
+        idx = freeRuns.front();
+        freeRuns.pop();
+        m_freeRunSlots -= length;
+        m_objects.at(idx) = obj;
+        std::copy(successors.begin(), successors.end(), m_objects.begin() + idx + 1);
+      } else {
+        idx = uint32_t(m_objects.size());
+        m_objects.push_back(obj);
+        m_objects.insert(m_objects.end(), successors.begin(), successors.end());
+      }
+      m_runs.insert({ idx, length });
       m_bufferMap.insert({ obj, idx });
     }
     return idx;
   }
 
-  // Stores the successor of the object at idx - 1 (trackWithSuccessor), which has no map entry.
+  // Stores a successor of an object (trackWithSuccessors), which has no map entry.
   void overwriteSuccessor(const uint32_t idx, const T& successor) {
     m_objects.at(idx) = successor;
   }
@@ -121,6 +142,25 @@ public:
       m_freeBuffers.push(iter->second);
       m_bufferMap.erase(iter);
     }
+  }
+
+  // Frees an index, together with the successors of its object. Nothing may use either index any more.
+  // The object stays in the table until something else gets the index.
+  // Returns false when the index is free already or is a successor's.
+  bool freeAt(const uint32_t idx) {
+    const auto iter = m_bufferMap.find(m_objects.at(idx));
+    if (iter == m_bufferMap.end() || iter->second != idx) {
+      return false;
+    }
+    m_bufferMap.erase(iter);
+    if (const auto run = m_runs.find(idx); run != m_runs.end()) {
+      m_freeRuns[run->second].push(idx);
+      m_freeRunSlots += run->second;
+      m_runs.erase(run);
+    } else {
+      m_freeBuffers.push(idx);
+    }
+    return true;
   }
 
   // NV-DXVK start: swap the object stored under an existing key in place, so
@@ -155,7 +195,7 @@ public:
     return true;
   }
 
-  uint32_t getActiveCount() const { return m_objects.size() - m_freeBuffers.size(); }
+  uint32_t getActiveCount() const { return m_objects.size() - m_freeBuffers.size() - m_freeRunSlots; }
   uint32_t getTotalCount() const { return m_objects.size(); }
 
   T& at(const uint32_t i) { return m_objects[i]; }
@@ -165,6 +205,11 @@ public:
 
 private:
   std::queue<uint32_t> m_freeBuffers;
+  // The first indices of the freed runs by run length, the slots in them, and the length of each run in use by its
+  // first index (trackWithSuccessors).
+  std::unordered_map<uint32_t, std::queue<uint32_t>> m_freeRuns;
+  uint32_t m_freeRunSlots = 0;
+  std::unordered_map<uint32_t, uint32_t> m_runs;
   std::vector<T> m_objects;
   std::unordered_map<T, uint32_t, HashFn, KeyEqual> m_bufferMap;
 };

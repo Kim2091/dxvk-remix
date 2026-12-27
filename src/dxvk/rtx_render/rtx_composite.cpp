@@ -35,6 +35,7 @@
 #include "rtx_restir_gi_rayquery.h"
 #include "rtx_debug_view.h"
 #include "rtx_numos.h"
+#include "rtx_numos_features.h"
 #include "rtx_game_sky_light.h"
 #include "rtx_sparse_rendering.h"
 
@@ -42,12 +43,16 @@
 
 #include <rtx_shaders/composite.h>
 #include <rtx_shaders/composite_sky_provider.h>
+#include <rtx_shaders/composite_sky_provider_legacy.h>
 #include <rtx_shaders/composite_sky_provider_haze_check.h>
-#include <rtx_shaders/composite_sky_provider_haze_v3.h>
+#include <rtx_shaders/composite_sky_provider_haze_lookups.h>
+#include <rtx_shaders/composite_sky_provider_haze_lookups_cloud_fog.h>
 #include <rtx_shaders/composite_alpha_blend.h>
 #include "rtx_texture_manager.h"
 
 namespace dxvk {
+
+  using numos_features::CompositeHaze;
 
   // Defined within an unnamed namespace to ensure unique definition across binary
   namespace {
@@ -145,6 +150,11 @@ namespace dxvk {
         TEXTURE2DARRAY(COMPOSITE_SKY_HAZE_SHAPING_ATLAS_INPUT)
         SAMPLER(COMPOSITE_SKY_HAZE_SHAPING_SAMPLER)
         TEXTURE3D(COMPOSITE_SKY_HAZE_FAR_SUN_INPUT)
+        CONSTANT_BUFFER(COMPOSITE_SKY_HAZE_VOLUMES_INPUT)
+        STRUCTURED_BUFFER(COMPOSITE_SKY_HAZE_VOLUME_MASK_INPUT)
+        TEXTURE2D(COMPOSITE_SKY_HAZE_FOG_LIGHT_TABLE_INPUT)
+        TEXTURE3D(COMPOSITE_SKY_HAZE_ROLL_NOISE_INPUT)
+        TEXTURE2D(COMPOSITE_SKY_HAZE_SKY_FOG_LUT_INPUT)
         STRUCTURED_BUFFER(COMPOSITE_SKY_AP_LIGHTS_INPUT)
         STRUCTURED_BUFFER(COMPOSITE_SKY_AP_LIGHT_CLUSTERS_INPUT)
         SAMPLER(COMPOSITE_SKY_AP_SAMPLER)
@@ -184,29 +194,56 @@ namespace dxvk {
 
     PREWARM_SHADER_PIPELINE(CompositeShader);
 
-    // The sky provider variants are used only while a sky provider renders, one for each haze, and the haze check
-    // variant only while a haze check debug view is shown, see composite.comp.slang.
-    Rc<DxvkShader> getCompositeShader(bool skyProviderActive, uint32_t debugView) {
+    // For the variants that are dispatched only once CompositePass::skyVariantReady finds them compiled.
+    class BackgroundCompositeShader : public CompositeShader {
+    public:
+      BACKGROUND_COMPILE()
+    };
+
+    // The haze check variant is used only while a haze check debug view is shown. Which of the others draws follows from
+    // the haze options, see composite.comp.slang. T decides whether frames wait for a variant that is created here.
+    template<typename T>
+    Rc<DxvkShader> getSkyVariant(CompositeHaze haze) {
+      switch (haze) {
+      case CompositeHaze::Legacy:
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, T, composite_sky_provider_legacy);
+      case CompositeHaze::Lookups:
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, T, composite_sky_provider_haze_lookups);
+      case CompositeHaze::LookupsCloudFog:
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, T, composite_sky_provider_haze_lookups_cloud_fog);
+      default:
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, T, composite_sky_provider);
+      }
+    }
+
+    Rc<DxvkShader> getCompositeShader(bool skyProviderActive, uint32_t debugView, CompositeHaze haze) {
       if (!skyProviderActive) {
         return CompositeShader::getShader();
       }
-      if (!RtxNumos::hazeReplacesVolumetrics()) {
-        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader, composite_sky_provider);
+      if (debugView >= DEBUG_VIEW_HAZE_GATE && debugView <= DEBUG_VIEW_HAZE_FULL_IDENTITY) {
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader, composite_sky_provider_haze_check);
       }
-      return debugView >= DEBUG_VIEW_HAZE_GATE && debugView <= DEBUG_VIEW_HAZE_FULL_IDENTITY
-        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader, composite_sky_provider_haze_check)
-        : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader, composite_sky_provider_haze_v3);
+      return getSkyVariant<BackgroundCompositeShader>(haze);
     }
+  }
 
-    struct CompositeShaderVariantPrewarmer {
-      CompositeShaderVariantPrewarmer() {
-        AutoShaderPipelinePrewarmer::registerComputeShaderForPrewarm([] {
-          return getCompositeShader(true, DEBUG_VIEW_DISABLED);
-        });
-      }
-    };
+  void CompositePass::prewarmShaders(bool inBackground) {
+    if (RtxOptions::skyMode() != SkyMode::Numos) {
+      return;
+    }
+    // The full haze variants take long to compile, so only the one the options ask for is queued.
+    const CompositeHaze haze = RtxNumos::configuredCompositeHaze();
+    if (inBackground) {
+      getSkyVariant<BackgroundCompositeShader>(haze);
+    } else {
+      getSkyVariant<CompositeShader>(haze);
+    }
+  }
 
-    CompositeShaderVariantPrewarmer s_compositeShaderVariantPrewarmer;
+  bool CompositePass::skyVariantReady(RtxContext& ctx, CompositeHaze haze) {
+    // Without the state cache workers nothing compiles ahead of use, so the dispatch compiles the pipeline itself.
+    return !ctx.getCommonObjects()->pipelineManager().hasStateCache() ||
+           ctx.isComputeShaderPipelineReady(getCompositeShader(true, DEBUG_VIEW_DISABLED, haze));
   }
 
   CompositePass::CompositePass(dxvk::DxvkDevice* device)
@@ -582,6 +619,10 @@ namespace dxvk {
     compositeArgs.cloudMotionVectors = ctx->getCommonObjects()->metaNumos().writesCloudMotionVectors();
     compositeArgs.cloudMotionVectorCoverage = RtxNumos::cloudMotionVectorCoverage();
     compositeArgs.cloudMotionVectorMissDepth = sceneManager.getGlobals().clearColorDepth;
+    std::copy(std::begin(rtOutput.m_raytraceArgs.lenses), std::end(rtOutput.m_raytraceArgs.lenses), std::begin(compositeArgs.lenses));
+    compositeArgs.lensMask = rtOutput.m_raytraceArgs.lensMask;
+    compositeArgs.previousLensMask = rtOutput.m_raytraceArgs.previousLensMask;
+    compositeArgs.lensFeatureMask = rtOutput.m_raytraceArgs.lensFeatureMask;
     compositeArgs.enhanceAlbedo = ctx->useRayReconstruction() && rayReconstruction.enableDetailEnhancement();
     compositeArgs.writeRayReconstructionHitDistance = ctx->useRayReconstruction() ? 1u : 0u;
     compositeArgs.enableDlssNrVolumetricControlMask = rtOutput.m_raytraceArgs.enableDlssNrVolumetricControlMask;
@@ -674,7 +715,8 @@ namespace dxvk {
     {
       ScopedGpuProfileZone(ctx, "Composition");
       ctx->setFramePassStage(RtxFramePassStage::Composition);
-      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, getCompositeShader(compositeArgs.skyProviderActive != 0, compositeArgs.debugViewIdx));
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, getCompositeShader(compositeArgs.skyProviderActive != 0, compositeArgs.debugViewIdx,
+                                                                         ctx->getCommonObjects()->metaNumos().compositeHaze()));
       ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
     }
 

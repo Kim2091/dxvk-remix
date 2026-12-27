@@ -154,6 +154,24 @@ read. Both functions may be called from any thread. They are not recorded by
 `rtx.apiRecord`, since they change nothing. Callers that pass a version
 before 1.1 do not get these slots.
 
+### When a call fails
+
+No C++ exception leaves the runtime. A call that fails inside, mostly because
+memory ran out, returns `REMIXAPI_ERROR_CODE_GENERAL_FAILURE`, writes one
+`[RemixAPI] <function> failed` line to the log and changes nothing:
+
+- A create that failed has made no object. Its handle is not live, so the same
+  create can be sent again, and there is nothing to destroy.
+- An update that failed leaves the object as it was.
+- When memory ran out, release what the game no longer shows, and wait a second
+  or so before the next try. `remixapi_GetMemoryPressure` says how much to
+  release.
+
+A call can also succeed and run short of video memory later, when the render
+thread builds the object. The host has nothing to do then: the runtime writes a
+`[Memory]` line to the log, keeps showing what was there before, and tries again
+until there is room. A new object can appear up to a second late.
+
 ### `Startup` / `Shutdown`
 
 ```c
@@ -334,10 +352,23 @@ to guess. `flags` takes `REMIXAPI_CAMERA_FRAME_EVENT_*`:
 | Flag | Effect |
 | :-- | :-- |
 | `CAMERA_CUT`, `HISTORY_INVALID` | Temporal history (denoiser, upscaler, ReSTIR) restarts this frame. The scene is not cleared. |
-| `ORIGIN_SHIFT` | Every render-space position moved by `originShift` this frame (new = old + `originShift`). The camera history moves with it, so the shift is neither camera motion nor a cut. |
+| `ORIGIN_SHIFT` | Every render-space position moved by `originShift` this frame (new = old + `originShift`). Everything the runtime keeps from earlier frames moves with it, so the shift is neither camera motion nor a cut. |
+| `FALLBACK` | The camera only states the frame's view, for a host whose draws may set no Main camera (a D3D9 game that sends its world through the API). `WORLD` type only. The runtime holds it and makes it the Main camera at the frame's ray tracing only when no draw set one; a Main or view-model draw with another field of view finds it already applied. It carries no origin, the other flags are ignored with it, and it expires after one frame. Check `QueryStructSupport(REMIXAPI_FUNCTION_SETUP_CAMERA, REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT)` >= 2 first: an older runtime treats it as an ordinary camera that competes with the draws. |
 
-Retained instances follow the origin given to `DrawRetainedInstances`.
+What the host sends in the frame of a shift is already relative to the
+new origin and stays. Retained instances follow the origin given to
+`DrawRetainedInstances`, or the shift when none is given. See
+[LargeWorldPrecision.md](LargeWorldPrecision.md), section 4.
 A runtime that predates the struct ignores it.
+
+### Lenses (`remixapi_CameraInfoLensEXT`)
+
+Chain one or more `remixapi_CameraInfoLensEXT` on a `WORLD` camera to trace path-traced scopes, sights and
+binoculars: camera rays through the eyepiece are traced as magnified rays from the objective. A lens exists only in
+the frames whose `SetupCamera` carries it, and needs `rtx.lens.enable`. Instances with
+`REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE` (bit 28) are outlined in lenses that highlight, and instances with
+`REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE` (bit 29) are hot in thermal lens images. The 32-bit bridge forwards
+every field. See [Lens.md](../documentation/Lens.md) for the fields, the vision modes and lenses in mod USD.
 
 ### `SetCameraMediumMaterial`
 
@@ -779,6 +810,29 @@ typedef struct remixapi_MaterialInfoOpenPbrEXT {
 - Setup, every input with its USD name, and a C example:
   [EnergyConservingBsdfGuide.md](../documentation/EnergyConservingBsdfGuide.md).
 
+### Terrain layers (`remixapi_MaterialInfoTerrainLayersEXT`, 1.21)
+
+Chain `remixapi_MaterialInfoTerrainLayersEXT` on an opaque material to blend up to `REMIXAPI_TERRAIN_MAX_LAYERS` (8)
+texture layers per ray hit, as a terrain shader blends them. The header comment gives the blend in full. In short:
+
+- Two RGBA weight textures (`weightTextures[0]` for layers 0-3, `[1]` for layers 4-7), read at
+  `uv * weightUvScale + weightUvOffset`, bilinear and clamped to the edge, weigh the layers.
+- The albedo is the weighted sum of the layer albedo textures, not renormalized, times the optional `tintTexture`.
+- The normal is the normalized weighted sum of the layer normal maps. `normalsRgbTangentSpace` 1 reads them as RGB
+  tangent-space maps, 0 as octahedral ones. A layer without a normal map counts as flat.
+- The roughness is the material's roughness constant. With `rtx.fnvProtocol.normalAlphaMode` 1, a layer whose normal
+  map has an alpha channel (not BC1) reads it as gloss instead, mapped between `rtx.fnvProtocol.glossRoughnessMin` and
+  `glossRoughnessMax`.
+- With `displaceIn` or `displaceOut` above 0 on the opaque struct and any `heightTextures[i]`, the parallax march
+  samples the weighted layer heights. It always raymarches, whatever `rtx.displacement.mode` is, unless that is Off.
+- `rtx.displacement.terrainMaxLayers` caps the layers blended per hit (0 = all).
+- Set `MaterialInfo.albedoTexture` to layer 0: opacity comes from it, and a runtime without the struct shows it.
+- Textures are `"0x%016llX"` names of textures created with `CreateTexture`, or file paths.
+
+`QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT)`
+returns 1. The 32-bit bridge forwards every field for clients of 1.5 or later, and `rtx.apiRecord` records it. The
+GPU layout is in [SurfaceMaterialExtension.md](../documentation/SurfaceMaterialExtension.md), "Entry T".
+
 ## Meshes
 
 ### `CreateMesh` / `CreateMeshBatched` / `DestroyMesh`
@@ -1103,7 +1157,7 @@ for additional behavior:
 | `remixapi_InstanceInfoBlendEXT` | D3D9-style alpha test/blend state, used when the material has `useDrawCallAlphaState=true`. |
 | `remixapi_InstanceInfoObjectPickingEXT` | Tags the instance with a 32-bit ID readable via the picking API. |
 | `remixapi_InstanceInfoParticleSystemEXT` | Spawns a GPU particle system bound to this instance. |
-| `remixapi_InstanceInfoGpuInstancingEXT` | Submits N GPU-instanced copies in one call. |
+| `remixapi_InstanceInfoGpuInstancingEXT` | Submits N GPU-instanced copies in one call. The instance's own transform decides for all copies which side of a triangle is the front, so a mirror belongs there and not in the copies' transforms. |
 | `remixapi_InstanceInfoRayVisibilityEXT` (1.17) | Camera rays skip the instance, reflection, refraction and indirect rays see it, for particles the host also draws with `DrawParticleBatch` ("Instance ray visibility (1.17)"). |
 | `remixapi_InstanceInfoDecalOrderEXT` | Sets the draw order of a decal instance (see below). |
 | `remixapi_InstanceInfoWindEXT` (1.15) | Moves the mesh's vertices with a wind model each frame and refits the instance's own BLAS, or leans each placement of a GPU-instanced draw ("Instance wind (1.15)"). |
@@ -1248,9 +1302,15 @@ scale.
   REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_WIND_EXT)` answers 1 or later on a
   runtime that reads it. A flat struct; a runtime that does not know it
   ignores it.
-- Cost: one compute dispatch and one BLAS refit per wind instance and frame,
-  and one copy of the mesh's vertices per instance in VRAM. The `[WindDeform]`
-  log line counts instances and vertices.
+- Cost: one compute dispatch for all wind instances of a frame, one BLAS refit
+  per wind instance and frame, and one copy of the mesh's vertices per
+  instance in VRAM. A draw that repeats with only its wind changed does not
+  count as a scene change, so the rest of the scene's acceleration structures
+  stay as they are. Three options turn these parts off for a comparison:
+  `rtx.wind.batchedDeform`, `rtx.wind.retainedUpdate` and
+  `rtx.wind.fastTraceBlas` (the wind BLAS is built for fast tracing at its
+  rest pose). The pass has its own `[PerfGpu]` stage, `WindDeform`, and the
+  `[WindDeform]` log line counts instances, vertices, dispatches and refits.
 
 `REMIXAPI_WIND_MODEL_FO4_GRASS` (revision 2) is Fallout 4's grass wind as a
 shear of each placement. Chain it on a `DrawInstance` that carries
@@ -1267,10 +1327,9 @@ amp = f * ampHalf + ampMin
 F'  = F + direction * amp * (g.x, g.y, g.z, c)    (each row r of F gets direction[r] * ...)
 ```
 
-`o` is the origin the host publishes as `__mcrtx.world_origin.x/y/z` while
-`rtx.worldOrigin.enable` is on, else the scene origin of the last
-`DrawRetainedInstances`, else 0 ([LargeWorldPrecision.md](LargeWorldPrecision.md),
-section 4). The runtime adds it in double precision. A vertex at `p` in mesh
+`o` is the origin the host told, in any of the ways of
+[LargeWorldPrecision.md](LargeWorldPrecision.md), section 4, else 0. The
+runtime adds it in double precision. A vertex at `p` in mesh
 space moves by `direction * amp * (c + g.p)` in world space. From the game's
 constants: `time` and `timePrev` are the grass wind timer of this and the
 previous frame (`Wind.w`, `Wind.z`; send the same value twice while the game
@@ -1657,6 +1716,23 @@ publishes at each Present, without a wait. A changed one costs one wait and
 brings every value along.
 
 ---
+
+## Updates and config layers through the bridge
+
+The 32-bit bridge client exports `remixapi_UpdateMaterial`, `remixapi_UpdateTexture`, `remixapi_CreateConfigLayer`,
+`remixapi_SetConfigLayerBlends`, `remixapi_DestroyConfigLayer` and `remixapi_GetConfigValue` under the runtime's names.
+Resolve them with `GetProcAddress` on the client's `d3d9.dll`. A client that lacks them is older than this feature.
+
+| Call | Waits for the server | Result |
+| :-- | :-- | :-- |
+| `remixapi_UpdateMaterial` | No | `INVALID_ARGUMENTS` for a null description or a handle the client never made. A change of material type shows only in the server's log. The handle names the material, so `hash` is not read. |
+| `remixapi_UpdateTexture` | No | The runtime's own results for a bad rectangle, a compressed format and a destroyed texture. The client sends only the rows' own bytes, without the padding of `rowPitch`. |
+| `remixapi_CreateConfigLayer` | Yes | The runtime's own. A relative `confPath` is resolved in the game's working folder. |
+| `remixapi_SetConfigLayerBlends`, `remixapi_DestroyConfigLayer` | No | `INVALID_ARGUMENTS` for a null array with a count, a non-finite value or a handle of 0. Any other handle that is not live shows only in the server's log. |
+| `remixapi_GetConfigValue` | Yes | The runtime's own. Do not call it every frame: the wait lasts until the server has done everything the game queued before. |
+
+A texture made with `remixapi_TextureInfoHostImportEXT` and a `vkFormat` can be updated when its `dataSize` is exactly the
+size of its mips. Otherwise the client cannot tell the size of a texel and returns `FEATURE_UNAVAILABLE`.
 
 ## v-next through the bridge (1.5)
 
@@ -2543,6 +2619,55 @@ texture cache growth is in plugin uploads or fork-side streaming.
 Through the bridge the call waits for the server, and the numbers are those of
 the server's process. Do not call it every frame.
 
+### `remixapi_GetMemoryReport` (named export, 1.20)
+
+```c
+remixapi_ErrorCode remixapi_GetMemoryReport(remixapi_MemoryReport* out_report);
+```
+
+Says what fills the memory. For each kind of content (`contents`, indexed with
+`REMIXAPI_MEMORY_CONTENT_*`) it has the video memory, the part that nothing in
+the scene uses now, what lies in system memory because video memory was full,
+and how many allocations were left out for lack of room. The menu shows the same
+figures under "VRAM Budget" > "Memory Report", and `remix-dxvk.log` has them in
+its `[Memory] Report` lines: two minutes after the start, every ten minutes, and
+when video memory runs short.
+
+The other fields help to find a leak in a host. A count that rises for as long as
+the game runs names what is never released:
+
+| Field | What it counts | What frees it |
+| :-- | :-- | :-- |
+| `unusedMeshes`, `unusedMaterials`, `unusedTextures` | Objects made through this API that nothing in the scene has used for 5 minutes. A loading screen hardly counts as time. | `DestroyMesh`, `DestroyMaterial`, `DestroyTexture` |
+| `releasedTextures` | Textures that the game released and that still take memory. The next two rows are part of it. | |
+| `releasedTexturesInMaterials` | Those that an API material still names. The runtime keeps them, because it could not get them back. | `DestroyMaterial`, or `remixapi_UpdateMaterial` with other textures |
+| `releasedTexturesForTagging` | Those that `rtx.keepTexturesForTagging` keeps. | Turning that option off |
+| `releasedImportTextures` | D3D11 textures that the game released and that only a token of `remixapi_PrepareD3D11Texture` keeps. | `remixapi_ReleaseD3D11Texture` |
+| `unusedGeometry` | Scene geometry without an object in the scene, with its acceleration structures. | The runtime, after `rtx.numFramesToKeepBLAS` frames. While `rtx.memory.keepOutOfView` is on, when memory runs short or when you destroy the mesh |
+
+An unused object is not always a leak: a host that keeps meshes for a quick
+return has some all the time. `unusedTextures` knows only textures that a surface
+in the scene uses through its material, so a texture that is used for particles
+alone counts as unused. When one of these counts rises for five minutes in a row,
+the log says so, with the call that is missing, and again once the count has doubled.
+
+Set `structSize` before the call. Any thread may call it, about once a second at
+most. The figures about use are a few seconds old, and 0 with `frame` 0 until the
+first look through the caches is complete. The 32-bit bridge forwards the call
+and waits for the server's answer. The system memory figures are then those of
+the server's process.
+
+```c
+remixapi_MemoryReport report = { sizeof(report) };
+if (pfnGetMemoryReport(&report) == REMIXAPI_ERROR_CODE_SUCCESS && report.frame != 0) {
+  printf("%u meshes are not in use\n", report.unusedMeshes.count);
+}
+```
+
+`remixapi_GetMemoryPressure` answers another question, whether the host should
+release something now. See
+[`RemixApi-Migration.md`](RemixApi-Migration.md#45-textures-materials-and-vram).
+
 ### `RequestVramCompaction`
 
 ```c
@@ -2563,7 +2688,8 @@ remixapi_ErrorCode RequestTextureVramFree(void);
 Forces the texture manager to demote / clear textures not currently
 needed. Catches orphan cache entries whose owners died without a
 matching `DestroyTexture` / `DestroyMaterial`. Same firing cadence
-guidance as compaction.
+guidance as compaction. While `rtx.memory.keepOutOfView` is on, replacement
+textures that nothing uses keep their memory until it runs short.
 
 ---
 
@@ -2606,7 +2732,7 @@ The runtime exports `REMIXAPI_VERSION_MAJOR`, `REMIXAPI_VERSION_MINOR`,
 `remixapi_InitializeLibrary` and check the return for
 `REMIXAPI_ERROR_CODE_INCOMPATIBLE_VERSION`.
 
-The API version is 1.19.0. 1.6, 1.7, 1.8 1.10 to 1.16, 1.18 and 1.19 append no slot to `remixapi_Interface`; 1.9
+The API version is 1.21.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.21 append no slot to `remixapi_Interface`; 1.9
 appends `SetDistortionVolumes` and 1.17 appends `DrawParticleBatch`. The sType `0x4E561005` is
 reserved for layered materials, which are deferred to a later version; `QueryStructSupport`
 reports revision 0 for it. See "Version numbers shared with the Fallout 4 line" below for 1.14 to 1.16
@@ -2650,6 +2776,11 @@ layouts, revisions and slots mean the same thing on both lines:
   not have yet.
 - 1.19 is the bounce light factor of a light (`remixapi_LightInfoIndirectEXT`,
   `0x4E56100F`). 1.18 and 1.19 append no interface slot.
+- 1.20 is the memory report, a named export (`remixapi_GetMemoryReport`) with a
+  struct of its own that has no sType. It appends no interface slot.
+- 1.21 is terrain layers (`remixapi_MaterialInfoTerrainLayersEXT`), lenses
+  (`remixapi_CameraInfoLensEXT` and two category bits) and the fallback camera
+  (`REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`).
 - The hex tiling bit and the D3D9 texture import flags that dev added as 1.13
   are flags, not slots; the Fallout 4 line's 1.13 was OpenPBR revision 4.
   Hosts detect each feature with `QueryStructSupport`, not by the version

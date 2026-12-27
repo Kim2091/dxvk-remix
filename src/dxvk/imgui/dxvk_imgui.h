@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <iterator>
 #include <optional>
 #define WIN32_LEAN_AND_MEAN
@@ -103,6 +104,8 @@ namespace dxvk {
     
     static void AddTexture(const XXH64_hash_t hash, const Rc<DxvkImageView>& imageView, uint32_t textureFeatureFlags);
     static void ReleaseTexture(const XXH64_hash_t hash);
+    // Any thread. Calls visit for each image that rtx.keepTexturesForTagging keeps after the game released it.
+    static void visitKeptTextures(const std::function<void(const DxvkImage&)>& visit);
     static bool checkHotkeyState(const VirtualKeys& virtKeys, const bool allowContinuousPress = false);
     // Draws the Open Log Folder button and the folder that really holds the logs.
     // With withReportHelp, it also draws rtx.gui.logHelpText above them and the rtx.gui.reportFile buttons below.
@@ -283,8 +286,14 @@ namespace dxvk {
     void setPrewarmScreenActive(bool active);
 
     void showRenderingSettings(const Rc<DxvkContext>& ctx);
+    // Draws the overlay's settings and the ray views, first in the Rendering tab (dxvk_imgui_performance.cpp).
+    void showPerformanceTools(const Rc<DxvkContext>& ctx);
+    // Draws the performance overlay while rtx.perfOverlay.enable is on.
+    void showPerfOverlay();
     // The SCCR block of the Displacement settings, shown in SCCR mode.
     void showSccrSettings(DxvkObjects* common);
+    // Draws the meaning of the colors while a ray view is on (rtx.rayViews.view).
+    void showRayViewLegend();
     void showDeveloperSection(const Rc<DxvkContext>& ctx);
 
     void showReflexOptions(const Rc<DxvkContext>& ctx, bool displayStatsWindowToggle);
@@ -333,6 +342,8 @@ namespace dxvk {
     void showMemoryStats() const;
     // Draws the allocator's chunk use per memory type and chunk class, and its allocation counters.
     void showAllocatorChunks() const;
+    // Draws what fills the memory and what still takes memory after the game released it (RtxMemoryReport).
+    void showMemoryReport() const;
     // Draws the video memory use as one labeled bar that starts controlOffsetX from the start of the line.
     void showCompactMemoryStats(float controlOffsetX) const;
     bool showRayReconstructionEnable(bool supportsRR);

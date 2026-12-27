@@ -53,12 +53,7 @@ namespace dxvk {
     }
   }
 
-  DxvkDLSS::DxvkDLSS(DxvkDevice* device) : CommonDeviceObject(device), RtxPass(device) {
-    // Trigger DLSS context creation
-    if (!m_dlssContext) {
-      m_dlssContext = device->getCommon()->metaNGXContext().createDLSSContext();
-    };
-  }
+  DxvkDLSS::DxvkDLSS(DxvkDevice* device) : CommonDeviceObject(device), RtxPass(device) { }
 
   DxvkDLSS::~DxvkDLSS() { }
 
@@ -323,7 +318,8 @@ namespace dxvk {
       auto depthInput = &rtOutput.m_primaryDepth;
       // Note: Texture contains specular albedo in this case as DLSS happens after demodulation
       auto specularAlbedoInput = &rtOutput.m_primarySpecularAlbedo.resource(Resources::AccessType::Read);
-      m_dlssContext->setWorldToViewMatrix(camera.getWorldToView());
+      // In cache space, a move of the render origin is no camera move (rtx_render_origin.h).
+      m_dlssContext->setWorldToViewMatrix(camera.getCacheWorldToView());
       m_dlssContext->setViewToProjectionMatrix(camera.getViewToProjection());
 
       // Note: Add texture inputs added here to the pInputs array above to properly access the images.

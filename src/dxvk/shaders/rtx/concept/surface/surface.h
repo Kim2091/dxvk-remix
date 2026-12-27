@@ -326,6 +326,24 @@ struct Surface
     get { return (uint(data0b.z) >> SURFACE_TEXCOORD1_DWORD_OFFSET_SHIFT) & SURFACE_TEXCOORD1_DWORD_OFFSET_MAX; }
   }
 
+  // The instance has the HighlightHostile category, so lenses that highlight outline it.
+  property bool isHighlightHostile
+  {
+    get { return packedFlagGet(data2.z, SURFACE_HIGHLIGHT_HOSTILE_FLAG << 24); }
+  }
+
+  // The instance has the HeatSource category, so thermal lenses show it hot.
+  property bool isHeatSource
+  {
+    get { return packedFlagGet(data2.z, SURFACE_HEAT_SOURCE_FLAG << 24); }
+  }
+
+  // The instance is drawn with the view model camera. It is set whether or not view model copies are traced.
+  property bool isFirstPerson
+  {
+    get { return packedFlagGet(data2.z, SURFACE_FIRST_PERSON_FLAG << 24); }
+  }
+
   property uint16_t hashPacked
   {
     get { return data0b.w; }
@@ -389,8 +407,8 @@ struct Surface
 
   property uint8_t indexStride
   {
-    get { return (uint8_t) (data2.z >> 24) & 0x7F; }
-    set { data2.z = (data2.z & 0x80FFFFFF) | (uint32_t(newValue & 0x7F) << 24); }
+    get { return uint8_t((data2.z >> 24) & SURFACE_INDEX_STRIDE_MASK); }
+    set { data2.z = (data2.z & ~(SURFACE_INDEX_STRIDE_MASK << 24)) | ((uint32_t(newValue) & SURFACE_INDEX_STRIDE_MASK) << 24); }
   }
 
   // Sprite sheets
@@ -506,6 +524,21 @@ struct Surface
   {
     get { return packedFlagGet(data13.z, 1u << 31); }
     set { data13.z = newValue ? packedFlagSet(data13.z, 1u << 31) : packedFlagUnset(data13.z, 1u << 31); }
+  }
+
+  // Set when rays that cull back faces pass through the back of this surface (RtSurface::isOneSided).
+  property bool isOneSided
+  {
+    get { return packedFlagGet(data2.z, SURFACE_ONE_SIDED_FLAG << 24); }
+    set { data2.z = newValue ? packedFlagSet(data2.z, SURFACE_ONE_SIDED_FLAG << 24) : packedFlagUnset(data2.z, SURFACE_ONE_SIDED_FLAG << 24); }
+  }
+
+  // The front is the side the world space cross product of the edges (p1 - p0, p2 - p0) points to, or the other one when
+  // this is set.
+  property bool isFrontFaceFlipped
+  {
+    get { return packedFlagGet(data2.z, SURFACE_FRONT_FACE_FLIPPED_FLAG << 24); }
+    set { data2.z = newValue ? packedFlagSet(data2.z, SURFACE_FRONT_FACE_FLIPPED_FLAG << 24) : packedFlagUnset(data2.z, SURFACE_FRONT_FACE_FLIPPED_FLAG << 24); }
   }
 
   property uint tFactor

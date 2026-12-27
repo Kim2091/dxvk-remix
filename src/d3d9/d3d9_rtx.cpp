@@ -26,12 +26,18 @@
 #include "../dxvk/rtx_render/rtx_depth_check.h"
 #include "../dxvk/rtx_render/rtx_frontend_interface.h"
 #include "../dxvk/rtx_render/rtx_option_layer.h"
+#include "../dxvk/rtx_render/rtx_raster_particles.h"
 #include "../dxvk/rtx_render/rtx_perf_log.h"
 #include "../dxvk/rtx_render/rtx_scene_manager.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 #include "../dxvk/rtx_render/rtx_types.h"
 #include "../dxvk/rtx_render/rtx_geometry_utils.h"
 #include "../dxvk/rtx_render/rtx_image_utils.h"
+#include "../dxvk/dxvk_frame_time.h"
+
+#include "../dxvk/rtx_render/rtx_texture_manager.h"
+#include "../dxvk/rtx_render/rtx_vram_budget.h"
+#include "../dxvk/rtx_render/rtx_legacy_material_protocol.h"
 #include "../dxvk/rtx_render/rtx_material_probe.h"
 #include "../dxvk/rtx_render/rtx_numos.h"
 #include "../dxvk/rtx_render/rtx_water_normals.h"
@@ -6581,6 +6587,8 @@ namespace dxvk {
     info.lightmap = lookupHash(RtxOptions::lightmapTextures(), textureHash);
     info.ignoreBakedLighting = lookupHash(RtxOptions::ignoreBakedLightingTextures(), textureHash);
     info.ui = lookupHash(RtxOptions::uiTextures(), textureHash);
+    info.rasterParticle = lookupHash(RtxOptions::rasterParticleTextures(), textureHash);
+    info.pathTracedParticle = lookupHash(RtxOptions::pathTracedParticleTextures(), textureHash);
     return &m_textureListCache.emplace(textureHash, info).first->second;
   }
 
@@ -7164,6 +7172,7 @@ namespace dxvk {
 
     m_activeDrawCallState.categories = 0;
     m_activeDrawCallState.materialData = {};
+    m_rasterParticleDraw = false;
     m_activeDrawCallState.groundRatio = DrawCallState::GroundRatio();
     m_activeDrawCallState.keepsBakedGround = false;
     m_activeDrawCallState.bakeInputs = 0;
@@ -7731,6 +7740,12 @@ namespace dxvk {
       logSampledTextures(sampled, samplesRenderTarget);
     }
 
+    // rtx.rasterParticles.taggedParticles, rtx.rasterParticleTextures: without them no draw is looked at.
+    const bool rasterParticlesActive = RtxOptions::enableAlphaBlend() &&
+      tagged_particles::active(tagged_particles::modeFromOption(RtxRasterParticles::taggedParticles()),
+                               RtxOptions::rasterParticleTextures().empty());
+    tagged_particles::Reason rasterParticle = rasterParticlesActive ? rasterParticleReason() : tagged_particles::Reason::NotSelected;
+
     // A world-space capture whose inputs equal the last frame's would write the same vertices again: the capture and its
     // replay are skipped, and the geometry takes the vertices the slot kept.
     bool captureSkipped = false;
@@ -7873,6 +7888,29 @@ namespace dxvk {
     // Now that the DrawCallState is complete, we can use heuristics for detection
     m_activeDrawCallState.setupCategoriesForHeuristics(m_seenCameraPositionsPrev.size(),
                                                        m_seenCameraPositions);
+
+    if (rasterParticlesActive) {
+      if (rasterParticle == tagged_particles::Reason::None) {
+        const auto attribute = [](const RasterBuffer& buffer) {
+          return buffer.defined() ? tagged_particles::Attribute { uint32_t(buffer.vertexFormat()), buffer.offsetFromSlice(), buffer.stride() }
+                                  : tagged_particles::Attribute {};
+        };
+        if (m_activeDrawCallState.categories.test(InstanceCategories::Sky)) {
+          rasterParticle = tagged_particles::Reason::Sky;
+        } else if (m_activeDrawCallState.futureSkinningData.valid() || m_activeDrawCallState.vertexBlend) {
+          rasterParticle = tagged_particles::Reason::Skinned;
+        } else if (!tagged_particles::geometryReadable(uint32_t(geoData.topology), attribute(geoData.positionBuffer),
+                                                       attribute(geoData.texcoordBuffer), attribute(geoData.color0Buffer))) {
+          rasterParticle = tagged_particles::Reason::Geometry;
+        }
+      }
+      m_rasterParticleDraw = rasterParticle == tagged_particles::Reason::None;
+      // A draw nobody selected is no news.
+      if (!m_rasterParticleDraw && rasterParticle != tagged_particles::Reason::NotSelected &&
+          rasterParticle != tagged_particles::Reason::KeepPathTraced) {
+        RtxRasterParticles::reportPathTraced(m_activeDrawCallState.getMaterialData().getColorTexture().getImageHash(), rasterParticle);
+      }
+    }
 
     m_gameSkyThisFrame |= m_activeDrawCallState.categories.test(InstanceCategories::Sky);
     {
@@ -8032,6 +8070,7 @@ namespace dxvk {
       state.transformData.worldToView = camera.worldToView;
       state.transformData.viewToProjection = camera.viewToProjection;
       state.transformData.objectToView = camera.worldToView * state.transformData.objectToWorld;
+      const perf::SpentScope spent { perf::Spent::Draws };
       m_frontend.commit(&ctx, capture.params, state, capture.mode, capture.handle);
       m_worldSpaceDeferredResolved.fetch_add(1, std::memory_order_relaxed);
     }
@@ -8144,7 +8183,10 @@ namespace dxvk {
                       cFrame = m_d3d9FrameIndex,
                       cBound = sceneCommandsIssued(*m_parent->GetDXVKDevice()), cTarget = targetImage](DxvkContext* ctx) {
       flushWorldSpaceCaptures(*static_cast<RtxContext*>(ctx), camera, feedCamera);
-      m_frontend.flush(static_cast<RtxContext*>(ctx), batch);
+      {
+        const perf::SpentScope spent { perf::Spent::Draws };
+        m_frontend.flush(static_cast<RtxContext*>(ctx), batch);
+      }
       static_cast<RtxContext*>(ctx)->setInjectionSceneCommandBound(cBound);
       const LightManager& lightManager = static_cast<RtxContext*>(ctx)->getSceneManager().getLightManager();
       const uint32_t lightPrepSerial = lightManager.getLightPrepSerial();
@@ -8219,6 +8261,7 @@ namespace dxvk {
         DrawCallState drawCallState;
         // DrawCallState has no move operations, so a plain pop would leave the draw's textures and buffers in the ring.
         if (m_drawCallStateQueue.popAndClear(drawCallState)) {
+          const perf::SpentScope spent { perf::Spent::Draws };
           m_frontend.commit(static_cast<RtxContext*>(ctx), params, drawCallState, mode, handle);
         }
       });
@@ -8308,6 +8351,7 @@ namespace dxvk {
           if (cameraReady) {
             flushWorldSpaceCaptures(rtx, frameCamera, false);
           }
+          const perf::SpentScope spent { perf::Spent::Draws };
           m_frontend.commit(&rtx, params, drawCallState, mode, handle);
         }
       }
@@ -9929,12 +9973,8 @@ namespace dxvk {
     if (key == kEmptyHash) {
       return nullptr;
     }
-    const auto found = m_specGlossRepacked.find(key);
-    if (found != m_specGlossRepacked.end()) {
-      return found->second;
-    }
-    if (m_specGlossRepacked.size() > 1024) {
-      m_specGlossRepacked.clear();
+    if (const Rc<DxvkImageView>* pRepacked = m_specGlossRepacked.find(key, source, m_derivedTextureClock.now())) {
+      return *pRepacked;
     }
 
     const VkExtent3D extent = source->image()->mipLevelExtent(source->info().minLevel);
@@ -9970,8 +10010,7 @@ namespace dxvk {
       ctx->changeImageLayout(cImage, VK_IMAGE_LAYOUT_GENERAL);
       ctx->getCommonObjects()->metaImageUtils().specGlossRepack(Rc<DxvkContext>(ctx), cSource, cRepacked);
     });
-    m_specGlossRepacked.emplace(key, repacked);
-    return repacked;
+    return m_specGlossRepacked.insert(key, source, repacked, m_derivedTextureClock.now());
   }
 
   void D3D9Rtx::applyGlow() {
@@ -9981,14 +10020,18 @@ namespace dxvk {
     if (pColor == nullptr) {
       return;
     }
-    GlowTexture& glow = m_glowTextures[color.getImageHash()];
+    const XXH64_hash_t key = color.getImageHash();
+    GlowTexture* pGlow = m_glowTextures.find(key, pColor, m_derivedTextureClock.now());
     RtxImageUtils::GlowShape shape;
     shape.threshold = Glow::threshold();
     shape.softness = Glow::softness();
     shape.exponent = Glow::exponent();
     shape.warmth = Glow::warmth();
     shape.normalize = Glow::normalize();
-    if (glow.view == nullptr || !(glow.shape == shape)) {
+    if (pGlow == nullptr || !(pGlow->shape == shape)) {
+      if (pGlow != nullptr) {
+        releaseDerivedImage(pGlow->view);
+      }
       const VkExtent3D extent = pColor->image()->mipLevelExtent(pColor->info().minLevel);
 
       DxvkImageCreateInfo desc;
@@ -10017,16 +10060,69 @@ namespace dxvk {
       viewInfo.numLevels = 1;
       viewInfo.minLayer = 0;
       viewInfo.numLayers = 1;
+      GlowTexture glow;
       glow.view = device->createImageView(image, viewInfo);
       glow.shape = shape;
+      pGlow = &m_glowTextures.insert(key, pColor, std::move(glow), m_derivedTextureClock.now());
 
-      m_parent->EmitCs([cSource = Rc<DxvkImageView>(pColor), cGlow = glow.view, cImage = image, shape](DxvkContext* ctx) {
+      m_parent->EmitCs([cSource = Rc<DxvkImageView>(pColor), cGlow = pGlow->view, cImage = image, shape](DxvkContext* ctx) {
         ctx->changeImageLayout(cImage, VK_IMAGE_LAYOUT_GENERAL);
         ctx->getCommonObjects()->metaImageUtils().glowMask(Rc<DxvkContext>(ctx), cSource, cGlow, shape);
       });
     }
-    material.emissiveTexture = TextureRef(glow.view);
+    material.emissiveTexture = TextureRef(pGlow->view);
     material.emissiveIntensity = Glow::intensity();
+  }
+
+  DerivedTexturePolicy D3D9Rtx::swizzledViewPolicy() {
+    // A second view of the game's image keeps that image alive and has no memory of its own.
+    DerivedTexturePolicy policy;
+    policy.maxEntries = 4096;
+    policy.ownsMemory = false;
+    return policy;
+  }
+
+  void D3D9Rtx::releaseDerivedImage(const Rc<DxvkImageView>& view) {
+    view->image()->markHeldAfterAppRelease();
+    m_parent->GetDXVKDevice()->getCommon()->getTextureManager().noteAppTextureReleased(view->image());
+  }
+
+  void D3D9Rtx::sweepDerivedTextures() {
+    constexpr uint64_t kSweepIntervalMs = 500;
+    constexpr uint64_t kLogIntervalMs = 60000;
+    const uint64_t nowMs = m_derivedTextureClock.advance(std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (nowMs - m_lastDerivedTextureSweepMs < kSweepIntervalMs) {
+      return;
+    }
+    m_lastDerivedTextureSweepMs = nowMs;
+    ScopedCpuProfileZone();
+
+    const bool lowMemory = vram_budget::level() > 0;
+    // The game can also write other content into the same texture, which gives its image another hash.
+    const auto contentGone = [](XXH64_hash_t key, const Rc<DxvkImageView>& source) {
+      return source->image()->isHeldAfterAppRelease() || source->image()->getHash() != key;
+    };
+    m_specGlossRepacked.sweep(nowMs, lowMemory, contentGone, [this](const Rc<DxvkImageView>& view) { releaseDerivedImage(view); });
+    m_glowTextures.sweep(nowMs, lowMemory, contentGone, [this](const GlowTexture& glow) { releaseDerivedImage(glow.view); });
+    // The game's image leaves the texture cache with its own release, so nothing is left to do for its second view.
+    m_swizzledNormalViews.sweep(nowMs, lowMemory,
+      [](const DxvkImageView*, const Rc<DxvkImageView>& source) { return source->image()->isHeldAfterAppRelease(); },
+      [](const Rc<DxvkImageView>&) { });
+
+    const uint64_t drops = m_specGlossRepacked.drops() + m_glowTextures.drops() + m_swizzledNormalViews.drops();
+    m_parent->GetDXVKDevice()->getCommon()->metaMemoryReport().noteDerivedTextures(drops,
+      m_specGlossRepacked.returns() + m_glowTextures.returns() + m_swizzledNormalViews.returns());
+    if (drops != m_loggedDerivedTextureDrops && nowMs - m_lastDerivedTextureLogMs >= kLogIntervalMs) {
+      m_lastDerivedTextureLogMs = nowMs;
+      m_loggedDerivedTextureDrops = drops;
+      const auto fields = [](const auto& cache) {
+        return str::format(cache.size(), " kept, ", cache.drops(), " dropped, ", cache.returns(), " made again within a minute");
+      };
+      Logger::info(str::format("[DerivedTextures] gloss maps: ", fields(m_specGlossRepacked),
+                               " | glow maps: ", fields(m_glowTextures),
+                               " | normal map views: ", fields(m_swizzledNormalViews)));
+    }
   }
 
   Rc<DxvkSampler> D3D9Rtx::stageSampler(uint32_t stage) {
@@ -10367,6 +10463,63 @@ namespace dxvk {
       ++draws.draws;
     }
     return true;
+  }
+
+  void D3D9Rtx::applyLegacyMaterialProtocol() {
+    namespace protocol = legacy_material_protocol;
+    if (!LegacyMaterialProtocolReader::enable()) {
+      return;
+    }
+    const uint32_t modifier = protocol::readState(d3d9State().renderStates[protocol::kRsModifier]);
+    if (modifier == 0) {
+      return;
+    }
+
+    // The stages are read from device state, since the fixed-function binning stops at the first disabled stage.
+    const auto stageTexture = [&](uint32_t shift) -> D3D9CommonTexture* {
+      const uint32_t stage = protocol::stage(modifier, shift);
+      if (stage >= caps::TextureStageCount || d3d9State().textures[stage] == nullptr) {
+        return nullptr;
+      }
+      D3D9CommonTexture* pTexture = GetCommonTexture(d3d9State().textures[stage]);
+      return pTexture != nullptr && pTexture->GetType() == D3DRTYPE_TEXTURE ? pTexture : nullptr;
+    };
+    const auto srgb = [&](uint32_t shift) {
+      return (d3d9State().samplerStates[protocol::stage(modifier, shift)][D3DSAMP_SRGBTEXTURE] & 0x1) != 0;
+    };
+
+    // The albedo stays the colour texture of the draw: the wrapper binds the diffuse map at the first stage as well.
+    D3D9CommonTexture* pDiffuse = stageTexture(protocol::kDiffuseShift);
+    if (pDiffuse == nullptr || pDiffuse->GetSampleView(false) == nullptr || pDiffuse->GetImage()->getHash() == kEmptyHash) {
+      return;
+    }
+
+    protocol::Textures textures;
+    if (D3D9CommonTexture* pNormal = stageTexture(protocol::kNormalShift); pNormal != nullptr && pNormal->GetSampleView(false) != nullptr) {
+      const HostTextureEncoding encoding = (modifier & protocol::kNormalRgbTangentSpace)
+        ? HostTextureEncoding::NormalTangentXY
+        : HostTextureEncoding::None;
+      textures.normal = TextureRef(pNormal->GetSampleView(false), kInvalidTextureKey, 0, encoding);
+      if (protocol::d3d9FormatHasGlossAlpha(uint32_t(pNormal->Desc()->Format))) {
+        if (const Rc<DxvkImageView>& alphaInRed = pNormal->GetAlphaInRedView(); alphaInRed != nullptr) {
+          textures.normalAlphaInRed = TextureRef(alphaInRed);
+        }
+      }
+    }
+    if (D3D9CommonTexture* pGlow = stageTexture(protocol::kGlowShift); pGlow != nullptr && pGlow->GetSampleView(false) != nullptr) {
+      textures.glow = TextureRef(pGlow->GetSampleView(srgb(protocol::kGlowShift)));
+    }
+    if (D3D9CommonTexture* pHeight = stageTexture(protocol::kHeightShift); pHeight != nullptr && pHeight->GetSampleView(false) != nullptr) {
+      textures.height = TextureRef(pHeight->GetSampleView(false));
+    }
+
+    protocol::Settings settings;
+    settings.normalAlphaMode = LegacyMaterialProtocolOptions::normalAlphaMode();
+    settings.glossRoughnessMin = LegacyMaterialProtocolOptions::glossRoughnessMin();
+    settings.glowEmissiveIntensity = LegacyMaterialProtocolReader::glowEmissiveIntensity();
+    settings.heightDisplaceIn = LegacyMaterialProtocolReader::heightDisplaceIn();
+    protocol::apply(modifier, d3d9State().renderStates[protocol::kRsGloss], d3d9State().renderStates[protocol::kRsEmittance],
+                    textures, settings, m_activeDrawCallState.materialData);
   }
 
   void D3D9Rtx::applyPbrTextures(uint32_t colorStage) {
@@ -11725,12 +11878,8 @@ namespace dxvk {
     if (WorldSpaceCapture::normalMapLayout() != 1 || view == nullptr) {
       return view;
     }
-    const auto found = m_swizzledNormalViews.find(view.ptr());
-    if (found != m_swizzledNormalViews.end() && found->second.first == view) {
-      return found->second.second;
-    }
-    if (m_swizzledNormalViews.size() > 4096) {
-      m_swizzledNormalViews.clear();
+    if (const Rc<DxvkImageView>* pSwizzled = m_swizzledNormalViews.find(view.ptr(), view, m_derivedTextureClock.now())) {
+      return *pSwizzled;
     }
 
     // The new swizzle composes with the view's own, which maps D3D9 formats onto Vulkan ones.
@@ -11744,8 +11893,7 @@ namespace dxvk {
     info.swizzle.b = VK_COMPONENT_SWIZZLE_ZERO;
     info.swizzle.a = VK_COMPONENT_SWIZZLE_ONE;
     Rc<DxvkImageView> swizzled = m_parent->GetDXVKDevice()->createImageView(view->image(), info);
-    m_swizzledNormalViews[view.ptr()] = { view, swizzled };
-    return swizzled;
+    return m_swizzledNormalViews.insert(view.ptr(), view, swizzled, m_derivedTextureClock.now());
   }
 
   const DxsoShaderMath& D3D9Rtx::fullShaderMath(const D3D9CommonShader& shader) {
@@ -13194,7 +13342,9 @@ namespace dxvk {
     // A tag or a removal the person made in any of these lists is their choice and stays as it is.
     for (RtxOption<fast_unordered_set>* pList : { &RtxOptions::uiTexturesObject(), &RtxOptions::worldSpaceUiTexturesObject(),
                                                   &RtxOptions::particleTexturesObject(), &RtxOptions::skyBoxTexturesObject(),
-                                                  &RtxOptions::decalTexturesObject(), &RtxOptions::ignoreTexturesObject() }) {
+                                                  &RtxOptions::decalTexturesObject(), &RtxOptions::ignoreTexturesObject(),
+                                                  &RtxOptions::rasterParticleTexturesObject(),
+                                                  &RtxOptions::pathTracedParticleTexturesObject() }) {
       bool hasOpinion = false;
       pList->forEachLayerValue([&](const RtxOptionLayer*, const GenericValue&) {
         hasOpinion = true;
@@ -13206,6 +13356,75 @@ namespace dxvk {
     }
     list.addHash(texture);
     Logger::info(str::format("[AutoCategories] tagged texture 0x", std::hex, texture, std::dec, " as ", listName));
+  }
+
+  tagged_particles::Reason D3D9Rtx::rasterParticleReason() {
+    static_assert(tagged_particles::kOpDisable == D3DTOP_DISABLE && tagged_particles::kOpSelectArg1 == D3DTOP_SELECTARG1 &&
+                  tagged_particles::kOpSelectArg2 == D3DTOP_SELECTARG2 && tagged_particles::kOpModulate == D3DTOP_MODULATE &&
+                  tagged_particles::kOpAdd == D3DTOP_ADD && tagged_particles::kArgDiffuse == D3DTA_DIFFUSE &&
+                  tagged_particles::kArgCurrent == D3DTA_CURRENT && tagged_particles::kArgTexture == D3DTA_TEXTURE &&
+                  tagged_particles::kArgTFactor == D3DTA_TFACTOR);
+
+    const LegacyMaterialData& material = m_activeDrawCallState.getMaterialData();
+    const XXH64_hash_t texture = material.getColorTexture().getImageHash();
+    const TextureListInfo& lists = *getTextureListInfo(texture);
+    const CategoryFlags& categories = m_activeDrawCallState.categories;
+
+    tagged_particles::Facts facts;
+    facts.particle = categories.test(InstanceCategories::Particle);
+    facts.alwaysRaster = lists.rasterParticle;
+    facts.alwaysPathTraced = lists.pathTracedParticle;
+    const tagged_particles::Mode mode = tagged_particles::modeFromOption(RtxRasterParticles::taggedParticles());
+    // Most draws end here.
+    if (!facts.alwaysRaster && (!facts.particle || mode == tagged_particles::Mode::PathTraced)) {
+      return tagged_particles::Reason::NotSelected;
+    }
+
+    facts.blend = tagged_particles::classifyBlend(material.blendMode.enableBlending, material.blendMode.colorSrcFactor,
+                                                  material.blendMode.colorDstFactor, material.blendMode.colorBlendOp,
+                                                  material.blendMode.writeMask, RtxOptions::enableEmissiveBlendModeTranslation());
+    facts.emissionOverride = RtxOptions::enableEmissiveBlendEmissiveOverride();
+
+    D3D9CommonTexture* pTexture = d3d9State().textures[m_colorTextureStage] != nullptr
+      ? GetCommonTexture(d3d9State().textures[m_colorTextureStage]) : nullptr;
+    facts.plainTexture = material.getColorTexture().isValid() && pTexture != nullptr && pTexture->GetType() == D3DRTYPE_TEXTURE;
+    facts.renderTarget = m_activeDrawCallState.isDrawingToRaytracedRenderTarget || m_activeDrawCallState.isUsingRaytracedRenderTarget ||
+                         (pTexture != nullptr && (pTexture->IsRenderTarget() || pTexture->IsDepthStencil()));
+    facts.emissiveTexture = material.emissiveTexture.isValid() || material.hasShaderEmission;
+
+    if (!m_parent->UseProgrammablePS()) {
+      std::array<tagged_particles::Stage, caps::TextureStageCount> stages;
+      for (uint32_t i = 0; i < caps::TextureStageCount; ++i) {
+        const auto& state = d3d9State().textureStages[i];
+        stages[i].colorOp = state[DXVK_TSS_COLOROP];
+        stages[i].colorArg1 = state[DXVK_TSS_COLORARG1];
+        stages[i].colorArg2 = state[DXVK_TSS_COLORARG2];
+        stages[i].alphaOp = state[DXVK_TSS_ALPHAOP];
+        stages[i].alphaArg1 = state[DXVK_TSS_ALPHAARG1];
+        stages[i].alphaArg2 = state[DXVK_TSS_ALPHAARG2];
+        stages[i].resultArg = state[DXVK_TSS_RESULTARG];
+        stages[i].texcoordIndex = state[DXVK_TSS_TEXCOORDINDEX];
+        stages[i].transformFlags = state[DXVK_TSS_TEXTURETRANSFORMFLAGS];
+      }
+      facts.stagesReproducible = m_colorTextureStage == 0 &&
+        tagged_particles::stagesReproducible(stages.data(), stages.size(), material.isTextureFactorBlend);
+      // A vertex shader writes the texture coordinates itself.
+      facts.texcoordsReproducible = m_parent->UseProgrammableVS() || tagged_particles::texcoordsReproducible(stages[0]);
+    }
+    facts.texcoordsReproducible &= m_activeDrawCallState.getTransformData().texgenMode == TexGenMode::None;
+
+    facts.instanced = m_parent->GetInstanceCount() > 1;
+    // A material or geometry treatment the pass has no part of.
+    facts.otherCategory = categories.any(InstanceCategories::WorldUI, InstanceCategories::WorldMatte, InstanceCategories::IgnoreAlphaChannel,
+                                         InstanceCategories::Hidden, DECAL_CATEGORY_FLAGS, InstanceCategories::AlphaBlendToCutout,
+                                         InstanceCategories::Terrain, InstanceCategories::AnimatedWater, InstanceCategories::HairCards);
+    facts.playerModel = categories.any(InstanceCategories::ThirdPersonPlayerModel, InstanceCategories::ThirdPersonPlayerBody);
+    facts.sky = categories.test(InstanceCategories::Sky);
+    size_t portal = 0;
+    facts.rayPortal = RtxOptions::getRayPortalTextureIndex(texture, portal);
+    facts.particleEmitter = categories.test(InstanceCategories::ParticleEmitter);
+    facts.lightSource = RtxOptions::shouldConvertToLight(material.getHash());
+    return tagged_particles::decide(mode, facts);
   }
 
   void D3D9Rtx::applyAutoCategories() {
@@ -14406,6 +14625,8 @@ namespace dxvk {
       applyPremultipliedLayer();
     }
 
+    m_colorTextureStage = firstStage;
+
     if (d3d9State().textures[firstStage]) {
       // Track the texture hash before checking if it should be ignored
       // This ensures we track all textures sent by the game, not just the ones that are actually rendered.
@@ -14421,11 +14642,20 @@ namespace dxvk {
       const CategoryFlags& textureCategories = getTextureListInfo(categoryHash)->categories;
       m_activeDrawCallState.setupCategoriesForTexture(&textureCategories);
 
+      if (LegacyMaterialProtocolReader::enable()) {
+        const uint32_t protocolCategories =
+          legacy_material_protocol::categoryBits(d3d9State().renderStates[legacy_material_protocol::kRsCategories]);
+        if (protocolCategories) {
+          m_activeDrawCallState.modifyCategoryFlags().set(CategoryFlags(protocolCategories));
+        }
+      }
+
       if (textureHash != kEmptyHash && lookupHash(RtxOptions::glowTextures(), textureHash)) {
         applyGlow();
       }
 
-      if (!FixedFunction && WorldSpaceCapture::autoCategories() && textureCategories.isClear()) {
+      if (!FixedFunction && WorldSpaceCapture::autoCategories() && textureCategories.isClear() &&
+          !getTextureListInfo(categoryHash)->rasterParticle) {
         applyAutoCategories();
       }
       reportTextureUse(textureHash);
@@ -14456,6 +14686,8 @@ namespace dxvk {
         m_forceGeometryCopy |= m_activeDrawCallState.testCategoryFlags(CATEGORIES_REQUIRE_GEOMETRY_COPY);
       }
     }
+
+    applyLegacyMaterialProtocol();
 
     m_texcoordIndex = shaderMaterial ? 0 : d3d9State().textureStages[firstStage][DXVK_TSS_TEXCOORDINDEX];
 
@@ -17494,6 +17726,7 @@ namespace dxvk {
     prepared.raytracedRenderTarget = m_activeDrawCallState.isDrawingToRaytracedRenderTarget ||
                                      m_activeDrawCallState.isUsingRaytracedRenderTarget;
     prepared.skyAutoDetected = m_activeDrawCallState.skyAutoDetected;
+    prepared.rasterParticle = m_rasterParticleDraw;
     prepared.fog = frontendFog();
     prepared.takeAgain = m_activeDrawCallState.worldSpaceCaptured && m_worldSpaceDraw.hasCaptureSlot &&
                          !m_worldSpaceDraw.captureSkipped && m_droppedCaptures.takeAgain(m_worldSpaceDraw.captureSlot);
@@ -18260,6 +18493,7 @@ namespace dxvk {
     m_cutPasses.clear();
     m_firstOpaquePasses.clear();
     m_shaderLightingSurfaces.clear();
+    sweepDerivedTextures();
 
     // Only a presented frame injects, so it sets the scene count that onBeginScene uses as the frame length.
     if (callInjectRtx) {
@@ -18292,7 +18526,10 @@ namespace dxvk {
     m_parent->EmitCs([currentReflexFrameId, targetImage, callInjectRtx, this, batch = m_frontendApp.takeFrameBatch(),
                       camera = m_worldSpaceMainCamera, feedDeferredCamera](DxvkContext* ctx) {
       flushWorldSpaceCaptures(*static_cast<RtxContext*>(ctx), camera, feedDeferredCamera);
-      m_frontend.flush(static_cast<RtxContext*>(ctx), batch);
+      {
+        const perf::SpentScope spent { perf::Spent::Draws };
+        m_frontend.flush(static_cast<RtxContext*>(ctx), batch);
+      }
       static_cast<RtxContext*>(ctx)->endFrame(currentReflexFrameId, targetImage, callInjectRtx);
       m_untracedInjections.store(static_cast<RtxContext*>(ctx)->getUntracedInjections(), std::memory_order_relaxed);
     });

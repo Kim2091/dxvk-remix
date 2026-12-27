@@ -2,10 +2,13 @@
 #include "rtx_host_calibration.h"
 #include "rtx_pre_exposure.h"
 #include "rtx_numos.h"
+#include "rtx_numos_features.h"
 #include "rtx_numos_game_fog.h"
 #include "rtx_numos_sun.h"
 
 #include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -14,11 +17,13 @@
 #include "numos/renderer.h"
 #include "numos/weather.h"
 
+#include "rtx_composite.h"
 #include "rtx_context.h"
 #include "rtx_numos_gpu.h"
 #include "rtx_numos_settings.h"
 #include "rtx_numos_weather.h"
 #include "rtx_options.h"
+#include "rtx_perf_log.h"
 #include "rtx_global_volumetrics.h"
 #include "rtx_debug_view.h"
 #include "rtx_light_manager.h"
@@ -42,6 +47,48 @@ namespace dxvk {
 
   namespace {
     numos::Vector3 toNumos(const Vector3& v) { return numos::Vector3(v.x, v.y, v.z); }
+    numos::Vector3 toNumos(const vec3& v) { return numos::Vector3(v.x, v.y, v.z); }
+
+    numos::LensGeometry toNumosLens(const LensArgs& lens) {
+      numos::LensGeometry geometry;
+      geometry.eyepieceCenter = toNumos(lens.eyepieceCenter);
+      geometry.eyepieceRadius = lens.eyepieceRadius;
+      // The clouds know circles and rectangles. A binocular eyepiece is sent as the rectangle around both circles,
+      // whose corners lie outside the eyepiece where the image is not magnified.
+      if (lens.aperture == lensApertureRectangle) {
+        geometry.apertureAspect = lens.apertureAspect;
+      } else if (lens.aperture == lensApertureBinocular) {
+        geometry.apertureAspect = lens.apertureAspect + 1.0f;
+      } else {
+        geometry.apertureAspect = 0.0f;
+      }
+      geometry.axis = toNumos(lens.axis);
+      geometry.right = toNumos(lens.right);
+      geometry.up = toNumos(lens.up);
+      geometry.objectiveCenter = toNumos(lens.objectiveCenter);
+      geometry.magnification = lens.magnification;
+      return geometry;
+    }
+
+    // The lenses the primary rays were remapped by this frame (RaytraceArgs::lenses), by slot. Pass-through
+    // lenses leave camera rays unchanged, so the clouds see past them.
+    void setNumosLenses(numos::FrameInputs& in, const RaytraceArgs& constants) {
+      static_assert(numos::kMaxLenses == kMaxLenses, "NUMOS and the runtime must have the same lens slots.");
+      for (uint32_t slot = 0; slot < kMaxLenses; ++slot) {
+        const LensArgs& current = constants.lenses[slot];
+        const LensArgs& previous = constants.lenses[kMaxLenses + slot];
+        numos::Lens& lens = in.lenses[slot];
+        lens.active = ((constants.lensMask >> slot) & 1u) != 0u && (current.flags & lensFlagPassThrough) == 0u;
+        lens.previousActive = ((constants.previousLensMask >> slot) & 1u) != 0u && (previous.flags & lensFlagPassThrough) == 0u;
+        lens.historyValid = lens.active && lens.previousActive && (current.flags & lensFlagDiscardHistory) == 0u;
+        if (lens.active) {
+          lens.current = toNumosLens(current);
+        }
+        if (lens.previousActive) {
+          lens.previous = toNumosLens(previous);
+        }
+      }
+    }
     Vector3 toRemix(const numos::Vector3& v) { return Vector3(v.x, v.y, v.z); }
 
     // External view indices of NumosGpu.
@@ -84,7 +131,7 @@ namespace dxvk {
       if (settings.cloudProfilingMode == 9) {
         return numos::PassId::cloud_render_reference;
       }
-      return settings.cloudPerformancePreset == 1 ? numos::PassId::cloud_render_fast : numos::PassId::cloud_render;
+      return numos_features::usesFastCloudMarch(settings) ? numos::PassId::cloud_render_fast : numos::PassId::cloud_render;
     }
 
     // Passes NUMOS renders without while their pipelines compile: RtxNumos::holdBackUncompiledPasses switches off
@@ -99,7 +146,19 @@ namespace dxvk {
       case numos::PassId::cloud_secondary_lut:
         return true;
       default:
-        return false;
+        return numos_features::isFeaturePass(pass);
+      }
+    }
+
+    // Whether a frame with these settings can dispatch the pass.
+    bool canDispatch(numos::PassId pass, const numos::Settings& settings) {
+      switch (pass) {
+      case numos::PassId::cloud_render:
+      case numos::PassId::cloud_render_fast:
+      case numos::PassId::cloud_render_reference:
+        return pass == cloudRenderPass(settings);
+      default:
+        return !numos_features::isFeaturePass(pass) || numos_features::needsPass(pass, settings);
       }
     }
   }
@@ -124,6 +183,10 @@ namespace dxvk {
     bool coreWaitLogged = false;
     bool cloudRenderHeldBack = false;
     bool secondaryLutHeldBack = false;
+    bool hazeModeHeldBack = false;
+    bool featureHeldBack[numos_features::kFeatureCount] = {};
+    // Per variant, whether the composite's pipeline was found compiled.
+    bool compositeReady[uint32_t(numos_features::CompositeHaze::Count)] = {};
 
     explicit Impl(DxvkDevice* device) : gpu(device, env::getDllDirectory() + "/numos/spirv") { }
   };
@@ -176,9 +239,19 @@ namespace dxvk {
     return RtxOptions::skyMode() == SkyMode::Numos && NumosSettings::resolved().hazeMode != 0;
   }
 
+  numos_features::CompositeHaze RtxNumos::configuredCompositeHaze() {
+    return numos_features::compositeHaze(NumosSettings::resolved());
+  }
+
   void RtxNumos::prewarmShaders() {
-    if (RtxOptions::skyMode() == SkyMode::Numos) {
-      m_impl->gpu.prewarmShaders(cloudRenderPass(NumosSettings::resolved()));
+    if (RtxOptions::skyMode() != SkyMode::Numos) {
+      return;
+    }
+    const numos::Settings& settings = NumosSettings::resolved();
+    for (uint32_t pass = 0; pass < numos::passCount(); ++pass) {
+      if (canDispatch(numos::PassId(pass), settings)) {
+        m_impl->gpu.shaderFor(pass);
+      }
     }
   }
 
@@ -193,12 +266,19 @@ namespace dxvk {
     return m_impl->passPipelineReady[index];
   }
 
+  bool RtxNumos::compositeReady(RtxContext& ctx, numos_features::CompositeHaze haze) {
+    bool& ready = m_impl->compositeReady[uint32_t(haze)];
+    ready = ready || CompositePass::skyVariantReady(ctx, haze);
+    return ready;
+  }
+
   bool RtxNumos::corePipelinesReady(RtxContext& ctx) {
     if (m_impl->corePipelinesReady) {
       return true;
     }
     // Every core pass is asked, so that each one's shader is created and queued for compilation.
-    bool ready = true;
+    // From here on one variant of the composite is always compiled (holdBackUncompiledPasses).
+    bool ready = compositeReady(ctx, configuredCompositeHaze());
     for (uint32_t pass = 0; pass < numos::passCount(); ++pass) {
       if (!isOptionalPass(numos::PassId(pass))) {
         ready = pipelineReady(ctx, numos::PassId(pass)) && ready;
@@ -250,6 +330,45 @@ namespace dxvk {
         Logger::info(heldBack
           ? "[NUMOS] The cloud dome pass (cloud_secondary_lut) is compiling in the background. Until it is ready, reflections show no clouds."
           : "[NUMOS] The cloud dome pass is compiled, and reflections show clouds.");
+      }
+    }
+
+    // The composite's variant is asked for before the features below, so that it compiles beside their passes.
+    const numos_features::CompositeHaze compositeHaze = numos_features::compositeHaze(settings);
+    const bool isCompositeReady = compositeReady(ctx, compositeHaze);
+    m_compositeHaze = numos_features::compositeStandIn(compositeHaze, m_impl->compositeReady);
+    // Without a stand-in only the Legacy variant is compiled, so the haze stays Legacy.
+    const bool hazeModeHeldBack = m_compositeHaze == numos_features::CompositeHaze::Count;
+    if (hazeModeHeldBack) {
+      settings.hazeMode = 0;
+      m_compositeHaze = numos_features::CompositeHaze::Legacy;
+    }
+    if (hazeModeHeldBack != m_impl->hazeModeHeldBack) {
+      m_impl->hazeModeHeldBack = hazeModeHeldBack;
+      Logger::info(hazeModeHeldBack
+        ? "[NUMOS] rtx.atmosphere.hazeMode: its shader is compiling in the background. Until it is ready, the haze stays Legacy."
+        : "[NUMOS] rtx.atmosphere.hazeMode: its shader is compiled, and the haze uses it from this frame on.");
+    }
+
+    // The features that are off by default. Without its passes a feature stays off, and NUMOS renders at the full cost.
+    for (uint32_t i = 0; i < numos_features::kFeatureCount; ++i) {
+      const numos_features::Feature feature = numos_features::Feature(i);
+      if (!numos_features::isOn(feature, settings)) {
+        m_impl->featureHeldBack[i] = false;
+        continue;
+      }
+      // Every pass is asked, so that all of them are queued for compilation together.
+      bool ready = isCompositeReady || !numos_features::needsCompositeVariant(feature);
+      numos_features::forEachPass(feature, settings, [&](numos::PassId pass) { ready = pipelineReady(ctx, pass) && ready; });
+      const bool heldBack = !ready;
+      if (heldBack) {
+        numos_features::switchOff(feature, settings);
+      }
+      if (heldBack != m_impl->featureHeldBack[i]) {
+        m_impl->featureHeldBack[i] = heldBack;
+        Logger::info(str::format("[NUMOS] ", numos_features::optionName(feature), heldBack
+          ? ": its shaders are compiling in the background. Until they are ready, the sky is drawn without it."
+          : ": its shaders are compiled, and the sky uses it from this frame on."));
       }
     }
   }
@@ -444,6 +563,9 @@ namespace dxvk {
   void RtxNumos::beginFrame(RtxContext& ctx, RaytraceArgs& constants) {
     constants.skyRadianceUnscale = 1.0f;
     constants.skyArgsProbe = 0u;
+    constants.sunReflectionFogPower = std::clamp(sunReflectionFogPower(), 1.0f, 16.0f);
+
+    constants.indirectHazeWeight = 1.0f;
     if (!m_argsCleared) {
       ctx.clearBuffer(m_argsBuffer, 0, m_argsBuffer->info().size, 0);
       m_argsCleared = true;
@@ -477,6 +599,13 @@ namespace dxvk {
     numos::Settings settings = ctx.getCommonObjects()->metaNumosWeather().update(NumosSettings::resolved(),
                                                                                  GlobalTime::get().deltaTime());
     holdBackUncompiledPasses(ctx, settings);
+    // NUMOS builds its sun shadow map over several frames around a render position, so a map from before a shift of the
+    // render origin would be read at the wrong place. One frame without it makes NUMOS start a new one.
+    const Vector3d renderToCacheOffset = ctx.getSceneManager().renderOrigin().renderToCacheOffset();
+    if (renderToCacheOffset != m_lastRenderToCacheOffset) {
+      m_lastRenderToCacheOffset = renderToCacheOffset;
+      numos_features::switchOff(numos_features::Feature::SunShadowMap, settings);
+    }
     numos::FrameInputs in;
     readGameLightning(settings, in);
     // The game's sky places NUMOS's sun in this frame's settings only. The time cycle, when on, keeps the sun. The
@@ -565,8 +694,10 @@ namespace dxvk {
 
     in.zUp = RtxOptions::zUp();
     in.hostUnitsPerMeter = RtxOptions::getMeterToWorldUnitScale();
-    in.hasWorldOrigin = WorldOrigin::enable() && cameraManager.hasWorldOrigin();
-    in.worldOrigin = in.hasWorldOrigin ? toNumos(cameraManager.getWorldOrigin()) : numos::Vector3();
+    // The clouds stay in place when the render origin moves, also for a host that never tells its absolute origin.
+    const Vector3d renderToWorld = scene.worldOrigin().value_or(scene.renderOrigin().renderToCacheOffset());
+    in.hasWorldOrigin = !(renderToWorld == Vector3d(0.0));
+    in.worldOrigin = toNumos(Vector3 { renderToWorld });
 
     const VkExtent3D renderExtent = resources.getDownscaleDimensions();
     in.renderWidth = renderExtent.width;
@@ -613,7 +744,11 @@ namespace dxvk {
       ? RtxGlobalVolumetrics::froxelMaxDistanceMeters() * RtxOptions::getMeterToWorldUnitScale() : 0.0f;
     in.hostLocalLightInjection = false;
     in.debugViewActive = ctx.getCommonObjects()->metaDebugView().getDebugViewIndex() != DEBUG_VIEW_DISABLED;
+    setNumosLenses(in, constants);
     in.weather = nullptr;
+    // Every reader of FrameOutputs::apNearScatter goes through NUMOS's helpers, so the volume may hold the sun's lobes
+    // in a second half (rtx.atmosphere.hazeSunPhasePerPixel).
+    in.hostReadsSunLobe = true;
 
     m_impl->fogVolumes.clear();
     scene.getZoneManager().appendFogVolumes(m_impl->fogVolumes);
@@ -635,8 +770,44 @@ namespace dxvk {
     const float radianceScale = out.radianceScale > 0.0f ? out.radianceScale : 1.0f;
     constants.skyRadianceUnscale = PreExposure::get() / radianceScale;
     constants.skyArgsProbe = argsProbe() ? (out.args.cloudRenderFrameIdx | 0x80000000u) : 0u;
+    updateIndirectHazeWeight(out.args);
+    constants.indirectHazeWeight = m_indirectHazeWeight;
     m_rendering = true;
     LightBvh::setSkyProviderRendering(true);
+  }
+
+  // The fog's vertical optical depth is its column from the ground up: fogExtinctionPerKm x fogScaleHeightKm, times the
+  // fog's density at the ground over its density at the fog base. A camera above the ground sees less fog than that,
+  // so the weight errs towards keeping the fog. An interior's fog is even through the room (scale height 1e4 km), and a
+  // test medium is not a height fog, so both keep the full fog in Automatic.
+  void RtxNumos::updateIndirectHazeWeight(const numos::AtmosphereArgs& args) {
+    const float scaleHeightKm = std::max(args.fogScaleHeightKm, 1e-4f);
+    const float groundOverBase = std::exp(std::min(args.fogBaseAltitudeKm / scaleHeightKm, 10.0f));
+    const float depth = std::max(args.fogExtinctionPerKm, 0.0f) * scaleHeightKm * groundOverBase;
+    m_indirectHazeFogDepth = std::isfinite(depth) ? depth : FLT_MAX;
+    switch (indirectHaze()) {
+    case IndirectHaze::Off:
+      m_indirectHazeWeight = 0.0f;
+      break;
+    case IndirectHaze::Automatic: {
+      if (args.hazeInterior || args.hazeTestMedium) {
+        m_indirectHazeWeight = 1.0f;
+        break;
+      }
+      const float minDepth = std::max(indirectHazeMinFogDepth(), 0.0f);
+      if (minDepth <= 0.0f) {
+        m_indirectHazeWeight = m_indirectHazeFogDepth > 0.0f ? 1.0f : 0.0f;
+        break;
+      }
+      const float t = std::clamp((m_indirectHazeFogDepth - minDepth) / minDepth, 0.0f, 1.0f);
+      m_indirectHazeWeight = t * t * (3.0f - 2.0f * t);
+      break;
+    }
+    case IndirectHaze::Full:
+    default:
+      m_indirectHazeWeight = 1.0f;
+      break;
+    }
   }
 
   void RtxNumos::dropLights() {
@@ -751,6 +922,9 @@ namespace dxvk {
     const numos::GpuHandle linearViewZ = m_impl->gpu.setExternalView(kLinearViewZView, rtOutput.m_primaryLinearViewZ.view);
     // The gobos of this frame's shaped lights, before the haze reads them.
     bakeShapingAtlas(ctx, rtOutput);
+    if (RtxPerfLog::splitSkyStages()) {
+      ctx.recordGpuStageTiming("Sky.ShapingBake");
+    }
     m_impl->renderer.dispatchPostDepth(m_impl->gpu, linearViewZ, m_missLinearViewZ);
     m_postDepthDone = true;
     // NUMOS republishes its args after the cloud pass (whether it ran, its history state): the
@@ -831,6 +1005,11 @@ namespace dxvk {
     ctx.bindResourceView(COMPOSITE_SKY_HAZE_SHAPING_ATLAS_INPUT, view(o ? o->hazeShapingAtlas : 0), nullptr);
     ctx.bindResourceSampler(COMPOSITE_SKY_HAZE_SHAPING_SAMPLER, sampler(o ? o->hazeShapingSampler : 0));
     ctx.bindResourceView(COMPOSITE_SKY_HAZE_FAR_SUN_INPUT, view(o ? o->hazeFarSun : 0), nullptr);
+    ctx.bindResourceBuffer(COMPOSITE_SKY_HAZE_VOLUMES_INPUT, buffer(o ? o->hazeVolumes : 0));
+    ctx.bindResourceBuffer(COMPOSITE_SKY_HAZE_VOLUME_MASK_INPUT, buffer(o ? o->hazeVolumeMask : 0));
+    ctx.bindResourceView(COMPOSITE_SKY_HAZE_FOG_LIGHT_TABLE_INPUT, view(o ? o->hazeFogLightTable : 0), nullptr);
+    ctx.bindResourceView(COMPOSITE_SKY_HAZE_ROLL_NOISE_INPUT, view(o ? o->hazeRollNoise : 0), nullptr);
+    ctx.bindResourceView(COMPOSITE_SKY_HAZE_SKY_FOG_LUT_INPUT, view(o ? o->hazeSkyFogLut : 0), nullptr);
     ctx.bindResourceBuffer(COMPOSITE_SKY_AP_LIGHTS_INPUT, buffer(o ? o->apLights : 0));
     ctx.bindResourceBuffer(COMPOSITE_SKY_AP_LIGHT_CLUSTERS_INPUT, buffer(o ? o->apLightClusters : 0));
     ctx.bindResourceSampler(COMPOSITE_SKY_AP_SAMPLER, sampler(o ? o->linearClampSampler : 0));

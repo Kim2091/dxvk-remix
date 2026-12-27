@@ -158,6 +158,7 @@ struct ReplacementInstance {
     // These bits indicate that something in the previous frame's update required the next frame to be dynamic.
     ParticleSystem,
     NewMeshRoot,
+    OutOfMemory,     // A mesh was left out, or kept its last vertices, for lack of memory.
   };
   using DirtyFlags = Flags<DirtyFlag>;
   inline static const DirtyFlags kLookupDriftMask{
@@ -169,6 +170,7 @@ struct ReplacementInstance {
   inline static const DirtyFlags kDynamicFeatureMask{
     DirtyFlag::ParticleSystem,
     DirtyFlag::NewMeshRoot,
+    DirtyFlag::OutOfMemory,
   };
   inline static const DirtyFlags kAllDirtyFlags = kLookupDriftMask | kDynamicFeatureMask;
 
@@ -208,6 +210,9 @@ struct ReplacementInstance {
   XXH64_hash_t spatialMapHash = kEmptyHash;
   XXH64_hash_t materialHash = kEmptyHash;
   XXH64_hash_t legacyMaterialIdentityHash = kEmptyHash;
+  // SceneManager::computeExternalDrawInputsHash of the last full update of a Remix API draw.
+  // kEmptyHash while rtx.enableExternalPreservePath is off.
+  XXH64_hash_t externalInputsHash = kEmptyHash;
   XXH64_hash_t vertexPositionHash = kEmptyHash;
   Vector3 centroid = Vector3(0.f);
   uint32_t frameCreated = 0;
@@ -215,6 +220,8 @@ struct ReplacementInstance {
   // rtx.retainedSteadyFastPath: a retained entry caches a pointer to this instance. Its
   // destruction or re-keying then bumps DrawCallTracker::getRetainedSteadyEpoch().
   bool retainedSteady = false;
+  // The identity hash of a retained draw holds its handle instead of its transform.
+  bool identityHashHasTransform = true;
   XXH64_hash_t spatialCacheTransformHash = kEmptyHash;
 
   // The replacement data this RI was set up with. Used to detect when replacements
@@ -286,6 +293,10 @@ struct ReplacementInstance {
 
   // Unlinks every placement light, marks it for garbage collection and resets the placement state.
   void releasePlacementLights();
+
+  // Moves the render positions kept here by a shift of the render origin (rtx_render_origin.h).
+  // The prims move on their own, with the instances and lights of the scene.
+  void shiftOrigin(const Vector3d& delta);
 
   // Cached copies of the texture-coordinate projection fields from the last
   // submission's LookupKey. Compared against the current key in computeDirtyFlags
@@ -377,6 +388,10 @@ struct RaytraceGeometry {
   RaytraceBuffer color0Buffer;
   RaytraceBuffer indexBuffer;
 
+  // Where the interleaver wrote the colors within a vertex, also while color0Buffer is cleared by ignored baked lighting.
+  // 0 when it wrote none, or when the vertices are a plain copy in the game's own layout.
+  uint32_t interleavedColorOffset = 0;
+
   uint32_t positionBufferIndex = kSurfaceInvalidBufferIndex;
   uint32_t previousPositionBufferIndex = kSurfaceInvalidBufferIndex;
   uint32_t normalBufferIndex = kSurfaceInvalidBufferIndex;
@@ -385,6 +400,8 @@ struct RaytraceGeometry {
   uint32_t indexBufferIndex = kSurfaceInvalidBufferIndex;
 
   Rc<DxvkBuffer> historyBuffer[2] = {nullptr};
+  // Keeps RasterGeometry::sharedVertexCopy findable while this geometry uses it.
+  std::shared_ptr<const Rc<DxvkBuffer>> sharedVertexCopy;
   Rc<DxvkBuffer> indexCacheBuffer = nullptr;
 
   // Set to true after the smooth normals compute pass has been applied to this geometry.
@@ -419,6 +436,7 @@ struct GeometryBufferData {
 
   uint32_t* vertexColorData;
   size_t vertexColorStride;
+  VkFormat vertexColorFormat;
 
   GeometryBufferData(const RasterGeometry& geometryData) {
     if (geometryData.indexBuffer.defined()) {
@@ -466,9 +484,11 @@ struct GeometryBufferData {
       constexpr size_t colorSubElementSize = sizeof(std::uint32_t);
       vertexColorStride = geometryData.color0Buffer.stride() / colorSubElementSize;
       vertexColorData = (uint32_t*) geometryData.color0Buffer.mapPtr((size_t) geometryData.color0Buffer.offsetFromSlice());
+      vertexColorFormat = geometryData.color0Buffer.vertexFormat();
     } else {
       vertexColorStride = 0;
       vertexColorData = nullptr;
+      vertexColorFormat = VK_FORMAT_UNDEFINED;
     }
   }
 
@@ -491,9 +511,8 @@ struct GeometryBufferData {
     return *(Vector2*) (texcoordData + index * texcoordStride);
   }
 
-  uint32_t& getVertexColor(uint32_t index) const {
-    return vertexColorData[index * vertexColorStride];
-  }
+  // The color in the B8G8R8A8_UNORM layout, whatever the format of the buffer.
+  uint32_t getVertexColor(uint32_t index) const;
 };
 
 
@@ -550,6 +569,13 @@ struct SceneDraw {
 
   const SkinningData& getSkinningState() const {
     return skinningData;
+  }
+
+  // rtx.wind.retainedUpdate: a geometry's draw takes a new wind without a geometry update (RetainedScene::
+  // updateWindInPlace). The pose hash follows, as SkinningData::computeHash makes it.
+  void replaceWind(const WindDeformState& wind) {
+    skinningData.wind = wind;
+    skinningData.computeHash();
   }
 
   const CategoryFlags getCategoryFlags() const {
@@ -675,6 +701,10 @@ struct SceneDraw {
     overrides.cullMode = overriddenCullMode;
   }
 
+  // Lets go of every buffer, texture and mesh.
+  // Only the hashes stay that tell the geometry and its pose from others.
+  void reduceToHashes();
+
 protected:
   friend struct FrontendSceneSeam;
 
@@ -710,6 +740,11 @@ protected:
 struct PooledBlas : public RcObject {
   Rc<DxvkAccelStructure> accelStructure;
   uint64_t accelerationStructureReference = 0;
+
+  // The geometry flags a per-geometry BLAS was last built with. The instances that share it can want others,
+  // which AccelManager::getDynamicBlasInstanceFlags expresses through their instance flags.
+  // Not set for merged BLASes, where every geometry has its own instance and flags.
+  VkGeometryFlagsKHR geometryFlags = 0;
 
   // Frame when this BLAS was last used in a TLAS
   uint32_t frameLastTouched = kInvalidFrameIndex;
@@ -761,6 +796,10 @@ struct PooledBlas : public RcObject {
   uint32_t compactionQueryFrame = kInvalidFrameIndex; // a size query is in flight
   bool compactionDone = false;                        // queried since the last build (compacted or not worth it)
   bool hasOmm = false;                                // merged bucket built with OMM instances
+
+  // The position in AccelManager's list of spares while this is a geometry's spare BLAS (BlasEntry::spareDynamicBlas).
+  static constexpr uint32_t kNotASpare = UINT32_MAX;
+  uint32_t spareIndex = kNotASpare;
 
   bool isCompacted() const { return uncompactedSize != 0; }
   void noteBuilt(uint32_t frame) {
@@ -848,9 +887,15 @@ struct BlasEntry {
   // this geometry was pinned. A dynamic draw of pinned geometry wakes the pinned entries.
   uint64_t retainedPinGeneration = 0;
 
+  // Something would vanish from the picture without this geometry, so its memory cannot wait for room.
+  // Set once the geometry is in a BLAS, and for geometry that replaces that of an object on screen.
+  bool mustStayVisible = false;
+
   Rc<PooledBlas> dynamicBlas = nullptr;
-  // rtx.rebuildParticleBlas: the per-geometry BLAS the previous build left, which takes the next full build once no
-  // TLAS still in use can reference it. Particle geometry rebuilt every frame alternates between the two.
+  // The per-geometry BLAS the previous build left, which takes the next full build once no TLAS still in use can
+  // reference it. Geometry that is rebuilt on every change alternates between the two: moving geometry with an opacity
+  // micromap, and particles with rtx.rebuildParticleBlas.
+  // It has no acceleration structure any more after AccelManager released an idle one.
   Rc<PooledBlas> spareDynamicBlas = nullptr;
 
   std::vector<VkAccelerationStructureGeometryKHR> buildGeometries;
@@ -884,6 +929,13 @@ struct BlasEntry {
     m_materials.clear();
   }
 
+  // For geometry that stays although nothing draws it, so that nothing the game released stays with it.
+  // A draw that uses the entry again sets the input first.
+  void releaseInput() {
+    clearMaterialCache();
+    input.reduceToHashes();
+  }
+
   // The materials of other draws of this geometry in the frame it was last touched, keyed by material hash.
   const std::unordered_map<XXH64_hash_t, LegacyMaterialData>& getCachedMaterials() const {
     return m_materials;
@@ -896,6 +948,14 @@ struct BlasEntry {
   void unlinkInstance(RtInstance* instance);
 
   const std::unordered_set<RtInstance*>& getLinkedInstances() const { return m_linkedInstances; }
+
+  // The memory that goes with this entry. The buffers of an API mesh stay with the mesh.
+  struct MemorySize {
+    uint64_t geometry = 0;
+    uint64_t acceleration = 0;
+    uint64_t total() const { return geometry + acceleration; }
+  };
+  MemorySize getMemorySize() const;
 
   void printDebugInfo(const char* name = "") const {
 #ifdef REMIX_DEVELOPMENT

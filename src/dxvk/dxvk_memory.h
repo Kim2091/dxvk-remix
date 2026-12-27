@@ -22,11 +22,24 @@
 #pragma once
 
 #include "dxvk_adapter.h"
+#include "dxvk_memory_policy.h"
+
+#include "dxvk_memory_shortage.h"
 
 namespace dxvk {
   
   class DxvkMemoryAllocator;
   class DxvkMemoryChunk;
+
+  // True when a Vulkan call failed only for lack of memory, which is no loss of the device.
+  constexpr bool isOutOfMemoryResult(VkResult result) {
+    return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY;
+  }
+
+  // The start of the message that the user sees before the game exits for lack of memory.
+  constexpr const char* describeOutOfMemory(bool isVideoMemory) {
+    return isVideoMemory ? "The graphics card is out of memory" : "The system is out of memory";
+  }
   
   /**
    * \brief Memory stats
@@ -266,6 +279,10 @@ namespace dxvk {
     // True when the slice lies in a chunk that is draining (DxvkMemoryChunk::isDraining),
     // so a resource that can be rebuilt or copied should move to new memory.
     bool isInDrainingChunk() const;
+
+    // True when the slice was requested in video memory but lies in system memory, because video memory was full.
+    // A resource that can be rebuilt or copied should move back once there is room.
+    bool isDisplaced() const { return m_isDisplaced; }
     
   private:
     
@@ -277,6 +294,7 @@ namespace dxvk {
     VkDeviceSize          m_length = 0;
     void*                 m_mapPtr = nullptr;
     DxvkMemoryStats::Category m_category = DxvkMemoryStats::Category::Invalid;
+    bool                  m_isDisplaced = false;
     
     void free();
     
@@ -370,7 +388,7 @@ namespace dxvk {
 
     // Fragmentation diagnostics. Chunk size, bytes free, largest free slice.
     VkDeviceSize getSize() const { return m_memory.memSize; }
-    VkDeviceSize getFreeBytes() const { return m_freeBytes; }
+    VkDeviceSize getFreeBytes() const { return m_freeList.freeBytes(); }
     DxvkMemoryFlags getHints() const { return m_hints; }
 
     // A draining chunk takes no new allocations while other chunks can, so it empties as
@@ -379,35 +397,56 @@ namespace dxvk {
     void setDraining(bool draining) { m_draining.store(draining, std::memory_order_relaxed); }
 
     void getFreeSpace(VkDeviceSize& freeBytes, VkDeviceSize& largestFreeSlice) const {
-      freeBytes = 0;
-      largestFreeSlice = 0;
-      for (const auto& slice : m_freeList) {
-        freeBytes += slice.length;
-        largestFreeSlice = std::max(largestFreeSlice, slice.length);
-      }
+      freeBytes = m_freeList.freeBytes();
+      largestFreeSlice = m_freeList.largestSlice();
     }
 
+    // Free bytes in slices large enough to take a typical allocation of the chunk's class.
+    VkDeviceSize getUsableFreeBytes() const;
+
   private:
-    
-    struct FreeSlice {
-      VkDeviceSize offset;
-      VkDeviceSize length;
-    };
     
     DxvkMemoryAllocator*  m_alloc;
     DxvkMemoryType*       m_type;
     DxvkDeviceMemory      m_memory;
     DxvkMemoryFlags       m_hints;
-    VkDeviceSize          m_freeBytes;
     std::atomic<bool>     m_draining = { false };
 
-    std::vector<FreeSlice> m_freeList;
+    memory_policy::FreeList m_freeList;
 
     bool checkHints(DxvkMemoryFlags hints) const;
     
   };
   
   
+  // Thrown when an allocation is refused, which DxvkMemoryAllocator::tryCreate turns into a null result.
+  class DxvkMemoryRefused : public DxvkError {
+  public:
+    explicit DxvkMemoryRefused(bool isSystemMemoryFull)
+    : DxvkError("DxvkMemoryAllocator: Video memory is full"), m_isSystemMemoryFull(isSystemMemoryFull) { }
+
+    // True when system memory was tried as well.
+    bool isSystemMemoryFull() const { return m_isSystemMemoryFull; }
+
+  private:
+    bool m_isSystemMemoryFull;
+  };
+
+
+  // Thrown when an allocation that must succeed fits nowhere.
+  class DxvkMemoryExhausted : public DxvkError {
+  public:
+    DxvkMemoryExhausted(bool isVideoMemory, std::string&& message)
+    : DxvkError(std::move(message)), m_isVideoMemory(isVideoMemory) { }
+
+    // True when the allocation was meant for video memory. System memory is full as well then.
+    bool isVideoMemory() const { return m_isVideoMemory; }
+
+  private:
+    bool m_isVideoMemory;
+  };
+
+
   /**
    * \brief Memory allocator
    * 
@@ -445,6 +484,7 @@ namespace dxvk {
      * \param [in] dedAllocInfo Dedicated allocation info
      * \param [in] flags Memory type flags
      * \param [in] hints Memory hints
+     * \param [in] demand What happens when video memory is full. A refusal throws DxvkMemoryRefused.
      * \returns Allocated memory slice
      */
     DxvkMemory alloc(
@@ -453,7 +493,36 @@ namespace dxvk {
       const VkMemoryDedicatedAllocateInfo&    dedAllocInfo,
             VkMemoryPropertyFlags             flags,
             DxvkMemoryFlags                   hints,
-            DxvkMemoryStats::Category         category);
+            DxvkMemoryStats::Category         category,
+            DxvkMemoryDemand                  demand = DxvkMemoryDemand::Required);
+
+    // Returns the resource that create makes with an allocation of this category and size.
+    // Returns null when there is no memory for it, or while the category pauses after such a refusal.
+    // Also returns null for a resource that the driver cannot make at all, for example an image larger than its limit.
+    // The caller leaves the object out and may ask again every frame.
+    template<typename Create>
+    auto tryCreate(DxvkMemoryStats::Category category, VkDeviceSize size, DxvkMemoryDemand demand, const Create& create) -> decltype(create()) {
+      if (!this->mayTryAlloc(category, size, demand)) {
+        return nullptr;
+      }
+      try {
+        return create();
+      } catch (const DxvkMemoryRefused& e) {
+        this->noteRefusal(category, size, e.isSystemMemoryFull(), nullptr);
+      } catch (const DxvkMemoryExhausted& e) {
+        this->noteRefusal(category, size, true, e.message().c_str());
+      } catch (const DxvkError& e) {
+        this->noteCreationError(category, size, e.message().c_str());
+      }
+      return nullptr;
+    }
+
+    // Returns false while allocations of this category and size pause because video memory is full.
+    // Lets a caller skip the work that comes before the allocation.
+    bool mayTryAlloc(DxvkMemoryStats::Category category, VkDeviceSize size, DxvkMemoryDemand demand) const;
+
+    // True when video memory could not hold an allocation within the last second.
+    bool isShortOfVideoMemory() const;
 
     /**
      * \brief Queries memory stats
@@ -511,6 +580,7 @@ namespace dxvk {
       VkDeviceSize chunkBytes = 0;
       VkDeviceSize freeBytes = 0;
       VkDeviceSize largestFreeSlice = 0;
+      VkDeviceSize usableFreeBytes = 0;
     };
 
     struct ChunkUsage {
@@ -518,6 +588,7 @@ namespace dxvk {
       uint32_t     emptyChunkCount = 0;
       VkDeviceSize chunkBytes = 0;
       VkDeviceSize freeBytes = 0;
+      VkDeviceSize usableFreeBytes = 0;
       VkDeviceSize largestFreeSlice = 0;
       PoolUsage    pools[uint32_t(ChunkPool::Count)];
     };
@@ -537,14 +608,17 @@ namespace dxvk {
       double   maxMs = 0.0;
       uint32_t chunksMade = 0;
       uint32_t chunksFreed = 0;
+      uint32_t ownMade = 0;
+      uint32_t ownFreed = 0;
     };
 
     // Frees empty chunks beyond the first of each chunk class, at most maxFrees of them.
     void freeSpareChunks(uint32_t maxFrees);
 
-    // While set, an allocation that fits no other chunk uses free space in a draining chunk
-    // before a new chunk is made. The VRAM budget sets it below pressure level 2.
-    void setDrainingBeforeNewChunk(bool enable) { m_drainingBeforeNewChunk.store(enable, std::memory_order_relaxed); }
+    // Scene-content allocations (DxvkMemoryFlag::Application) of at least this size get device memory
+    // of their own, so freeing one returns its memory to the driver. 0 leaves them to the general
+    // DedicatedAllocationThreshold. The VRAM budget sets it from rtx.vramBudget.ownMemoryMinSizeMB.
+    void setSceneContentOwnMemoryMinSize(VkDeviceSize size) { m_sceneOwnMemoryMinSize.store(size, std::memory_order_relaxed); }
     AllocTiming takeAllocTiming();
 
     // vkAllocateMemory calls and chunk counts since the device was created. takeAllocTiming does not reset them.
@@ -556,6 +630,25 @@ namespace dxvk {
       uint64_t chunksFreed = 0;
     };
     AllocTotals getAllocTotals() const;
+
+    // Live device memory objects that are not chunks.
+    uint32_t ownAllocationCount() const { return m_ownLiveCount.load(std::memory_order_relaxed); }
+
+    // Bytes that were requested in video memory but placed in system memory because video memory was full,
+    // since the device was created. Freeing such a resource does not lower the count.
+    VkDeviceSize getSystemMemoryFallbackBytes(DxvkMemoryStats::Category category) const {
+      return m_systemMemoryFallbackBytes[category].load(std::memory_order_relaxed);
+    }
+
+    // Bytes that lie in system memory now although they were requested in video memory.
+    VkDeviceSize getDisplacedBytes(DxvkMemoryStats::Category category) const {
+      return m_displacedBytes[category].load(std::memory_order_relaxed);
+    }
+
+    // Allocations that were refused because video memory was full, since the device was created.
+    uint64_t getRefusedCount(DxvkMemoryStats::Category category) const {
+      return m_refusedCount[category].load(std::memory_order_relaxed);
+    }
 
   private:
 
@@ -573,7 +666,10 @@ namespace dxvk {
     std::atomic<uint32_t> m_allocCalls = { 0u };
     std::atomic<uint32_t> m_chunksMade = { 0u };
     std::atomic<uint32_t> m_chunksFreed = { 0u };
-    std::atomic<bool>     m_drainingBeforeNewChunk = { true };
+    std::atomic<uint32_t> m_ownMade = { 0u };
+    std::atomic<uint32_t> m_ownFreed = { 0u };
+    std::atomic<uint32_t> m_ownLiveCount = { 0u };
+    std::atomic<VkDeviceSize> m_sceneOwnMemoryMinSize = { VkDeviceSize(4) << 20 };
     std::atomic<uint64_t> m_allocNsTotal = { 0u };
     std::atomic<uint64_t> m_allocNsMax = { 0u };
 
@@ -582,6 +678,37 @@ namespace dxvk {
     std::atomic<uint64_t> m_chunksFreedTotal = { 0u };
     std::atomic<uint64_t> m_allocNsTotalAll = { 0u };
     std::atomic<uint64_t> m_allocNsMaxAll = { 0u };
+
+    std::array<std::atomic<VkDeviceSize>, DxvkMemoryStats::Category::Count> m_systemMemoryFallbackBytes = { };
+    std::array<std::atomic<VkDeviceSize>, DxvkMemoryStats::Category::Count> m_displacedBytes = { };
+    std::array<std::atomic<uint64_t>, DxvkMemoryStats::Category::Count> m_refusedCount = { };
+
+    // Events of one kind since they were last logged.
+    struct ShortageLog {
+      double       lastTime = -1.0e9;
+      uint32_t     count = 0;
+      VkDeviceSize bytes = 0;
+    };
+
+    // Guards the members below.
+    mutable dxvk::mutex   m_shortageMutex;
+    std::array<DxvkMemoryShortage, DxvkMemoryStats::Category::Count> m_shortages;
+    ShortageLog           m_refusalLog;
+    ShortageLog           m_moveLog;
+    ShortageLog           m_creationErrorLog;
+    // One bit per category that is short of memory, so allocations take no lock while there is enough.
+    std::atomic<uint32_t> m_shortageMask = { 0u };
+    std::atomic<double>   m_lastShortageTime = { -1.0e9 };
+
+    static double shortageTime();
+    bool mayUseSystemMemory(DxvkMemoryStats::Category category, DxvkMemoryDemand demand) const;
+    void noteFailure(DxvkMemoryStats::Category category, VkDeviceSize size, bool isSystemMemoryFull);
+    void noteRefusal(DxvkMemoryStats::Category category, VkDeviceSize size, bool isSystemMemoryFull, const char* reason);
+    // Logs a resource that could not be made although there is memory. It does not count as a shortage.
+    void noteCreationError(DxvkMemoryStats::Category category, VkDeviceSize size, const char* reason);
+    void noteVideoMemoryServed(DxvkMemoryStats::Category category, VkDeviceSize size);
+    void noteSystemMemoryMove(DxvkMemoryStats::Category category, VkDeviceSize size);
+    static bool shouldLog(ShortageLog& log, VkDeviceSize size, double now);
 
     void accumulateChunkUsage(DxvkMemoryType* type, ChunkUsage& usage);
 

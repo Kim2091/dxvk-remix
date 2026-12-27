@@ -92,6 +92,8 @@ namespace fork_hooks {
       applyCategory(RtxOptions::playerModelBodyTextures(), InstanceCategories::ThirdPersonPlayerBody);
       applyCategory(RtxOptions::hexTilingTextures(), InstanceCategories::HexTiling);
       applyCategory(RtxOptions::smoothNormalsTextures(), InstanceCategories::SmoothNormals);
+      applyCategory(RtxOptions::highlightHostileTextures(), InstanceCategories::HighlightHostile);
+      applyCategory(RtxOptions::heatSourceTextures(), InstanceCategories::HeatSource);
     }
   }
 

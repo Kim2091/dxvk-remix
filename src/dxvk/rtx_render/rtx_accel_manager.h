@@ -34,6 +34,8 @@
 #include "rtx_staging.h"
 #include "rtx_point_instancer_system.h"
 #include "rtx_slot_ranges.h"
+
+#include "rtx_ray_scene_boxes.h"
 #include "../util/util_vector.h"
 #include "../util/util_matrix.h"
 #include "../util/util_struct_hash.h"
@@ -162,6 +164,8 @@ class AccelManager : public CommonDeviceObject {
     // The PooledBlas assigned to this bucket by createBlasBuffersAndInstances.
     // Stored here so the per-bucket cache can capture it after buildBlases.
     PooledBlas* assignedBlas = nullptr;
+    // The BLAS of the dirty cached bucket the first member was in, which rtx.refitMergedBucketsInPlace refits.
+    PooledBlas* previousBlas = nullptr;
     
     // Tries to add a geometry instance to the bucket. The addition is successful if either:
     //   a) the bucket is empty,
@@ -222,6 +226,12 @@ public:
 
   const Rc<DxvkBuffer> getLastFramePrimitiveIDPrefixSumBuffer() const {
     return m_primitiveIdPrefixSums[m_currentPrefixSum ^ 1].buffer;
+  }
+
+  // Returns the number of surfaces in the previous frame's prefix sum.
+  // Returns 0 when this frame has no surfaces, since the two prefix sums do not swap then.
+  uint32_t getLastFramePrimitiveIDPrefixSumSurfaceCount() const {
+    return m_surfaceTable.slotCount() != 0 ? m_primitiveIdPrefixSums[m_currentPrefixSum ^ 1].surfaceCount : 0;
   }
 
   const Rc<DxvkBuffer> getBillboardsBuffer() const { return m_billboardsBuffer; }
@@ -302,7 +312,7 @@ public:
 
   void removeInstanceFromBucketCache(RtInstance* instance);
   // rtx.accel.originTranslation: the scene was translated by delta (render-space positions += delta).
-  void onOriginShift(const Vector3& delta);
+  void onOriginShift(const Vector3d& delta);
   // rtx.incrementalBucketBookkeeping: every RtInstance deallocation (InstanceManager hook).
   void onInstanceFreed(RtInstance* instance);
   // Counts and logs [AccelGuard] instances the dirty scan skipped.
@@ -320,7 +330,7 @@ public:
   // What the acceleration-structure side holds, for the rtx.accelMemoryLogIntervalFrames
   // breakdown. Sizes are buffer sizes as created (what the allocator was asked for).
   struct MemoryBreakdown {
-    uint32_t pooledCount = 0;           // all pooled BLASes (merged buckets + retired dynamic)
+    uint32_t pooledCount = 0;           // all pooled BLASes (merged buckets + retired dynamic) and the geometries' spares
     VkDeviceSize pooledBytes = 0;
     VkDeviceSize pooledIdleBytes = 0;   // pooled BLASes not used by the current TLAS
     uint32_t bucketCount = 0;           // merged buckets in the current TLAS
@@ -383,16 +393,27 @@ public:
     uint32_t bucketsSplitByCap = 0;     // extra buckets opened by rtx.maxPrimsPerMergedBucket
     uint32_t clusterPulls = 0;          // clean buckets pulled into a rebuild of their key
     uint32_t clusterFolds = 0;          // aged young buckets folded into their cluster
+    uint32_t bucketsRefitInPlace = 0;   // rtx.refitMergedBucketsInPlace, counted within bucketsRefit
+    uint32_t bucketRefitLimitRebuilds = 0; // rtx.maxBlasRefitsBeforeRebuild, merged buckets
+    // Merged buckets holding skinned geometry ([AccelSkinned])
+    uint32_t skinnedBucketsBuilt = 0;
+    uint32_t skinnedBucketsRefit = 0;
+    uint32_t skinnedBucketsRefitInPlace = 0;
+    uint32_t skinnedBucketsSkipped = 0;   // content hash unchanged
+    uint32_t skinnedInStaticBuckets = 0;  // built buckets keyed static that hold skinned geometry
+    uint32_t skinnedMergedRouted = 0;     // skinned instances placed into a dirty or new merged bucket
+    uint32_t smallSkinnedOwnBlas = 0;     // skinned instances below rtx.minPrimsInDynamicBLAS routed to their own BLAS
     // Per-geometry (dynamic / shared) BLAS work
     uint32_t dynamicBuilt = 0;
     uint32_t dynamicBuiltBy[uint32_t(BuildCause::Count)] = {};
     uint32_t dynamicRefit = 0;
-    uint32_t refitLimitRebuilds = 0;    // rtx.maxBlasRefitsBeforeRebuild
+    uint32_t refitLimitRebuilds = 0;    // rtx.maxBlasRefitsBeforeRebuild, per-geometry BLASes
+    uint32_t micromapRebuilds = 0;      // changed geometry built instead of refit because of its micromap
     uint32_t hiddenVertexRebuilds = 0;  // refits of geometry that can hide vertices, rebuilt instead
     uint32_t hiddenVertexRefits = 0;    // refits of geometry that can hide vertices, taken because it hides the same ones
     uint32_t changingWithoutOmm = 0;    // rtx.opacityMicromap.changingGeometryFrames
     uint32_t particleRebuilds = 0;      // rtx.rebuildParticleBlas
-    uint32_t particleSpareReuses = 0;   // ... of which went into the geometry's spare BLAS
+    uint32_t spareReuses = 0;           // of the two above, builds that went into the geometry's spare BLAS
     uint32_t ommBlasRefitsAvoided = 0;  // rtx.mergedBlasNoRefitOfOmmBlas
     uint32_t promotedMoved = 0;         // instances given their own BLAS because they moved
     uint32_t promotedToggled = 0;       // ... because they were hidden/shown
@@ -417,6 +438,26 @@ public:
     // Own-BLAS windows widened because geometry moved again after rejoining
     uint32_t moverBackoffs = 0;
   };
+  // rtx.wind.retainedUpdate: a wind BLAS whose vertices the wind-only path moved this frame
+  // (RetainedScene::updateWindInPlace). On a frame whose scene is otherwise unchanged it is refit without leaving the
+  // unchanged-scene path; the full path refits it as any updated geometry. Dropped at frame end (SceneManager).
+  void queueWindRefit(BlasEntry* blasEntry) { m_windRefits.push_back(blasEntry); }
+  void dropWindRefits() { m_windRefits.clear(); }
+  // [WindDeform]: BLAS build frames, how many took the unchanged-scene path, how many of those refit wind BLASes
+  // (and how many), and how many left it because a wind BLAS could not be refit there.
+  struct WindStats {
+    uint32_t frames = 0;
+    uint32_t unchangedFrames = 0;
+    uint32_t unchangedWithWind = 0;
+    uint32_t unchangedWindRefits = 0;
+    uint32_t fallbacks = 0;
+  };
+  WindStats takeWindStats() {
+    const WindStats s = m_windStats;
+    m_windStats = {};
+    return s;
+  }
+
   BuildStats takeBuildStats() {
     BuildStats s = m_buildStats;
     uint64_t now[8];
@@ -458,9 +499,19 @@ public:
   uint32_t getPointInstancerBatchCount() const { return uint32_t(m_pointInstancerBatches.size()); }
 
   // rtx.accelDirtyLogTopN: logs [AccelDirty] (top N meshes dirtying merged buckets since the
-  // last call) and [AccelSpatial] (merged bucket extent / overlap), then resets the tally.
+  // last call) and [AccelSpatial] (merged bucket extent and the boxes on the way of a camera ray), then resets the tally.
   void logDirtyAttribution(uint32_t topN, uint32_t frames, const std::vector<RtInstance*>& liveInstances);
   static const char* buildCauseName(BuildCause cause);
+
+  // Fills one entry of RAY_VIEW_SURFACE_* bits for each surface slot, for the ray views (rtx_ray_scene.cpp).
+  // Valid from the preparation of the scene to the end of the frame.
+  void describeSurfaceTrees(std::vector<uint32_t>& descriptions) const;
+
+  // Collects the box of every tree and placement in the TLASes of the last frame, and counts those on the way of a grid
+  // of rays from the main camera (rtx_ray_scene.cpp). After the end of a frame, instances may be gone that the buckets
+  // still name, so pass the live ones then.
+  RaySceneOverlap measureBoxesOnRays(const std::unordered_set<const RtInstance*>* liveInstances, RaySceneBoxes& boxes,
+                                     RaySceneCamera& camera) const;
 
 private:
   enum class DirtyReason : uint32_t { Move, Hide, Geometry, Omm, Relinked, KeyChange, Identity, Count };
@@ -532,6 +583,7 @@ private:
                    size_t& currentScratchOffset);
   
   void addBlas(RtInstance* instance, BlasEntry* blasEntry, const Matrix4* instanceToObject, bool separateUnordered);
+  static VkGeometryInstanceFlagsKHR getDynamicBlasInstanceFlags(const RtInstance& instance, const PooledBlas& blas);
   void addPointInstancerBlas(RtInstance* rtInstance, BlasEntry* blasEntry);
 
   // The surface slots of a point instancer, decided every frame by planPointInstancers.
@@ -586,6 +638,9 @@ private:
   std::vector<VkAccelerationStructureInstanceKHR> m_mergedInstances[Tlas::Count];
   AccelSizeCache m_tlasSizeCache[Tlas::Count];
   std::vector<Rc<PooledBlas>> m_blasPool;
+  // The spare BLASes of all geometries (BlasEntry::spareDynamicBlas), also of the hidden ones.
+  // PooledBlas::spareIndex is the position in this list.
+  std::vector<Rc<PooledBlas>> m_spareBlases;
 
   // GPU-driven PointInstancer culling batches, recorded per frame in mergeInstancesIntoBlas
   std::vector<PointInstancerBatch> m_pointInstancerBatches;
@@ -682,6 +737,13 @@ private:
   uint32_t findCachedBucketByUid(uint64_t uid) const;
   // Index in m_cachedBuckets of the bucket holding this (live) instance, or UINT32_MAX.
   uint32_t findCachedBucketOf(RtInstance* instance) const;
+  // The bucket holding this (live) instance in either bookkeeping mode, or null (rtx_ray_scene.cpp).
+  const CachedBucketState* findBucketOf(RtInstance* instance) const;
+  // Collects the boxes for measureBoxesOnRays. cameraPosition decides which placements are culled by their distance.
+  void collectRaySceneBoxes(const Vector3& cameraPosition, const std::unordered_set<const RtInstance*>* liveInstances,
+                            RaySceneBoxes& boxes) const;
+  // The kind of tree that holds the instance, with the bucket from findBucketOf (rtx_ray_scene.cpp).
+  RayTreeKind treeKindOf(const RtInstance& instance, const CachedBucketState* bucket) const;
   // Uids of m_cachedBuckets in the same order, so the per-instance lookup binary-searches a small
   // dense array (L1-resident) instead of the large CachedBucketState records. Rebuilt whenever
   // m_cachedBuckets is replaced or cleared.
@@ -690,6 +752,10 @@ private:
   void retireActiveDynamicBlas(const Rc<DxvkContext>& ctx, const Rc<PooledBlas>& blas);
   void retireBoundOmms(const Rc<DxvkContext>& ctx, const PooledBlas& blas);
   void queueBoundOmmsForRetirement(const PooledBlas& blas);
+  void addSpareBlas(const Rc<PooledBlas>& blas);
+  void removeSpareBlas(PooledBlas& blas);
+  // Releases the memory of the spares that no TLAS has used for more than keepFrames frames, and returns its size.
+  VkDeviceSize releaseIdleSpareBlases(uint32_t keepFrames);
 
   // Refills m_bucketCacheBlases with the BLASes of the cached buckets, sorted for lookup.
   void collectBucketCacheBlases();
@@ -807,6 +873,7 @@ private:
   struct PrimitiveIdPrefixSum {
     Rc<DxvkBuffer> buffer;
     slot_ranges::SlotValueTable table { 0 };
+    uint32_t surfaceCount = 0;
   };
   PrimitiveIdPrefixSum m_primitiveIdPrefixSums[2];
   uint32_t m_currentPrefixSum = 0;
@@ -820,7 +887,14 @@ private:
   // Ends this frame's BLAS, TLAS and opacity micromap builds: releases (or keeps, with rtx.keepAccelScratchBuffer)
   // their scratch buffer, so the rest of the frame can reuse the memory.
   void releaseScratchMemory(const Rc<DxvkContext>& ctx);
-  Rc<PooledBlas> createPooledBlas(size_t bufferSize, const char* name) const;
+
+  // rtx.wind.retainedUpdate (queueWindRefit).
+  std::vector<BlasEntry*> m_windRefits;
+  WindStats m_windStats;
+  bool canRefitWindInPlace(const BlasEntry& blasEntry, uint32_t currentFrame) const;
+  void refitWindInPlace(Rc<DxvkContext> ctx, DxvkBarrierSet& execBarriers);
+  // Returns null when there is no memory for the BLAS. What it holds then stays out of the TLAS for the frame.
+  Rc<PooledBlas> tryCreatePooledBlas(size_t bufferSize, DxvkMemoryDemand demand, const char* name) const;
 
   // The recorder currently lives here because it only captures acceleration
   // structure state. Move it higher if crash recording expands beyond AS data.
@@ -892,9 +966,10 @@ private:
   std::unordered_set<uint64_t> m_previousTlasBlasReferences;
   void processBlasCompaction(Rc<DxvkContext> ctx);
   VkBuildAccelerationStructureFlagsKHR compactionBuildFlag() const;
-  // rtx.vramBudget.drainSparseChunks: copies in-use BLASes whose memory lies in a draining
-  // allocator chunk into new memory, a bounded amount per frame, so the chunk can empty.
-  void relocateDrainingBlases(Rc<DxvkContext> ctx);
+  // Copies in-use BLASes into new memory, a bounded amount per frame.
+  // Those whose memory lies in a draining allocator chunk move so that the chunk can empty (rtx.vramBudget.drainSparseChunks).
+  // Those that went to system memory for lack of room move back once there is room.
+  void relocateBlases(Rc<DxvkContext> ctx);
 
   // rtx.incrementalSurfaceUpload: what the surface buffer holds on the GPU.
   slot_ranges::SlotRecordTable m_surfaceRecords;

@@ -200,12 +200,32 @@ exe = executable('test_retained_buffer_table',  files('test_retained_buffer_tabl
 test('test_retained_buffer_table', exe, env: test_env)
 tests += exe
 
+exe = executable('test_texture_slot_uses',  files('test_texture_slot_uses.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_texture_slot_uses', exe, env: test_env)
+tests += exe
+
 exe = executable('test_pending_slot_queues',  files('test_pending_slot_queues.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_pending_slot_queues', exe, env: test_env)
 tests += exe
 
+exe = executable('test_memory_block_reuse',  files('test_memory_block_reuse.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_memory_block_reuse', exe, env: test_env)
+tests += exe
+
 exe = executable('test_omm_request_stats_purge',  files('test_omm_request_stats_purge.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_omm_request_stats_purge', exe, env: test_env)
+tests += exe
+
+exe = executable('test_omm_coverage_rules',  files('test_omm_coverage_rules.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_omm_coverage_rules', exe, env: test_env)
+tests += exe
+
+exe = executable('test_opacity_chain',  files('test_opacity_chain.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_opacity_chain', exe, env: test_env)
+tests += exe
+
+exe = executable('test_omm_request_lifetime',  files('test_omm_request_lifetime.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_omm_request_lifetime', exe, env: test_env)
 tests += exe
 
 exe = executable('test_pipecache_save_policy',  files('test_pipecache_save_policy.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
@@ -234,6 +254,10 @@ exe = executable('test_decal_rank',  files('test_decal_rank.cpp'), win_subsystem
 test('test_decal_rank', exe, env: test_env)
 tests += exe
 
+exe = executable('test_numos_features',  files('test_numos_features.cpp'), dependencies : [ numos_dep ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_numos_features', exe, env: test_env)
+tests += exe
+
 exe = executable('test_numos_game_fog',  files('test_numos_game_fog.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_numos_game_fog', exe, env: test_env)
 tests += exe
@@ -249,6 +273,14 @@ tests += exe
 
 exe = executable('test_upscaler_fallback',  files('test_upscaler_fallback.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_upscaler_fallback', exe, env: test_env)
+tests += exe
+
+exe = executable('test_perf_overlay',  files('test_perf_overlay.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_perf_overlay', exe, env: test_env)
+tests += exe
+
+exe = executable('test_wave_size_choice',  files('test_wave_size_choice.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_wave_size_choice', exe, env: test_env)
 tests += exe
 
 exe = executable('test_config_layer_blend',  files('test_config_layer_blend.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
@@ -309,6 +341,10 @@ exe = executable('test_particle_system_key', files('test_particle_system_key.cpp
 test('test_particle_system_key', exe, env: test_env)
 tests += exe
 
+exe = executable('test_lens_schema', files('test_lens_schema.cpp'), dependencies : usd_dep, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_lens_schema', exe, env: test_env, args: remix_lens_plugin.full_path(), depends: remix_lens_plugin)
+tests += exe
+
 exe = executable('test_graph_usd_parser',  files('graph/test_component.h', 'graph/test_flexible_component.h', 'graph/test_flexible_component.cpp', 'test_graph_usd_parser.cpp'),
   include_directories : test_include_path, dependencies : [ test_unit_deps, d3d9_dep ], link_with: [ d3d9_dll, dxvk_lib ] , win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_graph_usd_parser', exe, env: test_env)
@@ -355,8 +391,17 @@ exe = executable('test_preserved_object_picking',  files('test_preserved_object_
 test('test_preserved_object_picking', exe, env: test_env)
 tests += exe
 
+exe = executable('test_external_draw_description',  files('test_external_draw_description.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ] , win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_external_draw_description', exe, env: test_env)
+tests += exe
+
 exe = executable('test_f16tof32',  files('test_f16tof32.cpp'),  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_f16tof32', exe, env: test_env)
+tests += exe
+
+exe = executable('test_vertex_color_formats',  files('test_vertex_color_formats.cpp'),  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_vertex_color_formats', exe, env: test_env)
 tests += exe
 
 # SCCR: cone generator soundness against a brute-force reference (self-contained, no runtime link).
@@ -379,14 +424,29 @@ exe = executable('test_mesh_refresh',  files('test_mesh_refresh.cpp'),  dependen
 test('test_mesh_refresh', exe, env: test_env)
 tests += exe
 
+# The geometry flags of a BLAS that solid and alpha tested instances share (self-contained, no runtime link).
+exe = executable('test_blas_geometry_flags',  files('test_blas_geometry_flags.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_blas_geometry_flags', exe, env: test_env)
+tests += exe
+
 # The argument checks and back-to-front order of host particle batches (self-contained, no runtime link).
 exe = executable('test_host_particles',  files('test_host_particles.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_host_particles', exe, env: test_env)
 tests += exe
 
+# Which of a game's own particle draws the raster particle pass takes, and their order (self-contained, no runtime link).
+exe = executable('test_tagged_particles', files('test_tagged_particles.cpp'), dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_tagged_particles', exe, env: test_env)
+tests += exe
+
 # The raster particles' scene test helpers: the jittered render-pixel mapping and the silhouette sharpening (self-contained).
 exe = executable('test_raster_particle_edge',  files('test_raster_particle_edge.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_raster_particle_edge', exe, env: test_env)
+tests += exe
+
+# The sparse rendering activity test: the share of active pixels against the rate the brightness is corrected with (self-contained).
+exe = executable('test_sparse_activity',  files('test_sparse_activity.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_sparse_activity', exe, env: test_env)
 tests += exe
 
 # The input checks of the scene interface boundary (self-contained, no runtime link).
@@ -399,6 +459,11 @@ exe = executable('test_legacy_material_fresnel', files('test_legacy_material_fre
 test('test_legacy_material_fresnel', exe, env: test_env)
 tests += exe
 
+exe = executable('test_alpha_state', files('test_alpha_state.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_alpha_state', exe, env: test_env)
+tests += exe
+
 exe = executable('test_rendered_picture', files('test_rendered_picture.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_rendered_picture', exe, env: test_env)
@@ -407,6 +472,11 @@ tests += exe
 exe = executable('test_unordered_surface', files('test_unordered_surface.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_unordered_surface', exe, env: test_env)
+tests += exe
+
+exe = executable('test_legacy_material_protocol', files('test_legacy_material_protocol.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_legacy_material_protocol', exe, env: test_env)
 tests += exe
 
 exe = executable('test_grazing_follows_f0', files('test_grazing_follows_f0.cpp'),
@@ -447,6 +517,11 @@ tests += exe
 exe = executable('test_bsdf_fuzz', files('test_bsdf_fuzz.cpp'),
   include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_bsdf_fuzz', exe, env: test_env)
+tests += exe
+
+exe = executable('test_terrain_layers_entry', files('test_terrain_layers_entry.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_terrain_layers_entry', exe, env: test_env)
 tests += exe
 
 exe = executable('test_bsdf_thin_film', files('test_bsdf_thin_film.cpp'),
@@ -500,10 +575,7 @@ exe = executable('test_image_clipboard',  files('test_image_clipboard.cpp'),  de
 test('test_image_clipboard', exe, env: test_env)
 tests += exe
 
-# The formats the terrain baker reads sRGB replacement textures with.
-tests += exe
-
-# The format of a replacement texture before its image is loaded, and those the terrain baker reads sRGB textures with.
+# The format of a replacement texture before its image is loaded, and the formats the terrain baker reads sRGB textures with.
 exe = executable('test_texture_srgb_formats', files('test_texture_srgb_formats.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_texture_srgb_formats', exe, env: test_env)
@@ -515,10 +587,50 @@ exe = executable('test_anticulling_game_frustum', files('test_anticulling_game_f
 test('test_anticulling_game_frustum', exe, env: test_env)
 tests += exe
 
+# A scope that throws takes back what it registered (self-contained, no runtime link).
+exe = executable('test_util_rollback',  files('test_util_rollback.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_util_rollback', exe, env: test_env)
+tests += exe
+
+exe = executable('test_memory_shortage',  files('test_memory_shortage.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_memory_shortage', exe, env: test_env)
+tests += exe
+
+# The rules of the memory report and of the reference count warning (self-contained, no runtime link).
+exe = executable('test_memory_watch',  files('test_memory_watch.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_memory_watch', exe, env: test_env)
+tests += exe
+
+# What may go of the things that are only out of view, and when (self-contained, no runtime link).
+exe = executable('test_out_of_view_rules',  files('test_out_of_view_rules.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_out_of_view_rules', exe, env: test_env)
+tests += exe
+
+# Each reader of the changed API assets sees every change once (self-contained, no runtime link).
+exe = executable('test_changed_assets',  files('test_changed_assets.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_changed_assets', exe, env: test_env)
+tests += exe
+
+# When Remix lets go of the textures it makes out of game textures (self-contained, no runtime link).
+exe = executable('test_derived_texture_cache',  files('test_derived_texture_cache.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_derived_texture_cache', exe, env: test_env)
+tests += exe
+
+# The table that gives materials, textures and samplers their index (self-contained, no runtime link).
+exe = executable('test_sparse_unique_cache',  files('test_sparse_unique_cache.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_sparse_unique_cache', exe, env: test_env)
+tests += exe
+
 # A replacement instance's lifetime: marked seen in the frame of its draw, anti-culling exemptions.
 exe = executable('test_replacement_instance_lifetime', files('test_replacement_instance_lifetime.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_replacement_instance_lifetime', exe, env: test_env)
+tests += exe
+
+# The replacement switches rebuild the objects the scene keeps between frames.
+exe = executable('test_replacement_switches', files('test_replacement_switches.cpp'),
+  include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_replacement_switches', exe, env: test_env)
 tests += exe
 
 # The RayQuery G-buffer slim variant coverage over every feature combination (self-contained, no runtime link).
@@ -529,6 +641,7 @@ tests += exe
 # The software opacity micromap gating rules (self-contained, no runtime link).
 exe = executable('test_software_omm',  files('test_software_omm.cpp'), include_directories : test_include_path, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_software_omm', exe, env: test_env)
+tests += exe
 # The Remix API struct discovery tables and the ignored-struct log (self-contained, no runtime link).
 exe = executable('test_remix_api_discovery', files('test_remix_api_discovery.cpp'), include_directories : remix_api_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_remix_api_discovery', exe, env: test_env)
@@ -622,6 +735,27 @@ tests += exe
 # The surface tables kept per run of slots, against tables with one entry per slot (self-contained, no runtime link).
 exe = executable('test_slot_ranges', files('test_slot_ranges.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_slot_ranges', exe, env: test_env)
+tests += exe
+
+# The numbers, colors and boxes of the ray views (self-contained, no runtime link).
+exe = executable('test_ray_views', files('test_ray_views.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_ray_views', exe, env: test_env)
+tests += exe
+
+# How a slow frame is cut into parts for the log (self-contained, no runtime link).
+exe = executable('test_frame_time', files('test_frame_time.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_frame_time', exe, env: test_env)
+tests += exe
+
+# The culling distances of a point instancer (self-contained, no runtime link).
+exe = executable('test_point_instancer_distances', files('test_point_instancer_distances.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_point_instancer_distances', exe, env: test_env)
+tests += exe
+
+# The render origin's declarations, shifts and rebasing (self-contained, no runtime link).
+exe = executable('test_render_origin', files('test_render_origin.cpp', '../../../src/dxvk/rtx_render/rtx_render_origin.cpp'),
+  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_render_origin', exe, env: test_env)
 tests += exe
 
 alias_target('unit_tests', tests)

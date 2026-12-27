@@ -29,9 +29,11 @@
 #include "rtx/utility/froxel.slangh"
 #include "rtx/utility/gbuffer_helpers.slangh"
 #include "rtx/utility/debug_view_helpers.slangh"
+#include "rtx/utility/render_origin.slangh"
 #include "rtx/algorithm/sky_provider.slangh"
 #include "rtx/concept/camera/camera.slangh"
 #include "rtx/concept/ray/ray.slangh"
+#include "rtx/concept/lens/lens.slangh"
 #include "rtx/concept/surface/surface.slangh"
 #include "rtx/concept/surface_material/surface_material.slangh"
 #include "rtx/concept/surface_material/opaque_surface_material_interaction.slangh"
@@ -140,18 +142,100 @@ GeometryResolverState geometryResolverStateCreateEmpty(u16vec2 pixelCoordinate)
   return geometryResolverState;
 }
 
-vec2 calcMotionVectorForRayMiss(const uvec2 pixelCoordinate)
+// Returns the value of PrimaryDisocclusionThresholdMix that makes DLSS-RR discard a pixel's history.
+// Without DLSS-RR it selects the alternate disocclusion threshold.
+float geometryResolverDisocclusionDiscardValue()
+{
+  // Set value of 10000.f that forces RR to discard history.
+  // Set the log value of 10000.f since RR uses log scale. RR prepass will revert the log operation after blurring the values.
+  const float kDLSSRRDisocclusionThresholdValue =
+    cb.setLogValueForDisocclusionMaskForDLSSRR
+    ? 9.2103403719762 // == log(10000.f)
+    : 10000.f;
+
+  return
+    GBUFFER_FEATURE_DLSSRR && cb.enableDLSSRR
+      ? kDLSSRRDisocclusionThresholdValue
+      : 1.f;
+}
+
+// Lens history discards are written only for DLSS-RR, the one denoiser with a per-pixel discard input.
+bool geometryResolverLensHistoryDiscardActive()
+{
+  return GBUFFER_FEATURE_DLSSRR && cb.enableDLSSRR;
+}
+
+// Replaces the virtual motion of a hit seen through a lens with the motion through the previous frame's lens,
+// so the previous virtual position projects to the previous pixel (documentation/Lens.md, section Motion).
+// Returns true for lens pixels.
+// Sets historyDiscard when the pixel's history is from the other side of a lens rim.
+bool geometryResolverLensReprojectHit(
+  uvec2 pixelCoordinate, Ray originalCameraRay, float depthHitDistance, vec3 virtualHitPosition,
+  inout vec3 virtualMotion, out bool historyDiscard)
+{
+  historyDiscard = false;
+
+  const uint lensSlot = lensSlotAtPixel(ivec2(pixelCoordinate), false);
+
+  if (lensSlot == kLensSlotInvalid)
+  {
+    if (lensAnyPreviousActive())
+    {
+      const vec3 previousEyeVector = virtualHitPosition + virtualMotion - cameraGetPreviousWorldPosition(cb.camera);
+      historyDiscard = lensPreviousDirectionInsideAnyLens(normalize(previousEyeVector));
+    }
+
+    return false;
+  }
+
+  const LensPrimaryRay lensRay = lensCreatePrimaryRayForSlot(lensSlot, originalCameraRay.origin, originalCameraRay.direction);
+  const vec3 lensHitPosition = lensRay.origin + lensRay.direction * max(depthHitDistance - lensRay.eyeDistance, 0.0f);
+  const LensReprojection reprojection = lensReprojectPosition(lensSlot, lensHitPosition + virtualMotion);
+
+  virtualMotion = reprojection.previousVirtualPosition - virtualHitPosition;
+  historyDiscard = !reprojection.historyValid;
+
+  return true;
+}
+
+vec2 calcMotionVectorForRayMiss(const uvec2 pixelCoordinate, out bool lensHistoryDiscard)
 {
   // Note: Slightly incorrect to be using the current frame's camera for deriving the previous NDC values if the resolution changes between
   // frames, but this case shouldn't really be a major concern.
   const Ray previousCameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate, false);
+  vec3 previousDirection = previousCameraRay.direction;
+  lensHistoryDiscard = false;
+
+  // A miss through a lens is reprojected through the previous frame's lens.
+  const uint lensSlot = lensSlotAtPixel(ivec2(pixelCoordinate), false);
+
+  if (lensSlot != kLensSlotInvalid)
+  {
+    const LensPrimaryRay lensRay = lensCreatePrimaryRayForSlot(lensSlot, previousCameraRay.origin, previousCameraRay.direction);
+    const LensReprojection reprojection = lensReprojectDirection(lensSlot, lensRay.direction);
+
+    previousDirection = reprojection.previousEyeDirection;
+    lensHistoryDiscard = !reprojection.historyValid;
+  }
+  else
+  {
+    lensHistoryDiscard = lensPreviousDirectionInsideAnyLens(previousCameraRay.direction);
+  }
+
   // Note: 0 used for w component here to represent a pure direction quantity (as misses are purely directional).
-  vec4 prevNDC = mul(cb.camera.prevWorldToProjection, vec4(previousCameraRay.direction, 0.0f));
+  vec4 prevNDC = mul(cb.camera.prevWorldToProjection, vec4(previousDirection, 0.0f));
   prevNDC /= prevNDC.w;
 
   const vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
 
   return cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC.xy);
+}
+
+vec2 calcMotionVectorForRayMiss(const uvec2 pixelCoordinate)
+{
+  bool lensHistoryDiscard;
+
+  return calcMotionVectorForRayMiss(pixelCoordinate, lensHistoryDiscard);
 }
 
 void geometryResolverStoreDlssNrControlMask(
@@ -190,6 +274,19 @@ AlphaBlendSurface geometryResolverLoadAlphaBlendSurface(uvec2 pixelCoordinate, b
 
 // Geometry Resolver Vertex Functions
 
+// Writes the pixel's lens features while a lens needs them (documentation/Lens.md, "Vision modes and highlighting").
+void geometryResolverWriteLensFeatures(
+  uvec2 pixelCoordinate, bool isHit, bool isHighlighted, bool isHeatSource, float emissiveLuminance, vec3 normal)
+{
+  if (cb.lensFeatureMask == 0u)
+  {
+    return;
+  }
+
+  LensFeatures[pixelCoordinate] =
+    lensCreatePixelFeatures(ivec2(pixelCoordinate), isHit, isHighlighted, isHeatSource, emissiveLuminance, normal);
+}
+
 void geometryResolverOutputMiss<
   let PRIMARY_SURFACE : bool,
   let SELECTED_INTEGRATION_SURFACE : bool>(
@@ -199,10 +296,15 @@ void geometryResolverOutputMiss<
 
   if (PRIMARY_SURFACE)
   {
+    geometryResolverWriteLensFeatures(pixelCoordinate, false, false, false, 0.0f, vec3(0.0f));
+    bool lensHistoryDiscard;
     PrimaryHitDistance[pixelCoordinate] = missHitDistance;
-    PrimaryScreenSpaceMotionVector[pixelCoordinate] = calcMotionVectorForRayMiss(pixelCoordinate);
+    PrimaryScreenSpaceMotionVector[pixelCoordinate] = calcMotionVectorForRayMiss(pixelCoordinate, lensHistoryDiscard);
     PrimarySurfaceFlags[pixelCoordinate] = 0;
-    PrimaryDisocclusionThresholdMix[pixelCoordinate] = 0;
+    PrimaryDisocclusionThresholdMix[pixelCoordinate] =
+      lensHistoryDiscard && geometryResolverLensHistoryDiscardActive()
+        ? geometryResolverDisocclusionDiscardValue()
+        : 0.0f;
     PrimaryDepth[pixelCoordinate] = cb.clearColorDepth;
 
     if (cb.enableDlssNrControlMask)
@@ -306,6 +408,37 @@ float geometryResolverDepthHitDistance(float virtualHitDistance, SurfaceInteract
   return max(virtualHitDistance + surfaceInteraction.pomDepthOffset, 0.5f * virtualHitDistance);
 }
 
+// The shadow terminator offset, shortened to end in front of the first surface it would pass through when
+// shadowTerminatorArgs.enableOffset is 2 (rtx.shadowTerminator.stopAtSurfaces).
+// The offset moves the start of the shadow rays off the triangle. In the corner of a room it can carry it through the
+// wall, and the sky behind the wall then lights the corner. Cutouts count as solid: a shorter offset only brings back a
+// facet's own shadow, a longer one lets light in.
+float geometryResolverClearTerminatorOffset(SurfaceInteraction surfaceInteraction)
+{
+  const float terminatorOffset = surfaceInteraction.shadowTerminatorOffset;
+  // Shorter offsets than 5 mm stay as they are, which saves most of the rays.
+  if (cb.shadowTerminatorArgs.enableOffset != 2 || !(terminatorOffset > 0.005f * cb.metersToWorldUnitScale))
+  {
+    return terminatorOffset;
+  }
+
+  RayDesc rayDesc;
+  rayDesc.Origin = surfaceInteraction.position +
+    calculateRayOffset(surfaceInteraction.positionError, surfaceInteraction.geometryNormal);
+  rayDesc.Direction = surfaceInteraction.geometryNormal;
+  rayDesc.TMin = 0.0f;
+  rayDesc.TMax = terminatorOffset;
+
+  RayQuery<RAY_FLAG_FORCE_OPAQUE> rayQuery = RayQuery<RAY_FLAG_FORCE_OPAQUE>();
+  rayQuery.TraceRayInline(topLevelAS, RAY_FLAG_FORCE_OPAQUE, OBJECT_MASK_OPAQUE, rayDesc);
+  while (rayQuery.Proceed())
+  {
+  }
+
+  // Half way to the surface leaves room for the ray's own start offset.
+  return rayQuery.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.5f * rayQuery.CommittedRayT() : terminatorOffset;
+}
+
 void geometryResolverOutputSurface<
   let PRIMARY_SURFACE : bool,
   let SELECTED_INTEGRATION_SURFACE : bool>(
@@ -338,9 +471,17 @@ void geometryResolverOutputSurface<
   // Output Linear View Z (Primary/secondary surface coherent)
 
   // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position
-  const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, geometryResolverDepthHitDistance(virtualHitDistance, surfaceInteraction));
+  const float depthHitDistance = geometryResolverDepthHitDistance(virtualHitDistance, surfaceInteraction);
+  const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, depthHitDistance);
   const float linearViewZ = cameraWorldPosToLinearViewZ(cb.camera, virtualHitPosition);
   float primaryDepth = 0.0f;
+
+  // Note: Virtual motion used to account for the ray traversing ray portals and through PSR interactions.
+  vec3 virtualMotion = quaternionTransformVector(accumulatedRotation, surfaceInteraction.motion, true);
+
+  bool lensHistoryDiscard;
+  const bool isLensPixel = geometryResolverLensReprojectHit(
+    pixelCoordinate, originalCameraRay, depthHitDistance, virtualHitPosition, virtualMotion, lensHistoryDiscard);
 
   if (PRIMARY_SURFACE)
   {
@@ -354,19 +495,11 @@ void geometryResolverOutputSurface<
     imageStore(PrimaryLinearViewZ, pixelCoordinate, linearViewZ);
     imageStore(PrimaryHitDistance, pixelCoordinate, virtualHitDistance);
 
-    // Set value of 10000.f that forces RR to discard history.
-    // Set the log value of 10000.f since RR uses log scale. RR prepass will revert the log operation after blurring the values.
-    const float kDLSSRRDisocclusionThresholdValue =
-      cb.setLogValueForDisocclusionMaskForDLSSRR
-      ? 9.2103403719762 // == log(10000.f)
-      : 10000.f;
-    const float kDisocclusionThresholdValue =
-      GBUFFER_FEATURE_DLSSRR && cb.enableDLSSRR
-      ? kDLSSRRDisocclusionThresholdValue
-      : 1.f;
+    const float kDisocclusionThresholdValue = geometryResolverDisocclusionDiscardValue();
     const bool discardRRHistory =
       surface.hasMaterialChanged ||
-      (surface.isAnimatedWater && cb.invalidateHistoryForAnimatedWater);
+      (surface.isAnimatedWater && cb.invalidateHistoryForAnimatedWater) ||
+      (lensHistoryDiscard && geometryResolverLensHistoryDiscardActive());
 
     // Note: Fully use an alternate disocclusion threshold when specified, done by setting the mix value to 1.0 (this mixes
     // between the standard and alternate disocclusion threshold specified in the denoiser's settings).
@@ -386,9 +519,6 @@ void geometryResolverOutputSurface<
   // Note: Technically part of the Surface Interaction, just not something we'd want to deserialize in other passes which would mean we'd need yet
   // another structure for this. To avoid that, just output it like this for now.
 
-  // Note: Virtual motion used to account for the ray traversing ray portals and through PSR interactions.
-  const vec3 virtualMotion = quaternionTransformVector(accumulatedRotation, surfaceInteraction.motion, true);
-  
   if (PRIMARY_SURFACE)
   {
     if (cb.writePrimaryVirtualMotionVector)
@@ -404,7 +534,8 @@ void geometryResolverOutputSurface<
     // When forcing static-scene motion vectors, reproject the precise current NDC + depth into the
     // previous frame (camera motion accounted for) instead of reprojecting the imprecise absolute
     // world position (see cameraCalcStaticSceneMotionVectorPixel).
-    if (cb.forceStaticSceneMotionVectors)
+    // A lens pixel keeps its lens motion, which a camera-only reprojection cannot express.
+    if (cb.forceStaticSceneMotionVectors && !isLensPixel)
     {
       motionVectorPixel = cameraCalcStaticSceneMotionVectorPixel(cb.camera, ndc, primaryDepth);
     }
@@ -415,11 +546,15 @@ void geometryResolverOutputSurface<
     const float luminance = calcBt709Luminance(radiance);
     const bool isRadianceOutput = luminance > 0.0f;
 
+    geometryResolverWriteLensFeatures(
+      pixelCoordinate, true, surface.isHighlightHostile, surface.isHeatSource, luminance, surfaceInteraction.geometryNormal);
+
     // Write out screen-space static bit in surface flags
     MotionBlurSurfaceFlags motionBlurSurfaceFlags;
     motionBlurSurfaceFlags.isViewModel = isViewModel;
     motionBlurSurfaceFlags.isStatic = surface.isStatic;
     motionBlurSurfaceFlags.isEmissive = isRadianceOutput;
+    motionBlurSurfaceFlags.isFirstPerson = isViewModel || surface.isFirstPerson;
     motionBlurSurfaceFlagsWriteToGBuffer(motionBlurSurfaceFlags, ivec2(pixelCoordinate), PrimarySurfaceFlags);
   }
   else if (cb.writeSecondaryDenoisingGuides)
@@ -463,7 +598,7 @@ void geometryResolverOutputSurface<
   {
     if (PRIMARY_SURFACE || SELECTED_INTEGRATION_SURFACE)
     {
-      SharedTerminatorFix[pixelCoordinate] = surfaceInteraction.shadowTerminatorOffset;
+      SharedTerminatorFix[pixelCoordinate] = geometryResolverClearTerminatorOffset(surfaceInteraction);
     }
   }
 
@@ -596,7 +731,8 @@ void geometryResolverDLSSRROutputSurface(
   const Ray originalCameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate, false);
 
   // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position
-  const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, geometryResolverDepthHitDistance(virtualHitDistance, surfaceInteraction));
+  const float depthHitDistance = geometryResolverDepthHitDistance(virtualHitDistance, surfaceInteraction);
+  const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, depthHitDistance);
   const float linearViewZ = cameraWorldPosToLinearViewZ(cb.camera, virtualHitPosition);
 
   const float4 projectionSpacePosition = mul(cb.camera.worldToProjectionJittered, float4(virtualHitPosition, 1.f));
@@ -608,14 +744,18 @@ void geometryResolverDLSSRROutputSurface(
   // another structure for this. To avoid that, just output it like this for now.
 
   // Note: Virtual motion used to account for the ray traversing ray portals and through PSR interactions.
-  const vec3 virtualMotion = quaternionTransformVector(accumulatedRotation, surfaceInteraction.motion, true);
-  
+  vec3 virtualMotion = quaternionTransformVector(accumulatedRotation, surfaceInteraction.motion, true);
+
+  bool lensHistoryDiscard;
+  const bool isLensPixel = geometryResolverLensReprojectHit(
+    pixelCoordinate, originalCameraRay, depthHitDistance, virtualHitPosition, virtualMotion, lensHistoryDiscard);
+
   const vec2 prevNDC = cameraWorldPosToPrevNDC(cb.camera, virtualHitPosition + virtualMotion);
 
   vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
   vec2 motionVectorPixel = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);
 
-  if (cb.forceStaticSceneMotionVectors)
+  if (cb.forceStaticSceneMotionVectors && !isLensPixel)
   {
     motionVectorPixel = cameraCalcStaticSceneMotionVectorPixel(cb.camera, ndc, depth);
   }
@@ -1448,8 +1588,9 @@ void geometryResolverVertexOutputDebugView(
     storeInDebugView(pixelCoordinate, vec3(relativePosition > cb.debugKnob.xyz * 0.5f));
     break;
   case DEBUG_VIEW_NRC_IS_OUTSIDE_SCENE_AABB:
-    bool isOutsideAabb = any(surfaceInteraction.position < cb.nrcArgs.sceneBoundsMin)
-                      || any(surfaceInteraction.position > cb.nrcArgs.sceneBoundsMax);
+    const vec3 cachePosition = renderToCachePosition(surfaceInteraction.position);
+    bool isOutsideAabb = any(cachePosition < cb.nrcArgs.sceneBoundsMin)
+                      || any(cachePosition > cb.nrcArgs.sceneBoundsMax);
       accumulateInDebugViewMax(pixelCoordinate, vec4(isOutsideAabb, 0, 0, 0));
     break;
   case DEBUG_VIEW_IS_THIN_OPAQUE:
@@ -2035,10 +2176,13 @@ void geometryResolverVertex(
   // Note: Done before resolveVertex so attenuation from unordered objects
   // between the origin and the hit point can be accumulated in advance.
 
+  // Lens pixels have a narrower ray cone, so texture filtering picks the finer mips that magnification needs.
+  const float primarySpreadAngle = lensPrimarySpreadAngle(ivec2(geometryResolverState.pixelCoordinate), cb.screenSpacePixelSpreadHalfAngle);
+
   Ray unorderedResolveRay;
   unorderedResolveRay.origin = geometryResolverState.origin;
   unorderedResolveRay.coneRadius = geometryResolverState.coneRadius;
-  unorderedResolveRay.spreadAngle = cb.screenSpacePixelSpreadHalfAngle;
+  unorderedResolveRay.spreadAngle = primarySpreadAngle;
   unorderedResolveRay.direction = geometryResolverState.direction;
   unorderedResolveRay.tMax = rayHitInfo.hasHit ? rayHitInfo.hitDistance * kUnorderedResolveRayLengthening : floatMax;
 
@@ -2113,8 +2257,8 @@ void geometryResolverVertex(
     surface, surfaceInteraction,
     polymorphicSurfaceMaterialInteraction,
     radianceAttenuation, emissiveRadiance,
-    decalMemory, decalEmissiveRadiance, 
-    cb.screenSpacePixelSpreadHalfAngle,
+    decalMemory, decalEmissiveRadiance,
+    primarySpreadAngle,
     isStochasticAlphaBlend, firstRayPortal,
     geometryResolverState.pomOpaqueSurfaceEncountered,
     isRaytracedRenderTarget,
@@ -2360,13 +2504,25 @@ void geometryResolverVertex(
   const bool enablePSTR = GBUFFER_FEATURE_PSR_REPLACEMENT && cb.enablePSTR;
   // pomEnablePSR defaults to false, as PSR does not account for POM, and regular bounce rays will currently give a more accurate result.
   const bool pomEnablePSR = cb.pomEnablePSR;
+  // rtx.psrMaxDistanceMeters: hits past it get no PSR. From rtx.psrFadeStartMeters on, a falling share of the pixels
+  // keeps it, chosen anew each frame, so that its end shows no line on a water surface.
+  bool withinPsrDistance = true;
+  if (cb.psrMaxDistance > 0.0f)
+  {
+    withinPsrDistance = geometryResolverState.accumulatedHitDistance <= cb.psrMaxDistance;
+    if (withinPsrDistance && geometryResolverState.accumulatedHitDistance > cb.psrFadeStart)
+    {
+      const float psrShare = 1.0f - smoothstep(cb.psrFadeStart, cb.psrMaxDistance, geometryResolverState.accumulatedHitDistance);
+      withinPsrDistance = getNextSampleBlueNoise(randomState) < psrShare;
+    }
+  }
   // Note: Only sample from PSR if either PSRR or PSTR are enabled, the hit is not a separately traced viewmodel, and the surface does not have displacement. 
   const bool samplePSR =
     (enablePSRR || enablePSTR) &&
     !geometryResolverState.decalEncountered &&
     (pomEnablePSR || !geometryResolverState.pomOpaqueSurfaceEncountered) &&
-    // rtx.psrMaxDistanceMeters also gates the PSR prepare pass, which runs only for pixels flagged here.
-    (cb.psrMaxDistance <= 0.0f || geometryResolverState.accumulatedHitDistance <= cb.psrMaxDistance);
+    // Also gates the PSR prepare pass, which runs only for pixels flagged here.
+    withinPsrDistance;
   
   // Check if the first hit surface is eligible for PSRR or PSTR by sampling it
 
@@ -2700,7 +2856,7 @@ bool isRefractionDistorted(GeometryPSRResolverState geometryPSRResolverState, Su
   // Check if the current surface point's screen space projection position is significantly different from the pixel position.
   const uvec2 pixelCoordinate = geometryPSRResolverState.pixelCoordinate;
   vec3 virtualPosition = surfaceInteraction.position;
-  if (geometryPSRResolverState.portalSpace != PORTAL_SPACE_NONE)
+  if (geometryPSRResolverState.portalSpace != PORTAL_SPACE_NONE || lensSlotAtPixel(ivec2(pixelCoordinate), false) != kLensSlotInvalid)
   {
     const Ray originalCameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate, false);
     virtualPosition = rayEvaluate(originalCameraRay, geometryPSRResolverState.accumulatedHitDistance);
@@ -2949,7 +3105,7 @@ void geometryPSRResolverVertex(
       skyRadiance = skyProviderRadiance(ray.direction, geometryPSRResolverState.pixelCoordinate,
                                         /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
                                         NUMOS_SKY_DISKS_ALL);
-      skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u);
+      skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f);
     }
     else
     {
@@ -2985,8 +3141,9 @@ void geometryPSRResolverVertex(
     }
 
     // Output Miss
-    SharedRadianceRG[geometryPSRResolverState.pixelCoordinate] += geometryPSRResolverState.radiance.rg;
-    SharedRadianceB[geometryPSRResolverState.pixelCoordinate] += geometryPSRResolverState.radiance.b;
+    // The radiance already includes what the pixel held before this PSR ray.
+    SharedRadianceRG[geometryPSRResolverState.pixelCoordinate] = geometryPSRResolverState.radiance.rg;
+    SharedRadianceB[geometryPSRResolverState.pixelCoordinate] = geometryPSRResolverState.radiance.b;
 
     geometryResolverOutputMissDynamic(
       geometryPSRResolverState.primarySurface, geometryPSRResolverState.selectedIntegrationSurface,
@@ -3168,7 +3325,8 @@ void geometryPSRResolverVertex(
   // Replace DLSS-RR motion vectors for transparent objects if screen-space refraction error is not too large.
   // This means that we replace the motion vectors (and depth + normals) until error is too large, giving us the
   // last interaction that's usable for motion vectors.
-  if (GBUFFER_FEATURE_DLSSRR && cb.enableDLSSRR && psrType == psrTypeTransmission)
+  // Where the first surface's normals vary too much between pixels, it keeps its own guides instead.
+  if (GBUFFER_FEATURE_DLSSRR && cb.enableDLSSRR && psrType == psrTypeTransmission && !geometryPSRResolverState.keepFirstSurfaceGuides)
   {
     // Compute the pixel error compared to a direct ray from camera
     const uvec2 pixelCoordinate = geometryPSRResolverState.pixelCoordinate;
@@ -3185,8 +3343,8 @@ void geometryPSRResolverVertex(
       const Ray originalCameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate, false);
 
       // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position
-      const vec3 virtualHitPosition = rayEvaluate(originalCameraRay,
-        geometryResolverDepthHitDistance(geometryPSRResolverState.accumulatedHitDistance, surfaceInteraction));
+      const float depthHitDistance = geometryResolverDepthHitDistance(geometryPSRResolverState.accumulatedHitDistance, surfaceInteraction);
+      const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, depthHitDistance);
       const float4 projectionSpacePosition = mul(cb.camera.worldToProjectionJittered, float4(virtualHitPosition, 1.f));
       const float depth = projectionSpacePosition.z / projectionSpacePosition.w;
       imageStore(PrimaryDepthDLSSRR, pixelCoordinate, depth);
@@ -3194,13 +3352,17 @@ void geometryPSRResolverVertex(
       // Output Motion Vector (Primary/secondary surface coherent)
       // Note: Virtual motion used to account for the ray traversing ray portals and through PSR interactions.
       vec3 virtualMotion = quaternionTransformVector(geometryPSRResolverState.accumulatedRotation, surfaceInteraction.motion, true);
-      
+
+      bool lensHistoryDiscard;
+      const bool isLensPixel = geometryResolverLensReprojectHit(
+        pixelCoordinate, originalCameraRay, depthHitDistance, virtualHitPosition, virtualMotion, lensHistoryDiscard);
+
       const vec2 prevNDC = cameraWorldPosToPrevNDC(cb.camera, virtualHitPosition + virtualMotion);
 
       vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
       vec2 motionVectorPixel = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);
 
-      if (cb.forceStaticSceneMotionVectors)
+      if (cb.forceStaticSceneMotionVectors && !isLensPixel)
       {
         motionVectorPixel = cameraCalcStaticSceneMotionVectorPixel(cb.camera, ndc, depth);
       }
@@ -3251,6 +3413,24 @@ void preprocessPrimaryRayState(inout Ray originalCameraRay, inout GeometryResolv
 
   if (cb.startInMediumMaterialIndex != SURFACE_INDEX_INVALID) {
     geometryResolverState.insideMedium = true;
+  }
+
+  // A camera ray through a lens is traced from the objective along the magnified direction (documentation/Lens.md).
+  // The distance to the eyepiece starts the virtual hit distance, as the distance to a ray portal does.
+  // Lens rays skip the view model and the player model, which hold the scope itself.
+  if (lensAnyActive())
+  {
+    const LensPrimaryRay lensRay = lensCreatePrimaryRay(originalCameraRay.origin, originalCameraRay.direction);
+
+    if (lensRay.slot != kLensSlotInvalid)
+    {
+      originalCameraRay.origin = lensRay.origin;
+      originalCameraRay.direction = lensRay.direction;
+      originalCameraRay.spreadAngle /= lensRay.magnification;
+      geometryResolverState.accumulatedHitDistance = lensRay.eyeDistance;
+      geometryResolverState.directionAltered = true;
+      rayMask &= ~(OBJECT_MASK_ALL_VIEWMODEL | OBJECT_MASK_ALL_PLAYER_MODEL);
+    }
   }
 
   geometryResolverState.rayMask = rayMask;
@@ -3951,8 +4131,8 @@ vec4 geometryResolverReconstructSinglePortalAccumulatedRotation(PortalSpace2Bits
 //   radiance' = e_u + a_u * radiance, attenuation' = a_u * attenuation, the bias mask, the atmosphere foreground.
 // It runs before the decal blending, which then scales its emissive delta by the patched attenuation.
 // Emission that resolveVertex added at the hit is attenuated by the particles in front of it.
-// It is bound only on slim levels (no portals, so the camera ray is the primary ray), with PSR Prepare,
-// and without a debug view or picking.
+// It is bound only on slim levels (no portals, so the camera ray, remapped by any lens, is the primary ray),
+// with PSR Prepare, and without a debug view or picking.
 void geometryResolverApplyDeferredParticles(
   ivec2 pixelCoordinate, bool isMiss, float primaryHitDistance,
   vec3 radianceAttenuation, vec3 emissiveRadiance, float nearestContributorDistance)
@@ -4028,16 +4208,22 @@ void geometryResolverApplyUnorderedDecalsPass(ivec2 pixelCoordinate) {
   // It runs on every pixel, misses included, for particles in front of the sky.
   const PortalSpace2BitsType portalSpace = PORTAL_SPACE_NONE;
   const Ray cameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate);
-  unorderedResolveRay.origin = cameraRay.origin;
+  // A lens pixel's ray starts at the objective, and its virtual hit distance includes the distance to the eyepiece.
+  const LensPrimaryRay lensRay = lensCreatePrimaryRay(cameraRay.origin, cameraRay.direction);
+  unorderedResolveRay.origin = lensRay.origin;
   unorderedResolveRay.coneRadius = cameraRay.coneRadius;
-  unorderedResolveRay.spreadAngle = cb.screenSpacePixelSpreadHalfAngle;
-  unorderedResolveRay.direction = cameraRay.direction;
-  unorderedResolveRay.tMax = isMiss ? floatMax : primaryHitDistance * kUnorderedResolveRayLengthening;
+  unorderedResolveRay.spreadAngle = cb.screenSpacePixelSpreadHalfAngle / lensRay.magnification;
+  unorderedResolveRay.direction = lensRay.direction;
+  unorderedResolveRay.tMax = isMiss ? floatMax : max(primaryHitDistance - lensRay.eyeDistance, 0.0f) * kUnorderedResolveRayLengthening;
 
   uint8_t rayMask = OBJECT_MASK_ALL | OBJECT_MASK_VIEWMODEL | OBJECT_MASK_PLAYER_MODEL_VIRTUAL;
   if (cb.enablePlayerModelInPrimarySpace)
   {
     rayMask |= OBJECT_MASK_PLAYER_MODEL;
+  }
+  if (lensRay.slot != kLensSlotInvalid)
+  {
+    rayMask &= ~(OBJECT_MASK_ALL_VIEWMODEL | OBJECT_MASK_ALL_PLAYER_MODEL);
   }
   const uint8_t resolveMode =
     resolveModeAlteredDirectionNotify |
@@ -4068,11 +4254,21 @@ void geometryResolverApplyUnorderedDecalsPass(ivec2 pixelCoordinate) {
   unorderedResolveRay.direction = -minimalRayInteraction.viewDirection;
   unorderedResolveRay.spreadAngle = cb.screenSpacePixelSpreadHalfAngle;
   float localHitDistance = primaryHitDistance;
+
+  // A lens pixel's ray starts at the objective, and its virtual hit distance includes the distance to the eyepiece.
+  const uint lensSlot = lensSlotAtPixel(pixelCoordinate, false);
+  if (lensSlot != kLensSlotInvalid)
+  {
+    const LensPrimaryRay lensRay = lensCreatePrimaryRayForSlot(lensSlot, primaryRay.origin, primaryRay.direction);
+    localHitDistance = max(primaryHitDistance - lensRay.eyeDistance, 0.0f);
+    unorderedResolveRay.spreadAngle /= lensRay.magnification;
+  }
+
   unorderedResolveRay.origin =
-    minimalSurfaceInteraction.position - vec3(unorderedResolveRay.direction) * primaryHitDistance;
+    minimalSurfaceInteraction.position - vec3(unorderedResolveRay.direction) * localHitDistance;
   unorderedResolveRay.coneRadius = max(
     0.0f,
-    minimalRayInteraction.coneRadius - unorderedResolveRay.spreadAngle * primaryHitDistance);
+    minimalRayInteraction.coneRadius - unorderedResolveRay.spreadAngle * localHitDistance);
   geometryResolverTryReconstructSinglePortalUnorderedRay(
     primaryRay,
     minimalRayInteraction,
@@ -4242,9 +4438,9 @@ void geometryResolverApplyUnorderedDecalsPass(ivec2 pixelCoordinate) {
 static const uint kSplitCoatPsrRngOffset = 0x5350u;
 
 // Writes the kept surface of a split coat PSR pixel, its first hit without the PSR ray's lobe, to the secondary
-// images (documentation/EnergyConservingBsdf.md, "Split coat PSR"). The coherent images are written always and the
-// stochastic ones only where the kept surface is integrated, as for a secondary surface written by the PSR passes.
-void geometryResolverStoreSplitPSRKeptSurface(ivec2 pixelCoordinate, OpaqueSplitPSRSample splitPSRSample, bool psrSelected)
+// images (documentation/EnergyConservingBsdf.md, "Split coat PSR"). The stochastic images are written on every frame,
+// since a PSR ray that misses hands the frame to the kept surface after the PSR pass has replaced the first hit.
+void geometryResolverStoreSplitPSRKeptSurface(ivec2 pixelCoordinate, OpaqueSplitPSRSample splitPSRSample)
 {
   const float perceptualRoughness = PrimaryPerceptualRoughness[pixelCoordinate];
   // The base mirror goes to the PSR ray, so the kept surface has a base F0 of 0, and its denoiser roughness is the
@@ -4273,15 +4469,12 @@ void geometryResolverStoreSplitPSRKeptSurface(ivec2 pixelCoordinate, OpaqueSplit
       virtualShadingNormal * 2.0f - 1.0f, denoiserPerceptualRoughness, MATERIAL_ID_DEFAULT);
   }
 
-  if (!psrSelected)
-  {
-    // The raw cone radius, whose sign marks a stored view direction.
-    SecondaryViewDirection[pixelCoordinate] = PrimaryViewDirection[pixelCoordinate];
-    SecondaryConeRadius[pixelCoordinate] = PrimaryConeRadius[pixelCoordinate];
-    SecondaryWorldPositionWorldTriangleNormal[pixelCoordinate] = aliasedData0.PrimaryWorldPositionWorldTriangleNormal[pixelCoordinate];
-    SecondaryPositionError[pixelCoordinate] = PrimaryPositionError[pixelCoordinate];
-    SecondaryLayerSurface[pixelCoordinate] = uint2(SharedMaterialData0[pixelCoordinate], SharedSurfaceIndex[pixelCoordinate]);
-  }
+  // The raw cone radius, whose sign marks a stored view direction.
+  SecondaryViewDirection[pixelCoordinate] = PrimaryViewDirection[pixelCoordinate];
+  SecondaryConeRadius[pixelCoordinate] = PrimaryConeRadius[pixelCoordinate];
+  SecondaryWorldPositionWorldTriangleNormal[pixelCoordinate] = aliasedData0.PrimaryWorldPositionWorldTriangleNormal[pixelCoordinate];
+  SecondaryPositionError[pixelCoordinate] = PrimaryPositionError[pixelCoordinate];
+  SecondaryLayerSurface[pixelCoordinate] = uint2(SharedMaterialData0[pixelCoordinate], SharedSurfaceIndex[pixelCoordinate]);
 }
 #endif
 
@@ -4358,7 +4551,11 @@ uint geometryPSRPreparePass(ivec2 pixelCoordinate) {
   else
   {
     polymorphicSurfaceMaterialInteraction.fdata5 = 0.0f;
-    polymorphicSurfaceMaterialInteraction.idata0 = 0;
+    // A translucent surface's idata0 is its source material index and a portal's is its portal index, both from the G-buffer.
+    if (polymorphicSurfaceMaterialInteraction.type == surfaceMaterialTypeOpaque)
+    {
+      polymorphicSurfaceMaterialInteraction.idata0 = 0;
+    }
     polymorphicSurfaceMaterialInteraction.i32data0 = 0;
     polymorphicSurfaceMaterialInteraction.i32data1 = 0;
     polymorphicSurfaceMaterialInteraction.bdata1 = 0;
@@ -4491,7 +4688,7 @@ uint geometryPSRPreparePass(ivec2 pixelCoordinate) {
   // go to the layer surface image, since the PSR surface keeps the Shared images.
   if (splitPSR)
   {
-    geometryResolverStoreSplitPSRKeptSurface(pixelCoordinate, splitPSRSample, splitPSRSelected);
+    geometryResolverStoreSplitPSRKeptSurface(pixelCoordinate, splitPSRSample);
   }
 #endif
 
@@ -4686,11 +4883,11 @@ void geometryPSRResolverPass(ivec2 pixelCoordinate) {
 #if OPAQUE_MATERIAL_BSDF_LAYERS
   // The resolver writes the PSR surface's shadow terminator offset as the primary surface's. A split coat PSR pixel
   // that integrates its kept surface keeps the first hit's, which the G-buffer pass wrote.
-  const bool keepSplitTerminatorFix =
-    cb.shadowTerminatorArgs.enableOffset && !push.isTransmissionPSR &&
-    cb.opaqueMaterialArgs.enableSplitCoatPsr && geometryFlags.splitPSR && !geometryFlags.primarySelectedIntegrationSurface;
+  const bool splitReflection =
+    !push.isTransmissionPSR && cb.opaqueMaterialArgs.enableSplitCoatPsr && geometryFlags.splitPSR;
+  const bool saveSplitTerminatorFix = cb.shadowTerminatorArgs.enableOffset && splitReflection;
   float splitTerminatorFix = 0.0f;
-  if (keepSplitTerminatorFix)
+  if (saveSplitTerminatorFix)
   {
     splitTerminatorFix = SharedTerminatorFix[pixelCoordinate];
   }
@@ -4701,9 +4898,27 @@ void geometryPSRResolverPass(ivec2 pixelCoordinate) {
   geometryPSRResolver(geometryPSRResolverState);
 
 #if OPAQUE_MATERIAL_BSDF_LAYERS
-  if (keepSplitTerminatorFix)
+  // A split coat PSR ray that misses leaves nothing to integrate on the PSR surface, since its sky is already in the
+  // radiance. The kept surface is integrated instead, at pdf 1, on every frame, whichever surface the frame selected
+  // (documentation/EnergyConservingBsdf.md, "Split coat PSR").
+  // A frame that selected the PSR surface also hands its flags back to the kept surface.
+  const bool splitPSRMissed = splitReflection && PrimaryConeRadius[pixelCoordinate] == 0.0f;
+  if (saveSplitTerminatorFix && (splitPSRMissed || !geometryFlags.primarySelectedIntegrationSurface))
   {
     SharedTerminatorFix[pixelCoordinate] = splitTerminatorFix;
+  }
+
+  if (splitPSRMissed)
+  {
+    SharedIntegrationSurfacePdf[pixelCoordinate] = 1.0f;
+  }
+
+  if (splitPSRMissed && geometryFlags.primarySelectedIntegrationSurface)
+  {
+    geometryFlags = geometryFlagsReadFromGBuffer(pixelCoordinate, SharedFlags);
+    geometryFlags.primarySelectedIntegrationSurface = false;
+    geometryFlagsWriteToGBuffer(geometryFlags, pixelCoordinate, SharedFlags);
+    return;
   }
 #endif
 

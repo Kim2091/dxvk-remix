@@ -24,6 +24,7 @@
 #include "rtx/algorithm/nee_cache_light.slangh"
 #include "rtx/algorithm/nee_cache_data.h"
 #include "rtx/algorithm/rtxdi/rtxdi.slangh"
+#include "rtx/utility/render_origin.slangh"
 
 #ifdef UPDATE_NEE_CACHE
 #define NEE_CACHE_WRITE_SAMPLE 1
@@ -50,14 +51,17 @@ struct NEESample
   vec3 normal;
   vec3 radiance;
   uint triangleID;
+  // Set when the triangle only emits from the side the normal points to.
+  bool isOneSided;
 
   NeeCache_PackedSample pack()
   {
     NeeCache_PackedSample packed;
-    packed.hitGeometry.xyz = asuint(position);
+    // Stored in cache space, so a sample from before a shift of the render origin is read back at its place.
+    packed.hitGeometry.xyz = asuint(renderToCachePosition(position));
     packed.hitGeometry.w = float2x32ToSnorm2x16(sphereDirectionToSignedOctahedral(normal));
     packed.lightInfo.x = f32tof16(radiance.x) | (f32tof16(radiance.y) << 16);
-    packed.lightInfo.y = f32tof16(radiance.z);
+    packed.lightInfo.y = f32tof16(radiance.z) | (isOneSided ? (1 << 16) : 0);
     packed.lightInfo.z = asuint(pdf);
     packed.lightInfo.w = triangleID;
     return packed;
@@ -65,11 +69,12 @@ struct NEESample
 
   [mutating] void unpack(const NeeCache_PackedSample packed)
   {
-    position = asfloat(packed.hitGeometry.xyz);
+    position = cacheToRenderPosition(asfloat(packed.hitGeometry.xyz));
     normal = signedOctahedralToSphereDirection(snorm2x16ToFloat2x32(packed.hitGeometry.w));
     radiance.x = f16tof32(packed.lightInfo.x & 0xffff);
     radiance.y = f16tof32(packed.lightInfo.x >> 16);
     radiance.z = f16tof32(packed.lightInfo.y & 0xffff);
+    isOneSided = (packed.lightInfo.y & (1 << 16)) != 0;
     pdf = asfloat(packed.lightInfo.z);
     triangleID = packed.lightInfo.w;
   }
@@ -82,6 +87,7 @@ struct NEESample
     sample.radiance = float3(0.f);
     sample.pdf = 0.f;
     sample.triangleID = 0;
+    sample.isOneSided = false;
     return sample;
   }
 
@@ -704,7 +710,36 @@ struct NEECell
     lightSampleTriangle = sample.convertToLightSample();
     lightSampleTriangle.solidAnglePdf *= NEECacheUtils.calculateLightSamplingSolidAnglePDF(1.0, lightSampleTriangle.position, lightSampleTriangle.normal, position);
     triangleID = sample.triangleID;
+    if (sample.isOneSided && dot(sample.normal, position - sample.position) <= 0)
+    {
+      lightSampleTriangle.radiance = 0;
+    }
     return lightSampleTriangle;
+  }
+
+  // Returns the area PDF with which getCachedLightSample() covers a point on an emissive surface.
+  // The cached samples can be older than this frame's primitive indices, so the point is matched by its position and takes
+  // the PDF of the nearest sample.
+  // Returns 0 when no sample is near enough to belong to the same emitter. The inverse of the PDF is about the area of the
+  // emitter, and the limit is a disc of twice that area around the point.
+  float searchCachedSamplePdf(vec3 position)
+  {
+    const vec3 cachePosition = renderToCachePosition(position);
+    float nearestDistanceSquared = floatMax;
+    float nearestPdf = 0.0f;
+    for (int i = 0; i < NEE_CACHE_SAMPLES; ++i)
+    {
+      const NeeCache_PackedSample packed = NeeCacheSample[getSampleAddress(i)];
+      const vec3 offset = asfloat(packed.hitGeometry.xyz) - cachePosition;
+      const float distanceSquared = dot(offset, offset);
+      const float pdf = asfloat(packed.lightInfo.z);
+      if (pdf > 0.0f && distanceSquared < nearestDistanceSquared)
+      {
+        nearestDistanceSquared = distanceSquared;
+        nearestPdf = pdf;
+      }
+    }
+    return pi * nearestDistanceSquared * nearestPdf < 2.0f ? nearestPdf : 0.0f;
   }
 
   // This function is mainly for debug purposes. The function "getCachedLightSample()" is an optimized version for this function.
@@ -816,13 +851,16 @@ struct NEECache
 #endif
   }
 
-  static uint getSpatialHashValue(float3 position, vec3 normal, uint jitterRnd)
+  static uint getSpatialHashValue(float3 renderPosition, vec3 normal, uint jitterRnd)
   {
+    // The cells are keyed in cache space.
+    const vec3 position = renderToCachePosition(renderPosition);
+    const vec3 center = renderToCachePosition(getCenter());
     float resolution = cb.neeCacheArgs.resolution;
     float minDistance = cb.neeCacheArgs.minRange;
     int4 spatialHash = computeLogGridPos(position,
-                                    getCenter(),
-                                    max(minDistance, length(position - getCenter())),// const float distance /*Euclidean*/,
+                                    center,
+                                    max(minDistance, length(position - center)),     // const float distance /*Euclidean*/,
                                     0.0,                                             //const float base,
                                     1.0,                                             //const float baseLog,
                                     resolution,                                      //const float resolution,

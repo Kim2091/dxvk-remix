@@ -758,6 +758,144 @@ vec3 opaqueSurfaceMaterialInteractionEvalEnergyConservingDiffuse(
     (vec3(1.0f) - specularEnergy.albedo);
 }
 
+// Terrain layers (remixapi_MaterialInfoTerrainLayersEXT, documentation/SurfaceMaterialExtension.md, "Entry T").
+
+// Returns the index of the material's terrain layers entry (entry T).
+// Returns SURFACE_INDEX_INVALID when the material has none.
+uint opaqueSurfaceMaterialTerrainLayersIndex(OpaqueSurfaceMaterial opaqueSurfaceMaterial)
+{
+  const uint extensionIndex = opaqueSurfaceMaterial.subsurfaceMaterialIndex;
+  if (extensionIndex == SURFACE_INDEX_INVALID)
+  {
+    return SURFACE_INDEX_INVALID;
+  }
+  const uint flags = surfaceMaterialExtensions[extensionIndex].data[0].x & 0xFFFFu;
+  if ((flags & SURFACE_MATERIAL_EXTENSION_FLAG_TERRAIN_LAYERS) == 0)
+  {
+    return SURFACE_INDEX_INVALID;
+  }
+  return extensionIndex + ((flags & SURFACE_MATERIAL_EXTENSION_FLAG_BSDF_ENTRY) != 0 ? 2u : 1u);
+}
+
+// Decodes a layer normal map sample to a tangent-space direction.
+vec3 terrainLayersDecodeNormal(vec4 normalSample, bool rgbTangentSpace, float strength)
+{
+  if (rgbTangentSpace)
+  {
+    vec3 n = vec3(normalSample.xyz) * 2.0f - 1.0f;
+    n.xy *= strength;
+    // Block compression can push z slightly negative, so the normal is kept in the upper hemisphere.
+    n.z = abs(n.z);
+    const float len = length(n);
+    return len > 1e-5f ? n / len : vec3(0.0f, 0.0f, 1.0f);
+  }
+
+  return unsignedOctahedralToHemisphereDirection(vec2(normalSample.xy), strength);
+}
+
+// Reads a normal map alpha as gloss, the inverse of perceptual roughness, within rtx.fnvProtocol.glossRoughnessMin/Max.
+float terrainLayersGlossToRoughness(float gloss)
+{
+  return lerp(cb.opaqueMaterialArgs.glossRoughnessMin, cb.opaqueMaterialArgs.glossRoughnessMax, 1.0f - saturate(gloss));
+}
+
+// Returns the weights of the layers at the weight texture coordinate.
+void terrainLayersReadWeights(TerrainLayersMaterial terrainLayers, SurfaceInteraction weightInteraction, out vec4 w0123, out vec4 w4567)
+{
+  w0123 = vec4(0.0f);
+  w4567 = vec4(0.0f);
+  surfaceMaterialInteractionTextureReadHelper(terrainLayers.weightTextureIndex0, terrainLayers.weightSamplerIndex, weightInteraction, w0123);
+  surfaceMaterialInteractionTextureReadHelper(terrainLayers.weightTextureIndex1, terrainLayers.weightSamplerIndex, weightInteraction, w4567);
+}
+
+// The number of layers the shader blends, at most rtx.displacement.terrainMaxLayers (0 means all).
+uint terrainLayersBlendCount(TerrainLayersMaterial terrainLayers)
+{
+  const uint layerCount = min(uint(terrainLayers.layerCount), uint(TERRAIN_LAYERS_MATERIAL_MAX_LAYERS));
+  return cb.terrainMaxLayers != 0 ? min(layerCount, cb.terrainMaxLayers) : layerCount;
+}
+
+// Blends the layers at a hit:
+//   albedo = sum_i w_i * albedo_i, not renormalized, times the tint texture when there is one
+//   normal = normalize(sum_i w_i * normal_i), a layer without a normal map counting as (0, 0, 1)
+//   roughness = sum_i w_i * r_i / sum_i w_i, where r_i is the layer's gloss roughness or the material's constant
+// albedo keeps the layer textures' encoding.
+void terrainLayersBlend(
+  TerrainLayersMaterial terrainLayers,
+  uint16_t samplerIndex,
+  SurfaceInteraction surfaceInteraction,
+  float lodBias,
+  float roughnessConstant,
+  out vec3 albedo,
+  out vec3 tangentNormal,
+  out float roughness)
+{
+  SurfaceInteraction weightInteraction = surfaceInteraction;
+  const vec2 weightUvScale = vec2(terrainLayers.weightUvScaleX, terrainLayers.weightUvScaleY);
+  const vec2 weightUvOffset = vec2(terrainLayers.weightUvOffsetX, terrainLayers.weightUvOffsetY);
+  weightInteraction.textureCoordinates = surfaceInteraction.textureCoordinates * weightUvScale + weightUvOffset;
+  weightInteraction.textureGradientX = surfaceInteraction.textureGradientX * weightUvScale;
+  weightInteraction.textureGradientY = surfaceInteraction.textureGradientY * weightUvScale;
+
+  vec4 w0123;
+  vec4 w4567;
+  terrainLayersReadWeights(terrainLayers, weightInteraction, w0123, w4567);
+
+  const bool rgbNormals = (terrainLayers.flags & TERRAIN_LAYERS_MATERIAL_FLAG_NORMALS_RGB_TANGENT_SPACE) != 0;
+  const uint layerCount = terrainLayersBlendCount(terrainLayers);
+  const uint layerGlossMask = (uint(terrainLayers.flags) >> TERRAIN_LAYERS_MATERIAL_FLAG_LAYER_GLOSS_SHIFT) & 0xFFu;
+
+  vec3 blendedAlbedo = vec3(0.0f);
+  vec3 blendedNormal = vec3(0.0f);
+  float blendedRoughness = 0.0f;
+  float weightSum = 0.0f;
+
+  for (uint i = 0; i < layerCount; ++i)
+  {
+    // The & 3 keeps both operands of the select in bounds.
+    const float w = i < 4 ? w0123[i & 3] : w4567[i & 3];
+    if (w <= 0.0f)
+    {
+      continue;
+    }
+
+    vec4 layerAlbedo;
+    if (surfaceMaterialInteractionTextureReadHelper(terrainLayers.albedoTextureIndices[i], samplerIndex, surfaceInteraction, layerAlbedo, lodBias))
+    {
+      blendedAlbedo += w * layerAlbedo.rgb;
+    }
+
+    vec4 layerNormalSample;
+    vec3 layerNormal = vec3(0.0f, 0.0f, 1.0f);
+    float layerRoughness = roughnessConstant;
+    if (surfaceMaterialInteractionTextureReadHelper(terrainLayers.normalTextureIndices[i], samplerIndex, surfaceInteraction, layerNormalSample, lodBias))
+    {
+      layerNormal = terrainLayersDecodeNormal(layerNormalSample, rgbNormals, cb.opaqueMaterialArgs.normalIntensity);
+      if ((layerGlossMask & (1u << i)) != 0)
+      {
+        layerRoughness = terrainLayersGlossToRoughness(layerNormalSample.a);
+      }
+    }
+    blendedNormal += w * layerNormal;
+    blendedRoughness += w * layerRoughness;
+    weightSum += w;
+  }
+
+  roughness = weightSum > 1e-5f ? blendedRoughness / weightSum : roughnessConstant;
+
+  vec4 tintSample;
+  if (surfaceMaterialInteractionTextureReadHelper(terrainLayers.tintTextureIndex, terrainLayers.weightSamplerIndex, weightInteraction, tintSample))
+  {
+    blendedAlbedo *= tintSample.rgb;
+  }
+
+  // A layer with signed texels (a float offset layer) can take the sum below zero, and the gamma decode needs it non-negative.
+  albedo = max(blendedAlbedo, vec3(0.0f));
+
+  const float normalLength = length(blendedNormal);
+  tangentNormal = normalLength > 1e-5f ? blendedNormal / normalLength : vec3(0.0f, 0.0f, 1.0f);
+}
+
 #ifdef OPAQUE_MATERIAL_USE_POM
 // Parallax Occlusion Mapping Helper Functions
 // Define a `box` as a region in tangent space that corresponds to a pixel in a mipmap level, with min_z = 0 and max_z equal to the max height in that region.
@@ -958,6 +1096,110 @@ float pomSampleHeight(uint16_t idx, uint16_t samplerIndex, float2 texcoord)
   return 1.0f - textures[nonuniformEXT(uint(idx))].SampleLevel(samplers[nonuniformEXT(uint(samplerIndex))], texcoord, 0).r;
 }
 
+// What a POM march samples: the material's own height map, or the blended height field of its terrain layers,
+//   depth(uv) = sum_i w_i * (1 - height_i(uv).r) / sum_i w_i
+// with the layer weights of terrainLayersBlend. A layer without a height map counts as flat. The weights are read once,
+// at the texture coordinate the march starts from, since they vary over metres and a march spans centimetres.
+// The blended field has no cone or max mip chain, so it is always raymarched.
+struct PomHeightSource
+{
+  uint16_t samplerIndex;
+  uint16_t heightTextureIndex;
+  bool layered;
+  // Layered: the layers with a height map and a weight above 0.
+  uint layerMask;
+  // Layered: 1 / the sum of all layer weights, or 0 when there is none.
+  float invWeightSum;
+  uint16_t layerHeightTextureIndices[TERRAIN_LAYERS_MATERIAL_MAX_LAYERS];
+  float layerWeights[TERRAIN_LAYERS_MATERIAL_MAX_LAYERS];
+};
+
+PomHeightSource pomHeightSourceCreate(OpaqueSurfaceMaterial opaqueSurfaceMaterial, float2 texcoord)
+{
+  PomHeightSource source;
+  source.samplerIndex = opaqueSurfaceMaterial.samplerIndex;
+  source.heightTextureIndex = opaqueSurfaceMaterial.heightTextureIndex;
+  source.layered = false;
+  source.layerMask = 0u;
+  source.invWeightSum = 0.0f;
+  [unroll]
+  for (uint i = 0; i < TERRAIN_LAYERS_MATERIAL_MAX_LAYERS; ++i)
+  {
+    source.layerHeightTextureIndices[i] = BINDING_INDEX_INVALID;
+    source.layerWeights[i] = 0.0f;
+  }
+
+  const uint terrainLayersIndex = opaqueSurfaceMaterialTerrainLayersIndex(opaqueSurfaceMaterial);
+  if (terrainLayersIndex == SURFACE_INDEX_INVALID)
+  {
+    return source;
+  }
+  const TerrainLayersMaterial terrainLayers = terrainLayersMaterialCreate(surfaceMaterialExtensions[terrainLayersIndex]);
+  if ((terrainLayers.flags & TERRAIN_LAYERS_MATERIAL_FLAG_HEIGHTS) == 0)
+  {
+    return source;
+  }
+  const TerrainLayersHeightMaterial layerHeights = terrainLayersHeightMaterialCreate(surfaceMaterialExtensions[terrainLayersIndex + 1]);
+  source.layered = true;
+
+  const vec2 weightUv = texcoord * vec2(terrainLayers.weightUvScaleX, terrainLayers.weightUvScaleY) +
+                        vec2(terrainLayers.weightUvOffsetX, terrainLayers.weightUvOffsetY);
+  vec4 w0123 = vec4(0.0f);
+  vec4 w4567 = vec4(0.0f);
+  if (terrainLayers.weightTextureIndex0 != BINDING_INDEX_INVALID)
+  {
+    w0123 = textures[nonuniformEXT(uint(terrainLayers.weightTextureIndex0))].SampleLevel(
+      samplers[nonuniformEXT(uint(terrainLayers.weightSamplerIndex))], weightUv, 0);
+  }
+  if (terrainLayers.weightTextureIndex1 != BINDING_INDEX_INVALID)
+  {
+    w4567 = textures[nonuniformEXT(uint(terrainLayers.weightTextureIndex1))].SampleLevel(
+      samplers[nonuniformEXT(uint(terrainLayers.weightSamplerIndex))], weightUv, 0);
+  }
+
+  const uint layerCount = terrainLayersBlendCount(terrainLayers);
+  const uint heightMask = uint(layerHeights.layerMask);
+  float weightSum = 0.0f;
+  [unroll]
+  for (uint i = 0; i < TERRAIN_LAYERS_MATERIAL_MAX_LAYERS; ++i)
+  {
+    const float w = i < 4 ? w0123[i & 3] : w4567[i & 3];
+    if (i >= layerCount || w <= 0.0f)
+    {
+      continue;
+    }
+    weightSum += w;
+    if ((heightMask & (1u << i)) != 0)
+    {
+      source.layerMask |= 1u << i;
+      source.layerWeights[i] = w;
+      source.layerHeightTextureIndices[i] = layerHeights.heightTextureIndices[i];
+    }
+  }
+  source.invWeightSum = weightSum > 1e-5f ? 1.0f / weightSum : 0.0f;
+  return source;
+}
+
+// Returns the depth below the top of the height field: 0 at its top (white), 1 at its bottom, as pomSampleHeight does.
+float pomHeightSourceSample(PomHeightSource source, float2 texcoord)
+{
+  if (!source.layered)
+  {
+    return pomSampleHeight(source.heightTextureIndex, source.samplerIndex, texcoord);
+  }
+
+  float depth = 0.0f;
+  [unroll]
+  for (uint i = 0; i < TERRAIN_LAYERS_MATERIAL_MAX_LAYERS; ++i)
+  {
+    if ((source.layerMask & (1u << i)) != 0)
+    {
+      depth += source.layerWeights[i] * pomSampleHeight(source.layerHeightTextureIndices[i], source.samplerIndex, texcoord);
+    }
+  }
+  return depth * source.invWeightSum;
+}
+
 float2 pomGetStep(float3 direction, float layerSize, float totalHeight)
 {
   // convert tangent space direction to texcoord
@@ -981,7 +1223,9 @@ float3 pomCalculateTexcoord(
   float3 viewDir,
   inout uint iterations)
 {
-  if (cb.pomMode == DisplacementMode::SCCR) {
+  // Blended terrain layer heights, or the material's own height map.
+  const PomHeightSource heightSource = pomHeightSourceCreate(opaqueSurfaceMaterial, surfaceInteraction.textureCoordinates);
+  if (cb.pomMode == DisplacementMode::SCCR && !heightSource.layered) {
     return sccrCalculateTexcoord(opaqueSurfaceMaterial, surfaceInteraction, viewDir, iterations);
   }
   // The sign bit of displaceIn marks a height texture with a cone channel (SCCR), so its magnitude is the depth.
@@ -990,7 +1234,7 @@ float3 pomCalculateTexcoord(
   // TODO if the ray origin is below the displaceOut height, bad results happen.
   // need to account for that case.
   float3 direction = -float3(viewDir.xy, viewDir.z / totalHeight);
-  if (cb.pomMode == DisplacementMode::RaymarchPOM) {
+  if (cb.pomMode == DisplacementMode::RaymarchPOM || (heightSource.layered && cb.pomMode != DisplacementMode::Off)) {
     float numLayers = pomGetNumSamples(viewDir);
     float layerSize = rcp(numLayers);
     float2 step = pomGetStep(viewDir, layerSize, totalHeight);
@@ -998,7 +1242,7 @@ float3 pomCalculateTexcoord(
     float2 currTexcoord = surfaceInteraction.textureCoordinates;
 
     currTexcoord = currTexcoord + (step * numLayers * (1.f - neutralHeight));
-    float currHeight = pomSampleHeight(opaqueSurfaceMaterial.heightTextureIndex, opaqueSurfaceMaterial.samplerIndex, currTexcoord);
+    float currHeight = pomHeightSourceSample(heightSource, currTexcoord);
 
     // raymarch to find intersection
     float currDepth = 0.0f, prevHeight = 0.0f;
@@ -1008,7 +1252,7 @@ float3 pomCalculateTexcoord(
       iterations++;
       currTexcoord -= step;
       prevHeight = currHeight;
-      currHeight = pomSampleHeight(opaqueSurfaceMaterial.heightTextureIndex, opaqueSurfaceMaterial.samplerIndex, currTexcoord);
+      currHeight = pomHeightSourceSample(heightSource, currTexcoord);
       currDepth += layerSize;
     }
 
@@ -1041,7 +1285,9 @@ float pomSampleVisibility(
   float depthScale = 1.0f,
   float shadowFootprintUv = kSccrFullShadow)
 {
-  if (cb.pomMode == DisplacementMode::SCCR) {
+  // Blended terrain layer heights, or the material's own height map.
+  const PomHeightSource heightSource = pomHeightSourceCreate(opaqueSurfaceMaterial, texcoord);
+  if (cb.pomMode == DisplacementMode::SCCR && !heightSource.layered) {
     return sccrSampleVisibility(opaqueSurfaceMaterial, texcoord, rayDirection, depthScale, shadowFootprintUv);
   }
   // Don't actually care about neutral height here - this function just checks if a ray from a texcoord successfully exits
@@ -1050,7 +1296,7 @@ float pomSampleVisibility(
   // NOTE: pomTraceRay could be used here, but testing found it was more expensive and had worse artifacts when
   // doing visibility testing.
   float2 currTexcoord = texcoord;
-  float currHeight = pomSampleHeight(opaqueSurfaceMaterial.heightTextureIndex, opaqueSurfaceMaterial.samplerIndex, currTexcoord);
+  float currHeight = pomHeightSourceSample(heightSource, currTexcoord);
   float currDepth = currHeight;
   float numLayers = pomGetNumSamples(rayDirection);
   float layerSize = rcp(numLayers);
@@ -1060,7 +1306,7 @@ float pomSampleVisibility(
   while (currDepth > 0.0f)
   {
     currTexcoord += step;
-    currHeight = pomSampleHeight(opaqueSurfaceMaterial.heightTextureIndex, opaqueSurfaceMaterial.samplerIndex, currTexcoord);
+    currHeight = pomHeightSourceSample(heightSource, currTexcoord);
     currDepth -= layerSize;
 
     if (currHeight < currDepth)
@@ -1151,8 +1397,6 @@ SubsurfaceMaterialInteraction subsurfaceMaterialInteractionCreate(
   SubsurfaceMaterial subsurfaceMaterial,
   SurfaceInteraction surfaceInteraction,
   uint16_t samplerIndex,
-  // What the fixed function color stage multiplies the albedo by, in linear light (opaqueSurfaceMaterialCalcColorStageFilter).
-  vec3 albedoFilter,
   // True where the energy-conserving BSDF shades the material (thin-walled transmission).
   bool energyConservingBsdf)
 {
@@ -1164,7 +1408,6 @@ SubsurfaceMaterialInteraction subsurfaceMaterialInteractionCreate(
 
   bool measurementDistanceLoaded = !isDiffusionProfile ? surfaceMaterialInteractionTextureReadHelper(subsurfaceMaterial.subsurfaceThicknessTextureIndex, samplerIndex, surfaceInteraction, subsurfaceMeasurementDistance) : false;
   bool transmittanceColorLoaded = surfaceMaterialInteractionTextureReadHelper(subsurfaceMaterial.subsurfaceTransmittanceTextureIndex, samplerIndex, surfaceInteraction, transmittanceColor);
-  bool singleScatteringAlbedoLoaded = surfaceMaterialInteractionTextureReadHelper(subsurfaceMaterial.subsurfaceSingleScatteringAlbedoTextureIndex, samplerIndex, surfaceInteraction, subsurfaceSingleScatteringAlbedo);
 
   SubsurfaceMaterialInteraction subsurfaceMaterialInteraction;
 
@@ -1176,6 +1419,15 @@ SubsurfaceMaterialInteraction subsurfaceMaterialInteractionCreate(
   {
     subsurfaceMaterialInteraction.measurementDistance = subsurfaceMaterial.measurementDistance;
   }
+
+  // Thin-walled transmission (opaqueSurfaceMaterialInteractionUsesThinWalledTransmission) multiplies the constant by
+  // the texture instead of replacing it. When the texture is the albedo texture
+  // (rtx.subsurface.transmittanceFollowsAlbedo), opaqueSurfaceMaterialInteractionFinishThinWalledTransmission takes the
+  // material's final albedo instead, so the texture is not read here.
+  const bool isThinWalled = !isDiffusionProfile && energyConservingBsdf &&
+    float(subsurfaceMaterialInteraction.measurementDistance) <= THIN_WALLED_MAX_MEASUREMENT_DISTANCE;
+  const bool followsAlbedo = isThinWalled && (subsurfaceMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_TINT) != 0;
+  bool singleScatteringAlbedoLoaded = !followsAlbedo && surfaceMaterialInteractionTextureReadHelper(subsurfaceMaterial.subsurfaceSingleScatteringAlbedoTextureIndex, samplerIndex, surfaceInteraction, subsurfaceSingleScatteringAlbedo);
 
   // volumetricAttenuationCoefficient must be read behind measurementDistance, because if using sss textures, the volumetricAttenuationCoefficient need to be calculated base on measurementDistance
   if (transmittanceColorLoaded)
@@ -1209,29 +1461,10 @@ SubsurfaceMaterialInteraction subsurfaceMaterialInteractionCreate(
   }
   subsurfaceMaterialInteraction.packedTransmittanceColor = colorToR11G11B10(transmittanceColor.rgb);
 
-  // Thin-walled transmission (opaqueSurfaceMaterialInteractionUsesThinWalledTransmission) multiplies the constant by
-  // the texture instead of replacing it. When the texture is the albedo texture
-  // (rtx.subsurface.transmittanceFollowsAlbedo) it is read like the albedo.
-  const bool isThinWalled = !isDiffusionProfile && energyConservingBsdf &&
-    float(subsurfaceMaterialInteraction.measurementDistance) <= THIN_WALLED_MAX_MEASUREMENT_DISTANCE;
-
   if (singleScatteringAlbedoLoaded && isThinWalled)
   {
-    vec3 transmissionTexel = subsurfaceSingleScatteringAlbedo.rgb;
-    if ((subsurfaceMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_TINT) != 0)
-    {
-      if ((subsurfaceMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_SRGB) == 0)
-      {
-        transmissionTexel = gammaToLinear(transmissionTexel);
-      }
-      if ((subsurfaceMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAG_ALBEDO_TINT) != 0)
-      {
-        transmissionTexel *= gammaToLinear(vec3(subsurfaceMaterial.albedoTint));
-      }
-      transmissionTexel *= albedoFilter;
-    }
     subsurfaceMaterialInteraction.packedSingleScatteringAlbedo =
-      colorToR11G11B10(vec3(subsurfaceMaterial.singleScatteringAlbedo) * transmissionTexel);
+      colorToR11G11B10(vec3(subsurfaceMaterial.singleScatteringAlbedo) * subsurfaceSingleScatteringAlbedo.rgb);
   }
   else if (singleScatteringAlbedoLoaded)
   {
@@ -1550,27 +1783,6 @@ void opaqueSurfaceMaterialApplyTextureOperations(
 
   // The visibility path passes a surface without the geometry words and applies the cutout itself.
   surfaceApplyCutout(surface, surfaceInteraction, opacity);
-}
-
-// What the fixed function color stage multiplies a white albedo by, in linear light. It reads the vertex color that
-// opaqueSurfaceMaterialApplyTextureOperations normalized, so it runs after that function.
-// albedoAlreadyLinear tells whether the stage worked on linear or on gamma-encoded colors.
-vec3 opaqueSurfaceMaterialCalcColorStageFilter(Surface surface, SurfaceInteraction surfaceInteraction, bool albedoAlreadyLinear)
-{
-  const vec4 tFactor = unorm4x8ToFloat4x32(surface.tFactor).bgra;
-  const vec3 white = vec3(1.0);
-
-  vec3 filterColor = white;
-  vec3 textureArg1 = white, textureArg2 = white;
-  chooseTextureArgument(textureArg1, surface.textureColorArg1Source, white, surfaceInteraction.vertexColor.rgb, tFactor.rgb, white);
-  chooseTextureArgument(textureArg2, surface.textureColorArg2Source, white, surfaceInteraction.vertexColor.rgb, tFactor.rgb, white);
-  chooseTextureOperationColor(filterColor, surface.textureColorOperation, textureArg1, textureArg2);
-  if (surface.isTextureFactorBlend)
-  {
-    filterColor *= tFactor.rgb;
-  }
-
-  return albedoAlreadyLinear ? filterColor : gammaToLinear(filterColor);
 }
 
 // The fixed function color stage applied to the emissive color. It reads the vertex color that
@@ -2182,6 +2394,7 @@ void opaqueSurfaceMaterialApplySecondaryTexcoordLayers(
   SurfaceInteraction surfaceInteraction,
   vec4 vertexColor,
   f16mat3 worldToTangent,
+  f16mat3 tangentToWorld,
   float lodBias,
   inout vec3 normal,
   inout vec3 albedo,
@@ -2230,7 +2443,7 @@ void opaqueSurfaceMaterialApplySecondaryTexcoordLayers(
 
       const vec3 baseTangentNormal = safeNormalize(mul(worldToTangent, normal), vec3(0.0f, 0.0f, 1.0f));
       const vec3 blendedTangentNormal = normalBlendRNM(baseTangentNormal, detailTangentNormal);
-      normal = safeNormalize(mul(transpose(worldToTangent), blendedTangentNormal), normal);
+      normal = safeNormalize(mul(tangentToWorld, blendedTangentNormal), normal);
     }
   }
 
@@ -2419,6 +2632,46 @@ HexTilingBlend opaqueSurfaceMaterialReadHexTilingBlend(
 
 // Opaque Surface Material Interaction Functions
 
+// Gives thin-walled transmission's t the factors the albedo got after its texture, since the share
+// s = max(t) / max(albedo) splits the base diffuse energy by it (documentation/FoliageSystem.md, "Thin-walled
+// transmission"). adjustedUndarkenedAlbedo is the albedo before the detail layers and the coat darkening, adjusted for
+// metallic and opacity as the final albedo is.
+// With the albedo texture as the single-scattering albedo texture (SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_TINT),
+// t is the constant times the final albedo, so s is exactly the constant's largest channel for a grey constant.
+// Otherwise t takes the albedo's darkening (detail layers, coat). Without a texture t is also capped at the constant's
+// largest channel times the albedo, so dark texels keep their reflection and black ones transmit nothing.
+void opaqueSurfaceMaterialInteractionFinishThinWalledTransmission(
+  inout OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteraction, uint subsurfaceMaterialIndex,
+  vec3 adjustedUndarkenedAlbedo)
+{
+  const SubsurfaceMaterial subsurfaceMaterial = subsurfaceMaterialCreate(surfaceMaterialExtensions[subsurfaceMaterialIndex]);
+  const vec3 constant = vec3(subsurfaceMaterial.singleScatteringAlbedo);
+  const float largestConstant = max(constant.r, max(constant.g, constant.b));
+  const vec3 albedo = opaqueSurfaceMaterialInteraction.albedo;
+
+  // The packed value is t over the opacity (opaqueSurfaceMaterialInteractionGetThinWalledTransmission).
+  const float rcpOpacity = 1.0f / max(opaqueSurfaceMaterialInteraction.opacity, materialEpsilon);
+
+  vec3 transmission;
+  if ((subsurfaceMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_TINT) != 0)
+  {
+    transmission = constant * albedo * rcpOpacity;
+  }
+  else
+  {
+    const vec3 darkening = select(adjustedUndarkenedAlbedo > materialEpsilon,
+      saturate(albedo / max(adjustedUndarkenedAlbedo, materialEpsilon)), vec3(1.0f));
+    transmission = vec3(r11g11b10ToColor(opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction.packedSingleScatteringAlbedo)) *
+      darkening;
+    if (subsurfaceMaterial.subsurfaceSingleScatteringAlbedoTextureIndex == BINDING_INDEX_INVALID)
+    {
+      transmission = min(transmission, largestConstant * albedo * rcpOpacity);
+    }
+  }
+
+  opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction.packedSingleScatteringAlbedo = colorToR11G11B10(transmission);
+}
+
 // readsShaderLayers: whether the caller needs the colour, or the opacity of a decal, of a layered albedo. Rays that only ask
 // what blocks or emits light pass false, which leaves the layer code out of their kernels.
 OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
@@ -2576,6 +2829,25 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   opaqueSurfaceMaterialLoadAlbedoOpacity(opaqueSurfaceMaterial, thinFilmEnabled, albedoOpacityLoaded, albedoOpacitySample,
     albedo, opacity, thinFilmThickness);
 
+  // Terrain layers replace the albedo, the normal and the roughness. Opacity still comes from the base albedo texture.
+  const uint terrainLayersIndex = opaqueSurfaceMaterialTerrainLayersIndex(opaqueSurfaceMaterial);
+  const bool terrainLayersActive = terrainLayersIndex != SURFACE_INDEX_INVALID;
+  vec3 terrainTangentNormal = vec3(0.0f, 0.0f, 1.0f);
+  float terrainRoughness = opaqueSurfaceMaterial.roughnessConstant;
+  if (terrainLayersActive)
+  {
+    const TerrainLayersMaterial terrainLayers = terrainLayersMaterialCreate(surfaceMaterialExtensions[terrainLayersIndex]);
+    terrainLayersBlend(terrainLayers, opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, materialLodBias,
+                       opaqueSurfaceMaterial.roughnessConstant, albedo, terrainTangentNormal, terrainRoughness);
+
+    // The albedo tint of entry A applies to the blend as it does to the base texture.
+    const SubsurfaceMaterial extensionMaterial = subsurfaceMaterialCreate(surfaceMaterialExtensions[opaqueSurfaceMaterial.subsurfaceMaterialIndex]);
+    if (extensionMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAG_ALBEDO_TINT)
+    {
+      albedo *= vec3(extensionMaterial.albedoTint);
+    }
+  }
+
 #if defined(RAY_TRACING_PRIMARY_RAY)
   if (cb.debugView == DEBUG_VIEW_RAW_ALBEDO) 
   {
@@ -2626,11 +2898,41 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
   // Load Normal
 
+  // The frame normal maps are applied in. View-model surfaces apply them in the view-model camera's world (see
+  // ViewModelArgs), where the tangents are not stretched. The result returns to the main camera's world as a normal does,
+  // by the inverse transpose, so the two matrices are not each other's transpose there.
+  f16mat3 normalWorldToTangent = worldToTangent;
+  f16mat3 normalTangentToWorld = transpose(worldToTangent);
+  if (surface.isViewModel)
+  {
+    const mat3 viewModelToWorld = cb.viewModelArgs.viewModelToWorld;
+    const mat3 worldToViewModel = cb.viewModelArgs.worldToViewModel;
+
+    // The tangent keeps its direction, and the bitangent is rebuilt perpendicular to it.
+    const vec3 viewModelNormal = normalize(mul(vec3(surfaceInteraction.geometryNormal), viewModelToWorld));
+    const vec3 viewModelTangent = normalize(mul(worldToViewModel, vec3(surfaceInteraction.geometryTangent)));
+    const vec3 rawBitangent = mul(worldToViewModel, vec3(surfaceInteraction.geometryBitangent));
+    const vec3 viewModelBitangent = cross(viewModelNormal, viewModelTangent);
+    const mat3 viewModelToTangent = mat3(
+      viewModelTangent,
+      viewModelBitangent * signNotZero(dot(viewModelBitangent, rawBitangent)),
+      viewModelNormal);
+
+    normalWorldToTangent = f16mat3(mul(viewModelToTangent, transpose(viewModelToWorld)));
+    normalTangentToWorld = f16mat3(mul(transpose(worldToViewModel), transpose(viewModelToTangent)));
+  }
+
   vec3 normal = surfaceInteraction.geometryNormal;
   // Note: Defaults to 0 as this indicates no normal detail (which should be the case when a normal map is not present).
   float normalDetail = 0.0f;
 
-  if (normalLoaded)
+  if (terrainLayersActive)
+  {
+    const f16mat3 tangentToWorld = transpose(worldToTangent);
+    normal = normalize(mul(tangentToWorld, terrainTangentNormal));
+    normalDetail = 1.0f - terrainTangentNormal.z;
+  }
+  else if (normalLoaded)
   {
     vec3 tangentNormal;
 
@@ -2659,9 +2961,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       }
     }
     
-    const f16mat3 tangentToWorld = transpose(worldToTangent);
-
-    normal = normalize(mul(tangentToWorld, tangentNormal));
+    normal = normalize(mul(normalTangentToWorld, tangentNormal));
 
     // REMIX-2224: Normals blended during terrain baking using programmable shaders can sometimes end up being invalid
     // after being transformed to world space so we sanitize them here
@@ -2684,7 +2984,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       // Keep the blend of two steep samples in the upper hemisphere.
       tangentNormal2 = normalBlendRNM(tangentNormal2, tangentNormal);
       tangentNormal2 = normalize(vec3(tangentNormal2.xy, max(tangentNormal2.z, 1e-3f)));
-      normal = normalize(mul(tangentToWorld, tangentNormal2));
+      normal = normalize(mul(normalTangentToWorld, tangentNormal2));
 
     }
   }
@@ -2722,6 +3022,10 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       roughness = max(1.0f - smoothness, float(opaqueSurfaceMaterial.roughnessFloor));
     }
   }
+  else if (terrainLayersActive)
+  {
+    roughness = terrainRoughness;
+  }
 
 #if OPAQUE_MATERIAL_SHADER_LAYERS
   if (layersRelief.replaced)
@@ -2753,6 +3057,9 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   {
     metallic = metallicSample.x;
   }
+
+  // The share of a metal-from-specular texel that the gloss band turns into a non-metal.
+  float specMetalGlossDielectric = 0.0f;
 
   // NV-DXVK start: metalness from a spec/gloss map (red = gamma-encoded
   // specular level). In spec/gloss content a metal is a high specular level
@@ -2786,7 +3093,18 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       metalMask *= 1.0f - smoothstep(0.25f * albedoLumMax, albedoLumMax, calcBt709Luminance(albedo));
     }
 
-    const float specMetallic = strength * metalMask;
+    float specMetallic = strength * metalMask;
+
+    // Dirt painted only into the gloss channel of a metal (rtx.opaqueMaterial.specularMetalGlossLow/High).
+    const float glossLow = cb.opaqueMaterialArgs.specularMetalGlossLow;
+    const float glossHigh = cb.opaqueMaterialArgs.specularMetalGlossHigh;
+    if (glossHigh > glossLow && (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_SMOOTHNESS_IN_GREEN))
+    {
+      const float glossMetal = smoothstep(glossLow, glossHigh, roughnessSample.y);
+      specMetalGlossDielectric = specMetallic * (1.0f - glossMetal);
+      specMetallic *= glossMetal;
+    }
+
     if (hasTint)
     {
       albedo = lerp(albedo, gammaToLinear(saturate(spec * tint)), specMetallic);
@@ -2796,6 +3114,8 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   // NV-DXVK end
 
   metallic = saturate(metallic * cb.opaqueMaterialArgs.metallicScale + cb.opaqueMaterialArgs.metallicBias);
+  // The albedo before the detail layers and the coat darkening, for thin-walled transmission's t.
+  const vec3 undarkenedAlbedo = albedo;
 
   // The layers read with the second texture coordinate set (remixapi_MaterialInfoOpaqueDetailLayersEXT).
   if (opaqueSurfaceMaterial.subsurfaceMaterialIndex != SURFACE_INDEX_INVALID)
@@ -2805,8 +3125,8 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     if (extensionMaterial.flags & SURFACE_MATERIAL_EXTENSION_FLAGS_SECONDARY_TEXCOORD_LAYERS)
     {
       opaqueSurfaceMaterialApplySecondaryTexcoordLayers(
-        extensionMaterial, opaqueSurfaceMaterial.samplerIndex, surface, surfaceInteraction, layerVertexColor, worldToTangent,
-        materialLodBias, normal, albedo, roughness, metallic);
+        extensionMaterial, opaqueSurfaceMaterial.samplerIndex, surface, surfaceInteraction, layerVertexColor,
+        normalWorldToTangent, normalTangentToWorld, materialLodBias, normal, albedo, roughness, metallic);
     }
   }
 
@@ -2953,6 +3273,9 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
       {
         dielectricF0 *= roughnessSample.x;
       }
+
+      // The specular level of a texel the gloss band took out of the metal is the clean metal's, not the dirt's.
+      dielectricF0 = lerp(dielectricF0, vec3(0.04f), specMetalGlossDielectric);
 #if OPAQUE_MATERIAL_BSDF_LAYERS
       dielectricF0 *= coatDielectricScale;
 #endif
@@ -3054,8 +3377,13 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   opaqueSurfaceMaterialInteraction.emissiveRadiance = emissiveRadiance;
 
   opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction =
-    subSurfaceMaterialReadHelper(opaqueSurfaceMaterial.subsurfaceMaterialIndex, surfaceInteraction, opaqueSurfaceMaterial.samplerIndex,
-      opaqueSurfaceMaterialCalcColorStageFilter(surface, surfaceInteraction, albedoAlreadyLinear));
+    subSurfaceMaterialReadHelper(opaqueSurfaceMaterial.subsurfaceMaterialIndex, surfaceInteraction, opaqueSurfaceMaterial.samplerIndex);
+  if (opaqueSurfaceMaterialInteractionUsesThinWalledTransmission(opaqueSurfaceMaterialInteraction))
+  {
+    opaqueSurfaceMaterialInteractionFinishThinWalledTransmission(
+      opaqueSurfaceMaterialInteraction, opaqueSurfaceMaterial.subsurfaceMaterialIndex,
+      albedoToAdjustedAlbedo(undarkenedAlbedo, metallic, opacity));
+  }
   opaqueSurfaceMaterialInteraction.dlssControlMask = opaqueSurfaceMaterial.dlssControlMask;
 
   // For an eye, load a secondary texture (iris) and blend on top of primary texture (whites)
@@ -3184,6 +3512,15 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   return opaqueSurfaceMaterialInteraction;
 }
 
+// Whether light sampling evaluates the legacy Lambert model of a thin-opaque material as indirect rays sample it: half
+// of the diffuse reflection, and the other half of the albedo transmitted (rtx.subsurface.matchThinOpaqueLighting).
+// Callers test the thin-walled transmission of the energy-conserving BSDF first.
+bool opaqueSurfaceMaterialInteractionMatchesLambertTransmission(OpaqueSurfaceMaterialInteraction material)
+{
+  return cb.opaqueMaterialArgs.matchThinOpaqueLighting &&
+    isThinOpaqueSubsurfaceMaterial(material) &&
+    float(material.subsurfaceMaterialInteraction.measurementDistance) <= THIN_WALLED_MAX_MEASUREMENT_DISTANCE;
+}
 // The thin-walled diffuse transmission of the energy-conserving BSDF (documentation/FoliageSystem.md, "Thin-walled
 // transmission"). It applies to thin-opaque materials at or below the Lambert distance. Above it, and in legacy
 // shading, the thin-opaque lobe keeps its Lambert and Hanrahan models.
@@ -3194,8 +3531,7 @@ bool opaqueSurfaceMaterialInteractionUsesThinWalledTransmission(OpaqueSurfaceMat
     opaqueSurfaceMaterialInteractionUsesEnergyConservingBsdf(material);
 }
 
-// The transmission albedo t: the single-scattering albedo as subsurfaceMaterialInteractionCreate read it, times the
-// opacity as for the albedo.
+// The transmission albedo t: the packed single-scattering albedo, times the opacity as for the albedo.
 vec3 opaqueSurfaceMaterialInteractionGetThinWalledTransmission(OpaqueSurfaceMaterialInteraction material)
 {
   return vec3(r11g11b10ToColor(material.subsurfaceMaterialInteraction.packedSingleScatteringAlbedo)) * material.opacity;
@@ -4765,13 +5101,18 @@ SurfaceMaterialInteractionSplitWeight opaqueSurfaceMaterialInteractionCalcApprox
   {
     diffuseTransmissionWeight = subsurfaceMaterial.singleScatteringAlbedo;
   }
+  float diffuseReflectionScale = 1.0f;
   // Thin-walled transmission: t on the far side, and 1 - s of the albedo on the near side, as it is shaded.
-  float thinWalledReflectionScale = 1.0f;
   if (opaqueSurfaceMaterialInteractionUsesThinWalledTransmission(opaqueSurfaceMaterialInteraction))
   {
     diffuseTransmissionWeight = opaqueSurfaceMaterialInteractionGetThinWalledTransmission(opaqueSurfaceMaterialInteraction);
-    thinWalledReflectionScale =
+    diffuseReflectionScale =
       1.0f - opaqueSurfaceMaterialInteractionCalcThinWalledShare(opaqueSurfaceMaterialInteraction, diffuseTransmissionWeight);
+  }
+  else if (opaqueSurfaceMaterialInteractionMatchesLambertTransmission(opaqueSurfaceMaterialInteraction))
+  {
+    diffuseTransmissionWeight = opaqueSurfaceMaterialInteraction.albedo * 0.5f;
+    diffuseReflectionScale = 0.5f;
   }
 
   if (normalDotOutputDirection < 0.0f || normalDotInputDirection < 0.0f)
@@ -4816,10 +5157,8 @@ SurfaceMaterialInteractionSplitWeight opaqueSurfaceMaterialInteractionCalcApprox
   const float normalDistributionFunction = evalGGXNormalDistributionIsotropic(opaqueSurfaceMaterialInteraction.isotropicRoughness, normalDotMicrofacetNormal);
   // Note: Actual shadowing/masking (G) function omitted from visibility calculation for a cheaper approximation.
   const float visibility = safePositiveDivide(float(1), float(4) * normalDotInputDirection * normalDotOutputDirection, materialEpsilon);
-  vec3 diffuseReflectionWeight = opaqueSurfaceMaterialInteraction.albedo;
+  vec3 diffuseReflectionWeight = opaqueSurfaceMaterialInteraction.albedo * diffuseReflectionScale;
   vec3 specularReflectionWeight = min(normalDistributionFunction * visibility * fresnel, vec3(float16Max));
-
-  diffuseReflectionWeight *= thinWalledReflectionScale;
 
 #if OPAQUE_MATERIAL_BSDF_LAYERS
   // The OpenPBR coat, with the same approximations: the base gets what the coat lets through, and the coat lobe adds to
@@ -4912,11 +5251,27 @@ SurfaceMaterialInteractionSplitWeight opaqueSurfaceMaterialInteractionCalcProjec
   const bool isThinOpaqueSubsurface = isThinOpaqueSubsurfaceMaterial(opaqueSurfaceMaterialInteraction);
 
   vec3 diffuseTransmissionWeight = vec3(0.0f, 0.0f, 0.0f);
+  float diffuseReflectionScale = 1.0f;
   if (opaqueSurfaceMaterialInteractionUsesThinWalledTransmission(opaqueSurfaceMaterialInteraction))
   {
     diffuseTransmissionWeight = opaqueSurfaceMaterialInteractionEvalThinWalledTransmission(
       opaqueSurfaceMaterialInteraction, opaqueSurfaceMaterialInteraction.baseReflectivity,
       normalDotOutputDirection, transmissionNormalDotInputDirection);
+  }
+  else if (opaqueSurfaceMaterialInteractionMatchesLambertTransmission(opaqueSurfaceMaterialInteraction))
+  {
+    // The same terms as opaqueSurfaceMaterialInteractionCalcDiffuseTransmissionSample and the halved reflection of
+    // opaqueSurfaceMaterialInteractionCalcDiffuseReflectionSample.
+    diffuseReflectionScale = 0.5f;
+
+    if (normalDotOutputDirection > 0.0f && transmissionNormalDotInputDirection > 0.0f)
+    {
+      const vec3 transmissionFresnel = vec3(1.0f) - evalOpaqueSchlickFresnel(
+        opaqueSurfaceMaterialInteraction.baseReflectivity, normalDotOutputDirection,
+        opaqueSurfaceMaterialInteractionGetFresnelGrazing(opaqueSurfaceMaterialInteraction));
+
+      diffuseTransmissionWeight = transmissionFresnel * opaqueSurfaceMaterialInteraction.albedo * rcp(twoPi);
+    }
   }
   else if (isThinOpaqueSubsurface && normalDotOutputDirection > 0.0f) {
     diffuseTransmissionWeight = evalHanrahanSingleScatteringDiffuseTransmission(
@@ -5051,6 +5406,8 @@ SurfaceMaterialInteractionSplitWeight opaqueSurfaceMaterialInteractionCalcProjec
       normalDotOutputDirection, normalDotMicrofacetNormal);
     specularReflectionWeight = min(finalFresnel * normalDistributionFunction * visibility, vec3(float16Max));
   }
+
+  diffuseReflectionWeight *= diffuseReflectionScale;
 
 #if OPAQUE_MATERIAL_BSDF_LAYERS
   // The legacy clear coat's GGX lobe over the base lobes, which keep the light that crosses the coat both ways.
