@@ -4877,6 +4877,12 @@ namespace dxvk {
     if (unlikely(pResource->GetLocked(Subresource)))
       return D3DERR_INVALIDCALL;
 
+    // The bytes are not in the format the game sees. Direct3D 9 does not lock such a target either.
+    if (unlikely(pResource->HasHighRangeImage())) {
+      ONCE(Logger::warn("D3D9DeviceEx::LockImage: a render target with a high range image cannot be locked"));
+      return D3DERR_INVALIDCALL;
+    }
+
     if (unlikely((Flags & (D3DLOCK_DISCARD | D3DLOCK_READONLY)) == (D3DLOCK_DISCARD | D3DLOCK_READONLY)))
       return D3DERR_INVALIDCALL;
 
@@ -6436,6 +6442,10 @@ namespace dxvk {
 
     for (uint32_t i : bit::BitMask(m_boundRTs)) {
       const DxvkImageCreateInfo& rtImageInfo = m_state.renderTargets[i]->GetCommonTexture()->GetImage()->info();
+
+      if (unlikely(srgb && m_state.renderTargets[i]->GetCommonTexture()->HasHighRangeImage())) {
+        ONCE(Logger::warn("D3D9DeviceEx::BindFramebuffer: a render target with a high range image is written without the sRGB conversion the game asks for"));
+      }
 
       if (likely(sampleCount == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM))
         sampleCount = rtImageInfo.sampleCount;
