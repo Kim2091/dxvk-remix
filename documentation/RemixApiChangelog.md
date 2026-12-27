@@ -119,6 +119,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `remixapi_DestroyConfigLayer` and `remixapi_GetConfigValue`. No interface or header change.
   See `docs/RemixApi.md`, "Updates and config layers through the bridge".
 
+- 2026-12-26: version 1.22.0, the falloff of a light. The flat struct
+  `remixapi_LightInfoFalloffEXT` (`REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT` = 0x4E561011),
+  chained on a sphere light: a `reach` at which its light ends, and a `nearLightLimit` of its
+  own for the surfaces right next to it. `QueryStructSupport` reports revision 1 on both light
+  functions. The 32-bit bridge does not carry it yet. `remix.h` has
+  `remix::LightInfoFalloffEXT`. See `docs/RemixApi.md`, "Falloff of a light".
 - 2026-12-26: version 1.22.0, cover layers. The flat struct `remixapi_MaterialInfoCoverEXT`
   (`REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT` = 0x4E561010), chained on an opaque
   material: snow, moss, dust or sand that lies where the surface faces up, with textures

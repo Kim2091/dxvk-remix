@@ -87,7 +87,7 @@ What each minor added (details in [RemixApi.md](RemixApi.md) and `documentation/
 | 1.19 | none | `remixapi_LightInfoIndirectEXT` (a light's bounce light factor) |
 | 1.20 | none | none; the named export `remixapi_GetMemoryReport` with `remixapi_MemoryReport` |
 | 1.21 | none | `remixapi_MaterialInfoTerrainLayersEXT`, `remixapi_CameraInfoLensEXT`, `REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK` |
-| 1.22 | none | `remixapi_MaterialInfoCoverEXT` |
+| 1.22 | none | `remixapi_MaterialInfoCoverEXT`, `remixapi_LightInfoFalloffEXT` |
 
 **Reserved sType `0x4E561005`.** Layered materials (`remixapi_MaterialInfoLayersEXT`, a per-hit blend of up to four
 albedo, normal and roughness layers) were planned for 1.7 and are deferred to a later API version. The value is

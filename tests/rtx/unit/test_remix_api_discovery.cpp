@@ -381,6 +381,14 @@ namespace {
           "only lights read the light gobo");
     check(bridgeStructRevision(REMIXAPI_FUNCTION_CREATE_LIGHT, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_GOBO_EXT) == 0,
           "the bridge does not forward the light gobo");
+    // The falloff of lights (1.22).
+    check(isFlatStruct(REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) &&
+          runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_LIGHT, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) == 1 &&
+          runtimeStructRevision(REMIXAPI_FUNCTION_UPDATE_LIGHT_DEFINITION, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) == 1 &&
+          runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) == 0,
+          "only the light functions read a falloff");
+    check(bridgeStructRevision(REMIXAPI_FUNCTION_CREATE_LIGHT, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT) == 0,
+          "the bridge does not forward the falloff");
     // Material covers (1.22).
     check(isFlatStruct(REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT), "the cover is a flat struct");
     check(runtimeStructRevision(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT) == 1 &&

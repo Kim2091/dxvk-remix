@@ -289,6 +289,13 @@ RTXDI ranks its light candidates without a shadow test, so a sun that is blocked
 - Measured: a lamp-lit room at the Medium preset, option off, on, and the light BVH: mean brightness 24.5, 27.4, 27.9; change from frame to frame (p99) 1.7, 1.0, 1.0.
 - Commits: 1954ee1e7e7.
 
+### Lamps with a reach (Remix API 1.22)
+The lamps of many games end at a radius. A traced light falls off with the distance and never ends, so a hall full of lamps adds up to far more light than the game shows. A host can now give a sphere light the distance at which its light is gone. The light fades out softly towards it, and a light out of reach takes no samples from others. The same struct raises the limit of `rtx.hostCalibration.nearLightLimit` for one light, so a large fire may shine brighter on its surroundings than a candle.
+- API: `remixapi_LightInfoFalloffEXT` (`0x4E561011`), no new interface slot. A light without the struct is unchanged.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
 ### A lamp can be kept from burning out what is right next to it
 A game's lamp shines from a point in the air and never gives more than its own level. A light moved to the tip of a flame gives its candle, hearth or wall a hundred times that. The new option is the most a single sphere light gives a surface: its falloff goes from 1 / d^2 to 1 / (d^2 + s^2), with s from the light's own strength, so light further away hardly changes. It holds for surfaces, reflections of the light and fog alike. Lights with a projected image are left out.
 - Options: added `rtx.hostCalibration.nearLightLimit` (default 0 = off), in the photometer's section of the developer menu.

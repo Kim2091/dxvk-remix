@@ -1612,6 +1612,11 @@ namespace {
             return {};
           }
         }
+        if (const remixapi_LightInfoFalloffEXT* falloff = remix_light::findFalloff(info.pNext)) {
+          if (!remix_light::applyFalloff(*light, *falloff)) {
+            return {};
+          }
+        }
       }
       return light;
     }

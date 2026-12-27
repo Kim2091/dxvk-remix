@@ -47,6 +47,8 @@ A starting value can come from physical units. One runtime light unit with the N
 
 A light at the tip of a flame can burn out the candle, the hearth or the wall right beside it. `rtx.hostCalibration.nearLightLimit` is the most one sphere light gives a surface, in the game's light units. Light further away hardly changes. 0, the default, is the physical falloff.
 
+A physical light never ends, but the lamps of many games do: past a radius of their own they give nothing. A Remix API host can give a sphere light such an end with `remixapi_LightInfoFalloffEXT::reach`, and raise the near light limit for a single strong light, such as a large fire, in the same struct. See [RemixApi.md](../docs/RemixApi.md).
+
 ## On and off
 
 The lamp colour decides the light every frame, so a dimmed lamp gives a dimmer light. A lamp whose colour is zero has no light. Lights are sent each frame, as a game sends its own lights. The runtime keeps a game light that stood still after the game stops sending it, so a lamp the game does not draw, for example because it is out of view, keeps lighting the room.

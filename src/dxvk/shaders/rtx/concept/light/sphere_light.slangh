@@ -23,6 +23,12 @@
 
 // Sphere Light Helper Functions
 
+// Returns the share of the light that is left at a squared distance from a light with a reach: 1 near the light, 0 from the reach on.
+float sphereLightCalcReachWindow(SphereLight sphereLight, float lightDistance2)
+{
+  return square(saturate(1.0f - square(lightDistance2 * sphereLight.inverseReach2)));
+}
+
 // Note: Light vector information outputted to allow for no duplicate math for visibility weighting.
 float sphereLightCalcPositionalWeight(SphereLight sphereLight, vec3 position, inout vec3 lightVector)
 {
@@ -31,7 +37,7 @@ float sphereLightCalcPositionalWeight(SphereLight sphereLight, vec3 position, in
   const float lightDistance2 = squareLength(lightVector);
 
   // Note: Treat the light as a point light and get the incoming luminance to the viewer
-  return safePositiveDivide(
+  return sphereLightCalcReachWindow(sphereLight, lightDistance2) * safePositiveDivide(
     calcBt709Luminance(sphereLightCalcPower(sphereLight) / (4.0f * pi)),
     lightDistance2 + sphereLight.nearSoftening2,
     lightWeightEpsilon
@@ -71,6 +77,10 @@ SphereLight sphereLightCreate(DecodedPolymorphicLight decodedPolymorphicLight)
   // Note: A light with a gobo has the gobo's texture index in these bits.
   sphereLight.nearSoftening2 = (decodedPolymorphicLight.data3.w & lightFlagGobo) != 0u
     ? 0.0f : square(uint16BitsToF32(data03.y));
+  // Note: The same for the gobo's tangent and the light's reach.
+  const float reach = (decodedPolymorphicLight.data3.w & lightFlagGobo) != 0u
+    ? 0.0f : uint16BitsToF32(unpack16(decodedPolymorphicLight.data2.x).x);
+  sphereLight.inverseReach2 = reach > 0.0f ? 1.0f / square(reach) : 0.0f;
 
   return sphereLight;
 }
@@ -191,7 +201,8 @@ LightSample sphereLightSampleArea(SphereLight sphereLight, vec2 sampleCoordinate
   lightSample.normal = sphereNormalSample;
   // Note: The factor turns the falloff 1 / d^2 into 1 / (d^2 + s^2), so the irradiance has an upper bound.
   lightSample.radiance = sphereLight.radiance * lightShaping
-    * (lightDistance2 / max(lightDistance2 + sphereLight.nearSoftening2, lightSamplingEpsilon));
+    * (lightDistance2 / max(lightDistance2 + sphereLight.nearSoftening2, lightSamplingEpsilon))
+    * sphereLightCalcReachWindow(sphereLight, lightDistance2);
   lightSample.solidAnglePdf = solidAnglePdf;
 
   return lightSample;

@@ -208,8 +208,9 @@ extern "C" {
     // Added in 1.21. Neither is a flat struct.
     REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT                 = 0x4E560107,
     REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT     = 0x4E560106,
-    // Added in 1.22. A flat struct.
+    // Added in 1.22. Flat structs.
     REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT              = 0x4E561010,
+    REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT               = 0x4E561011,
     // NOTE: if adding a new struct, register it in 'rtx_remix_specialization.inl'
     //       and only extend this enum by appending, never adjust the order of these 
     //       as that will break backwards compatibility.
@@ -1296,6 +1297,27 @@ extern "C" {
     float               indirectRadianceScale;
     uint32_t            reserved;      // 0
   } remixapi_LightInfoIndirectEXT;
+
+  // Chain on the remixapi_LightInfo of a sphere light (remixapi_LightInfoSphereEXT) to shape how its light falls off, next
+  // to the lamp and far from it. On a light with a gobo the struct does nothing.
+  // Read by a runtime whose QueryStructSupport(REMIXAPI_FUNCTION_CREATE_LIGHT, ...) reports revision 1 or later;
+  // other runtimes ignore it. CreateLight, CreateLightBatched and UpdateLightDefinition read it; the 32-bit bridge does
+  // not carry it yet. A flat struct (docs/api-vnext-design.md, section 3.5). Added in 1.22.
+  typedef struct remixapi_LightInfoFalloffEXT {
+    remixapi_StructType sType;         // REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT
+    void*               pNext;
+    uint32_t            bodySize;      // 16 for revision 1
+    uint32_t            revision;      // 1
+    // Lets a strong lamp shine brighter on a surface right next to it than rtx.hostCalibration.nearLightLimit allows: that
+    // option is one value for all lights, right for a candle and far too low for a large fire. The most this light gives a
+    // surface, as radiance x pi x radius^2 / distance^2 in the light's own units. The larger of the two values counts.
+    // Without the option (0, the physical falloff) it does nothing. Finite, 0 or more.
+    float               nearLightLimit;
+    // The distance in world units at which the light is gone, for games whose lamps end at a radius of their own. The light
+    // is multiplied by (1 - (distance / reach)^4)^2: unchanged near the lamp, half as bright at 0.74 x reach. A light out
+    // of reach is not sampled either. 0 = no end. Finite, 0 or more.
+    float               reach;
+  } remixapi_LightInfoFalloffEXT;
 
   typedef struct remixapi_LightInfoRectEXT {
     remixapi_StructType            sType;

@@ -96,6 +96,8 @@ struct SphereLight
   float radius; // Note: Assumed to be >0 always to avoid point light case
   // rtx.hostCalibration.nearLightLimit: added to the squared distance in the light's falloff. 0 = physical falloff.
   float nearSoftening2;
+  // remixapi_LightInfoFalloffEXT::reach: 1 / reach^2. 0 = the light has no end.
+  float inverseReach2;
   vec3 radiance;
   LightShaping shaping;
   LightGobo gobo;

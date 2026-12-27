@@ -2031,6 +2031,39 @@ remix.CreateLight(&info, &handle);
 - `QueryStructSupport` reports revision 1 on both light functions. The 32-bit
   bridge does not carry it yet.
 
+### Falloff of a light (1.22)
+
+```c
+typedef struct remixapi_LightInfoFalloffEXT {  // flat, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT
+  remixapi_StructType sType;
+  void*               pNext;
+  uint32_t            bodySize;         // 16 for revision 1
+  uint32_t            revision;         // 1
+  float               nearLightLimit;
+  float               reach;            // world units, 0 = no end
+} remixapi_LightInfoFalloffEXT;
+```
+
+Chain this struct on the `remixapi_LightInfo` of a sphere light (`CreateLight`,
+`UpdateLightDefinition`) to shape how its light falls off, next to the lamp and
+far from it. On a light with a gobo it does nothing.
+
+- **`nearLightLimit`**: `rtx.hostCalibration.nearLightLimit` caps what a small
+  round light gives a surface right next to it, with one value for all lights. A
+  value that suits a candle takes several stops off a large fire. This raises the
+  cap for one light, for example to the brightest the game itself shows for the
+  lamp. It is in the units of the option: radiance x pi x radius^2 / distance^2.
+  The larger of the two counts. With the option at 0 (off) it does nothing.
+- **`reach`**: the distance in world units at which the light is gone, for games
+  whose lamps end at a radius of their own. A real lamp never ends, so without
+  it such a lamp colours walls that the game leaves to its room light. The light
+  is multiplied by (1 - (distance / reach)^4)^2: unchanged near the lamp, half as
+  bright at 0.74 x reach. A light out of reach is not sampled. 0 = no end.
+- `CreateLight` returns `INVALID_ARGUMENTS` for a value that is negative or not
+  finite. A struct with a `revision` below 1 or a `bodySize` below 16 is ignored.
+- `QueryStructSupport` reports revision 1 on both light functions. The 32-bit
+  bridge does not carry it yet.
+
 ### `DrawLightInstance`
 
 ```c
@@ -2862,7 +2895,8 @@ layouts, revisions and slots mean the same thing on both lines:
 - 1.21 is terrain layers (`remixapi_MaterialInfoTerrainLayersEXT`), lenses
   (`remixapi_CameraInfoLensEXT` and two category bits) and the fallback camera
   (`REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`).
-- 1.22 is the cover layer (`remixapi_MaterialInfoCoverEXT`, `0x4E561010`). It appends no interface slot.
+- 1.22 is the cover layer (`remixapi_MaterialInfoCoverEXT`, `0x4E561010`) and the falloff of a light
+  (`remixapi_LightInfoFalloffEXT`, `0x4E561011`). It appends no interface slot.
 - The hex tiling bit and the D3D9 texture import flags that dev added as 1.13
   are flags, not slots; the Fallout 4 line's 1.13 was OpenPBR revision 4.
   Hosts detect each feature with `QueryStructSupport`, not by the version
