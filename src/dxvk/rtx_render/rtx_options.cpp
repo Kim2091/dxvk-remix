@@ -22,6 +22,7 @@
 #include "rtx_options.h"
 
 #include <filesystem>
+#include <cstring>
 #include <mutex>
 #include <nvapi.h>
 #include "../imgui/imgui.h"
@@ -285,45 +286,45 @@ namespace dxvk {
     }
   }
 
-  static bool queryNvidiaArchInfo(NV_GPU_ARCH_INFO& archInfo) {
-    NvAPI_Status status;
-    status = NvAPI_Initialize();
-    if (status != NVAPI_OK) {
-      return false;
-    }
-    
-    NvPhysicalGpuHandle nvGPUHandle[NVAPI_MAX_PHYSICAL_GPUS];
-    NvU32 GpuCount;
-    status = NvAPI_EnumPhysicalGPUs(nvGPUHandle, &GpuCount);
-    if (status != NVAPI_OK) {
-      return false;
-    }
-    
-    assert(GpuCount > 0);
-
-    archInfo.version = NV_GPU_ARCH_INFO_VER;
-    // Note: Currently only using the first returned GPU Handle. Ideally this should use the GPU Handle Vulkan is using
-    // though in the case of a mixed architecture multi-GPU system.
-    status = NvAPI_GPU_GetArchInfo(nvGPUHandle[0], &archInfo);
-    return status == NVAPI_OK;
-  }
-
-  NV_GPU_ARCHITECTURE_ID RtxOptions::getNvidiaArch() {
-    NV_GPU_ARCH_INFO archInfo;
-    if (queryNvidiaArchInfo(archInfo) == false) {
+  // Returns the architecture of the GPU that Vulkan renders on. An unknown architecture takes Turing's defaults.
+  static NV_GPU_ARCHITECTURE_ID queryNvidiaArchitecture(const VkPhysicalDeviceIDProperties& deviceId) {
+    NvPhysicalGpuHandle handles[NVAPI_MAX_PHYSICAL_GPUS] = { };
+    NvU32 handleCount = 0;
+    if (NvAPI_Initialize() != NVAPI_OK || NvAPI_EnumPhysicalGPUs(handles, &handleCount) != NVAPI_OK) {
+      Logger::info("NVAPI is unavailable, so the NVIDIA architecture is unknown.");
       return NV_GPU_ARCHITECTURE_TU100;
     }
-    
-    return archInfo.architecture_id;
-  }
 
-  NV_GPU_ARCH_IMPLEMENTATION_ID RtxOptions::getNvidiaChipId() {
-    NV_GPU_ARCH_INFO archInfo;
-    if (queryNvidiaArchInfo(archInfo) == false) {
-      return NV_GPU_ARCH_IMPLEMENTATION_TU100;
+    NvPhysicalGpuHandle renderGpu = nullptr;
+    for (NvU32 i = 0; deviceId.deviceLUIDValid && i < handleCount && renderGpu == nullptr; ++i) {
+      NvLogicalGpuHandle logicalGpu = nullptr;
+      LUID adapterLuid = { };
+      static_assert(sizeof(adapterLuid) == sizeof(deviceId.deviceLUID));
+      NV_LOGICAL_GPU_DATA logicalGpuData = { };
+      logicalGpuData.version = NV_LOGICAL_GPU_DATA_VER;
+      logicalGpuData.pOSAdapterId = &adapterLuid;
+      if (NvAPI_GetLogicalGPUFromPhysicalGPU(handles[i], &logicalGpu) == NVAPI_OK
+          && NvAPI_GPU_GetLogicalGpuInfo(logicalGpu, &logicalGpuData) == NVAPI_OK
+          && std::memcmp(&adapterLuid, deviceId.deviceLUID, sizeof(adapterLuid)) == 0) {
+        renderGpu = handles[i];
+      }
     }
-    
-    return archInfo.implementation_id;
+
+    if (renderGpu == nullptr && handleCount > 0) {
+      if (handleCount > 1) {
+        Logger::warn("The GPU in use could not be told apart from the other NVIDIA GPUs. The architecture of the first one is used.");
+      }
+      renderGpu = handles[0];
+    }
+
+    NV_GPU_ARCH_INFO archInfo = { };
+    archInfo.version = NV_GPU_ARCH_INFO_VER;
+    if (renderGpu == nullptr || NvAPI_GPU_GetArchInfo(renderGpu, &archInfo) != NVAPI_OK) {
+      Logger::info("The architecture of the NVIDIA GPU could not be read.");
+      return NV_GPU_ARCHITECTURE_TU100;
+    }
+
+    return archInfo.architecture_id;
   }
 
   IntegrateIndirectMode RtxOptions::resolvedIntegrateIndirectMode() {
@@ -457,7 +458,7 @@ namespace dxvk {
       GraphicsPreset preferredDefault = GraphicsPreset::Low;
 
       if (vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia)) {
-        const NV_GPU_ARCHITECTURE_ID archId = getNvidiaArch();
+        const NV_GPU_ARCHITECTURE_ID archId = queryNvidiaArchitecture(deviceInfo.coreDeviceId);
 
         if (archId < NV_GPU_ARCHITECTURE_TU100) {
           // Pre-Turing

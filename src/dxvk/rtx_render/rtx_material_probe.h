@@ -124,7 +124,8 @@ namespace dxvk {
                "With rtx.materialProbe.bakeGround: how far, in meters (see rtx.sceneScale), a ground candidate must lie above "
                "another candidate to keep its own material instead of the terrain cascades, such as a floor over the terrain "
                "under a house or a storey over a floor. A candidate counts as stacked when another candidate's whole box lies "
-               "more than this below it, under at least half of its box across the up axis.");
+               "more than this below it, under at least half of its box across the up axis. Surfaces too steep or too small "
+               "for the cascades do not count as below.");
     RTX_OPTION("rtx.materialProbe", bool, groundStackByTriangles, false,
                "With rtx.materialProbe.groundStackGap: compares the triangles of two candidates, seen from above, instead of their "
                "bounding boxes. A tile then no longer counts as stacked above a distant slope whose box reaches under it, "
@@ -335,6 +336,12 @@ namespace dxvk {
     // output units, with the colour textures white and fog taken out). False when the surface was never measured, or when
     // the emission map of its key proved to be part of the lighting.
     bool emission(uint64_t key, uint64_t surface, std::array<float, 3>& amount) const;
+    // Frontend thread. Whether the draw's emission is a measured amount: it has an emission map that did not prove to be part
+    // of the lighting.
+    bool measuresEmission(const DrawDesc& draw) const;
+    // Frontend thread. Whether the draw's emission needs no measurement now: it was measured with the draw's inputs, its
+    // map never emits, or the surface covers too few texels and is passed over. True for a draw without an emission map.
+    bool emissionSettled(const DrawDesc& draw) const;
     // Render thread. A vertex buffer that holds one white vertex color, for the ground bake's reference passes.
     const Rc<DxvkBuffer>& whiteVertexColor(RtxContext& ctx);
     // Frontend thread.

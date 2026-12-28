@@ -206,7 +206,14 @@ namespace dxvk {
     }
   }
 
-  RtxRasterFirstHit::RtxRasterFirstHit(DxvkDevice* device) : CommonDeviceObject(device) {
+  RtxRasterFirstHit::RtxRasterFirstHit(DxvkDevice* device)
+    : CommonDeviceObject(device)
+    , m_resizeEvents([this](const ResizeRelease& release) {
+        if (release.downscaledExtent) {
+          releaseTargets();
+        }
+      }) {
+    device->getCommon()->getResources().addEventHandler(m_resizeEvents);
     m_auto.pickRaster = undecidedPickRaster();
     PtPerformance::s_autoPicksRaster = m_auto.pickRaster;
   }
@@ -215,7 +222,7 @@ namespace dxvk {
     return device()->adapter()->deviceProperties().vendorID != static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
   }
 
-  void RtxRasterFirstHit::releaseResources() {
+  void RtxRasterFirstHit::releaseTargets() {
     m_ids = Resources::Resource();
     m_depth = nullptr;
     m_depthView = nullptr;
@@ -224,6 +231,10 @@ namespace dxvk {
     m_hizLevelViews.clear();
     m_hizExtent = { 0, 0 };
     m_targetExtent = { 0, 0, 0 };
+  }
+
+  void RtxRasterFirstHit::releaseResources() {
+    releaseTargets();
     m_recordBuffer = nullptr;
     m_drawArgs = nullptr;
     m_drawCounts = nullptr;

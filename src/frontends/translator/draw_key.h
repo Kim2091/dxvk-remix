@@ -48,6 +48,9 @@ namespace dxvk {
       uint32_t alphaTest = 0;
       uint32_t textureOps = 0;
       uint32_t lighting = 0;
+      XXH64_hash_t surfaceTextures = 0;  // normal, roughness, emissive and translucent layer
+      XXH64_hash_t transmission = 0;
+      std::array<float, 4> emission = {};  // colour and intensity, or 0 without a shader emission
     };
 
     struct DrawInputs {
@@ -127,6 +130,9 @@ namespace dxvk {
       // matrix, so its translation does not tell its objects apart: a world-space captured draw has the place its
       // shader draws it at here, and every other draw that is not coarse-keyed its world translation. Not part of any key.
       Vector3 anchor;
+      // The axes of a world-space captured draw's object at its anchor, which tell apart the copies of a mesh that have one
+      // anchor. Zero when they are not known. Not part of any key.
+      Vector3 axes[3];
       // How far from its last place the draw can still be an object that stood still there (InstanceMatcher::Query::reach).
       // Not part of any key.
       float reach = std::numeric_limits<float>::infinity();
@@ -151,6 +157,16 @@ namespace dxvk {
 
       // The object this draw draws: same key = same buffers, same range, same shaders (data may differ).
       XXH64_hash_t objectKey() const {
+        return rangeKey(vsBytecode, declaration);
+      }
+
+      // The mesh this draw draws, whatever its shader: same key = same buffers and same range.
+      XXH64_hash_t meshKey() const {
+        return rangeKey(0, 0) | 1;
+      }
+
+      // The drawn range of the buffers with a vertex shader and a vertex layout.
+      XXH64_hash_t rangeKey(XXH64_hash_t shader, XXH64_hash_t layout) const {
         XXH64_hash_t h = XXH3_64bits(&streamMask, sizeof(streamMask));
         for (uint32_t i = 0; i < kMaxStreams; ++i) {
           if (streamMask & (1u << i)) {
@@ -167,7 +183,7 @@ namespace dxvk {
           uint32_t pad;  // explicit, so no indeterminate padding byte is hashed
           XXH64_hash_t vs, decl;
         } range = { indices.id, indexBits, baseVertex, indexContent ? 0u : startIndex, indexContent ? 0u : primitiveCount,
-                    minVertexIndex, numVertices, primitiveType, 0u, vsBytecode, declaration };
+                    minVertexIndex, numVertices, primitiveType, 0u, shader, layout };
         static_assert(sizeof(range) == 56, "no implicit padding");
         return XXH3_64bits_withSeed(&range, sizeof(range), h);
       }
@@ -290,6 +306,7 @@ namespace dxvk {
       XXH64_hash_t pass = 0;           // passKey
       XXH64_hash_t signature = 0;      // contentSignature
       XXH64_hash_t reset = 0;          // resetSignature, or 0 for a draw with a coarse key
+      XXH64_hash_t mesh = 0;           // meshKey, or 0 for a draw with a coarse key
       bool versioned = false;
 
       // passMaterial is the material identity that merges passes, or empty when the draw is not merged.
@@ -301,6 +318,7 @@ namespace dxvk {
         keys.pass = passMaterial.has_value() ? in.passKey(*passMaterial) : 0;
         keys.signature = in.contentSignature();
         keys.reset = in.usesCoarseKey() ? 0 : in.resetSignature();
+        keys.mesh = in.usesCoarseKey() ? 0 : in.meshKey();
         keys.versioned = in.versioned();
         return keys;
       }

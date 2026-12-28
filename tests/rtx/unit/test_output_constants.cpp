@@ -606,6 +606,7 @@ namespace {
     require(runVertexProgram(indexed, constants.data(), inputs, picked) && picked[6][0] == 2.f, "Index 3 did not read c23.");
 
     // The registers the relative read reaches follow from the vertex alone.
+    require(indexed.addressInputs == uint64_t(1) << 4, "The index does not follow from v1.x alone.");
     require(!indexed.addressFromConstants, "An index taken from a vertex was taken for one taken from a constant.");
     // Output o1 is slot 6, and no other output reads a constant.
     const auto onlySlot6 = [](const DxsoOutputReach& reach, const DxsoConstantMask& expected) {
@@ -636,6 +637,7 @@ namespace {
       0x0200002e, 0xb0010000, 0x80ff0000,
       0x02000001, 0xe00f0001, 0xa0e42014, 0xb0000000 }));
     require(reused.valid() && !reused.addressFromConstants, "An index in a register that held a constant before was taken for a constant.");
+    require(reused.addressInputs == uint64_t(1) << 4, "An index through a temporary does not follow from v1.x alone.");
     reached = {};
     inputs[1] = { 2.f, 0.f, 0.f, 0.f };
     require(vertexProgramReach(reused, inputs, reached) && onlySlot6(reached, registers({ 26 })), "Index 2 times 3 did not reach c26 alone.");

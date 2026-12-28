@@ -103,8 +103,15 @@ namespace dxvk::unchanged_draw {
     LightingOnly,  // it adds light to a surface whose opaque pass holds only light
     NoAlbedo,      // its pixel shader reads no texture that can be the surface's colour
     RepeatedLight, // it adds light to a mesh that an earlier pass of the frame showed
-    RepeatedPass   // an earlier pass of the frame showed the mesh
+    RepeatedPass,  // an earlier pass of the frame showed the mesh
+    NoSurface,     // it has no texture and draws only fog or multiplies the picture
+    OverTextured   // it has no texture, and another pass draws the mesh with its texture
   };
+
+  // Returns true for an end that neither the pass's place nor its constants decide, so skinned meshes can have it too.
+  inline bool endsAnywhere(PassEnd end) {
+    return end == PassEnd::NoSurface || end == PassEnd::OverTextured;
+  }
 
   // What a pass's constants and the passes before it in the frame say about it. Everything else that ends a pass follows
   // from the buffers, textures and states it is drawn with.
@@ -113,6 +120,7 @@ namespace dxvk::unchanged_draw {
     bool lightingOnly = false;
     bool drawnBefore = false;
     bool joinsLayers = false; // the mesh is shown with layers, which the pass can become one of
+    bool texturedMesh = false; // the last frame drew the mesh with its texture
   };
 
   // Returns true when a pass that ended this way ends the same way now. The full preparation asks its rules in this order.
@@ -130,6 +138,10 @@ namespace dxvk::unchanged_draw {
       return now.drawnBefore;
     case PassEnd::RepeatedPass:
       return now.drawnBefore && !now.joinsLayers;
+    case PassEnd::NoSurface:
+      return true;
+    case PassEnd::OverTextured:
+      return now.texturedMesh;
     default:
       return false;
     }

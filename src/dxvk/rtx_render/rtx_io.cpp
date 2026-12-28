@@ -268,6 +268,14 @@ namespace dxvk {
       return;
     }
 
+    // The images and the files of the reads in flight are freed after this, so wait for them.
+    flush(false);
+
+    // The texture manager's RTX IO thread can still flush or enqueue during teardown.
+    std::lock_guard<dxvk::mutex> _(m_flushMutex);
+
+    m_device->waitForIdle();
+
     if (auto result = rtxioRelease(m_rtxio)) {
       Logger::err(str::format("RTX IO release failed with: ", result));
     }
@@ -280,6 +288,10 @@ namespace dxvk {
 
   bool RtxIo::openFile(const char* filename, Handle* handle) {
     std::lock_guard<dxvk::mutex> _(m_flushMutex);
+
+    if (m_rtxio == nullptr) {
+      return false;
+    }
 
     if (auto result = rtxioOpenFile(m_rtxio, filename, handle)) {
       Logger::err(str::format("RTX IO open file ", filename, " failed with ",
@@ -347,6 +359,10 @@ namespace dxvk {
     // serially with the enqueues. Hold flush lock.
     std::lock_guard<dxvk::mutex> _(m_flushMutex);
 
+    if (m_rtxio == nullptr) {
+      return 0;
+    }
+
     if (auto result = rtxioEnqueueUpdateRequests(m_rtxio, 0, 1, &req)) {
       Logger::err(str::format("RTX IO request enqueue failed with ", result));
       return 0;
@@ -394,8 +410,12 @@ namespace dxvk {
   bool RtxIo::flush(bool async) {
     ScopedCpuProfileZone();
 
+    // RTXIO flush is not thread-safe and may happen from multiple
+    // locations in dxvk environment. Hold a lock.
+    std::lock_guard<dxvk::mutex> _(m_flushMutex);
+
     // The texture manager's RTX IO thread can still flush during teardown, after release().
-    if (m_device == nullptr) {
+    if (m_rtxio == nullptr) {
       return false;
     }
 
@@ -411,14 +431,7 @@ namespace dxvk {
       }
     }
 
-    // RTXIO flush is not thread-safe and may happen from multiple
-    // locations in dxvk environment. Hold a lock.
-    std::lock_guard<dxvk::mutex> _(m_flushMutex);
-
-    if (m_sizeInFlight == 0) {
-      return true;
-    }
-
+    // Without new reads a synchronous flush still waits for those of earlier flushes.
     if (auto result = rtxioFlush(m_rtxio, !async)) {
       Logger::err(str::format("RTX IO flush failed with ", result));
       return false;

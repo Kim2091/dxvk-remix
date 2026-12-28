@@ -195,6 +195,28 @@ namespace dxvk {
     return true;
   }
 
+  bool MaterialProbe::measuresEmission(const DrawDesc& draw) const {
+    std::lock_guard lock(m_mutex);
+    return draw.emissionCandidate >= 0 && !(emissionPattern() && m_litEmissionMaps.count(draw.key) != 0);
+  }
+
+  bool MaterialProbe::emissionSettled(const DrawDesc& draw) const {
+    if (draw.emissionCandidate < 0) {
+      return true;
+    }
+    std::lock_guard lock(m_mutex);
+    if (emissionPattern() && m_litEmissionMaps.count(draw.key) != 0) {
+      return true;
+    }
+    const auto found = m_emission.find(draw.surface);
+    if (found == m_emission.end() || found->second.pending) {
+      return false;
+    }
+    // An amount measured with other inputs is not the draw's own, also while the surface is passed over.
+    return found->second.inputs == draw.emissionInputs &&
+      (found->second.measured || m_emissionRetries.passedOver(draw.surface, draw.frame));
+  }
+
   std::shared_ptr<const MaterialProbe::Job> MaterialProbe::scheduleEmission(const DrawDesc& draw) {
     if (draw.emissionCandidate < 0 || uint32_t(draw.emissionCandidate) >= draw.candidates ||
         (emissionPattern() && m_litEmissionMaps.count(draw.key) != 0)) {

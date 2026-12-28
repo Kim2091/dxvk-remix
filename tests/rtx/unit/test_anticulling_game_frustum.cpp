@@ -229,6 +229,50 @@ namespace dxvk {
       expect(translator::LifetimePolicy::keepUnseen(object, afterCut), "objects seen after a kept cut are kept");
     }
 
+    // framesToKeepStillObjects: the game draws an object that does not change only every few frames.
+    void testStillObjects() {
+      TestCamera game{ Vector3(0.f, 0.f, 0.f) };
+      AxisAlignedBoundingBox bounds;
+      bounds.minPos = Vector3(-0.5f);
+      bounds.maxPos = Vector3(0.5f);
+      const Matrix4 inFrontOfGame = translation(Vector3(0.f, 0.f, 20.f));
+      translator::LifetimeFrame frame = makeFrame(game, false, true);
+      frame.objectAntiCulling = false;
+      frame.framesToKeepStillObjects = 8;
+
+      translator::UnseenObject object = makeObject(bounds, inFrontOfGame);
+      object.solid = true;
+      object.frameLastSeen = 93;
+      expect(translator::LifetimePolicy::isStale(object, frame), "a still object that was not drawn is stale");
+      expect(translator::LifetimePolicy::keepUnseen(object, frame), "a still object in view is kept between its draws");
+      object.frameLastSeen = 92;
+      expect(!translator::LifetimePolicy::keepUnseen(object, frame), "a still object the game removed is collected");
+      object.frameLastSeen = 99;
+
+      translator::LifetimeFrame capped = frame;
+      capped.forceCollect = true;
+      expect(translator::LifetimePolicy::keepUnseen(object, capped), "the object cap does not take still objects between their draws");
+
+      translator::UnseenObject other = object;
+      other.solid = false;
+      expect(!translator::LifetimePolicy::keepUnseen(other, frame), "a see-through object ends at once");
+      other = object;
+      other.wasMovingWhenLastSeen = true;
+      expect(!translator::LifetimePolicy::keepUnseen(other, frame), "a moving object ends at once");
+      other = object;
+      other.skinned = true;
+      expect(!translator::LifetimePolicy::keepUnseen(other, frame), "a skinned object ends at once");
+      other = object;
+      other.frameCreated = other.frameLastSeen;
+      expect(!translator::LifetimePolicy::keepUnseen(other, frame), "an object drawn only once ends at once");
+      translator::LifetimeFrame afterCut = frame;
+      afterCut.keptCutFrame = 100;
+      expect(!translator::LifetimePolicy::keepUnseen(object, afterCut), "a camera cut ends the objects of the old view");
+      translator::LifetimeFrame off = frame;
+      off.framesToKeepStillObjects = 0;
+      expect(!translator::LifetimePolicy::keepUnseen(object, off), "nothing in view is kept without the option");
+    }
+
     void testLights() {
       TestCamera game{ Vector3(0.f, 0.f, 0.f) };
       AxisAlignedBoundingBox lightBounds;
@@ -257,6 +301,7 @@ int main() {
   dxvk::testPolicyFollowsGameCamera();
   dxvk::testVertexPlacement();
   dxvk::testExemptions();
+  dxvk::testStillObjects();
   dxvk::testLights();
   if (dxvk::g_failures) {
     std::printf("%d failure(s)\n", dxvk::g_failures);

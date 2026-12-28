@@ -32,7 +32,6 @@
 #include <iomanip>
 #include <optional>
 #include <filesystem>
-#include <nvapi.h>
 #include <InterMd.ttf.h>
 #include <InterBd.ttf.h>
 #include <RobotoMonoRg.ttf.h>
@@ -5414,9 +5413,6 @@ namespace dxvk {
         ImGui::Unindent();
       }
 
-      const VkPhysicalDeviceProperties& props = m_device->adapter()->deviceProperties();
-      const NV_GPU_ARCHITECTURE_ID archId = RtxOptions::getNvidiaArch();
-
       // Shader Execution Reordering
       if (RtxOptions::isShaderExecutionReorderingSupported()) {
         if (RemixGui::CollapsingHeader("Shader Execution Reordering", collapsingHeaderClosedFlags)) {
@@ -5730,6 +5726,7 @@ namespace dxvk {
       RemixGui::Checkbox("Enable Triangle Culling (Globally)", &RtxOptions::enableCullingObject());
       RemixGui::Checkbox("Enable Triangle Culling (Alpha Blended Objects)", &RtxOptions::enableCullingOfBlendedObjectsObject());
       RemixGui::Checkbox("Enable Triangle Culling (Override Secondary Rays)", &RtxOptions::enableCullingInSecondaryRaysObject());
+      RemixGui::DragFloat("No Shadows From Sheets Seen Through, Up To", &RtxOptions::culledSheetShadowDistanceObject(), 0.05f, 0.0f, 100.0f, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::Separator();
       RemixGui::DragInt("Min Prims in Dynamic BLAS", &RtxOptions::minPrimsInDynamicBLASObject(), 1.f, 100, 0);
       RemixGui::DragInt("Max Prims in Merged BLAS", &RtxOptions::maxPrimsInMergedBLASObject(), 1.f, 100, 0);
@@ -6176,6 +6173,7 @@ namespace dxvk {
 
       ImGui::Indent();
 
+      RemixGui::InputInt("Frames to Keep Still Objects", &RtxOptions::AntiCulling::Object::framesToKeepStillObjectsObject(), 1, 1, 0);
       RemixGui::Checkbox("Keep Anti-Culling With Free Camera", &RtxOptions::AntiCulling::enableWithFreeCameraObject());
       if (RtCamera::isFreeCameraEnabled() && !RtxOptions::AntiCulling::enableWithFreeCamera()) {
         ImGui::TextUnformatted("Off while the free camera is on.");

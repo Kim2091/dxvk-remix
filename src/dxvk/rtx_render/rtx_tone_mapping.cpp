@@ -694,6 +694,10 @@ namespace dxvk {
     return std::clamp(hdrUiNits(), 80.0f, 1000.0f);
   }
 
+  float DxvkToneMapping::hdrPeakToUiWhite() {
+    return std::clamp(hdrPeakNits(), 80.0f, 10000.0f) / hdrUiNitsClamped();
+  }
+
   float DxvkToneMapping::hdrSceneToBackBufferScale() {
     return std::clamp(hdrPaperWhiteNits(), 80.0f, 1000.0f) / hdrUiNitsClamped();
   }

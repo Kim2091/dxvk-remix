@@ -1843,6 +1843,14 @@ extern "C" {
     uint64_t last_generation, uint64_t* out_generation, double* out_values,
     const remixapi_HostSettingHandle* handles, uint32_t count);
 
+  // How many Remix mods are being loaded now, or loaded again after one of their files changed. The runtime loads them
+  // in the background while frames go on, so a host can keep its loading screen up until this is 0.
+  // A changed file is seen some frames after it was written, and the count is 0 until then.
+  // Any thread may call it, and it never waits. Optional named export; absent on older runtimes. The 32-bit bridge
+  // client does not export it.
+  typedef uint32_t(REMIXAPI_PTR* PFN_remixapi_GetLoadingModCount)(void);
+  REMIXAPI uint32_t REMIXAPI_CALL remixapi_GetLoadingModCount(void);
+
   // Color grading: the grade the tone mapper applies to the linear scene color before the tone curve.
   // Optional named exports; the versioned Interface table is unchanged. Probe with
   // GetProcAddress(dll, "remixapi_SetColorGradePreset") and so on. See docs/RemixApi.md, "Color grading".

@@ -50,6 +50,8 @@ namespace dxvk {
       const Matrix4* vertexPlacement = nullptr;
       // The vertex shader draws the mesh at several places, as with bones or a batch, so geometryBounds is at none of them.
       bool severalPlaces = false;
+      // Neither see-through nor rewritten by the game while it is drawn, as smoke and flashes are.
+      bool solid = false;
     };
 
     // Per-collection inputs, read once.
@@ -60,6 +62,7 @@ namespace dxvk {
       void* frustumSource = nullptr;
       uint32_t currentFrame = 0;
       uint32_t framesToKeepObjects = 0;
+      uint32_t framesToKeepStillObjects = 0;
       uint32_t framesToKeepLights = 0;
       bool objectAntiCulling = false;
       bool lightAntiCulling = false;
@@ -85,6 +88,7 @@ namespace dxvk {
       static LifetimeFrame fromOptions(bool forceCollect) {
         LifetimeFrame frame;
         frame.framesToKeepObjects = RtxOptions::numFramesToKeepInstances();
+        frame.framesToKeepStillObjects = RtxOptions::AntiCulling::Object::framesToKeepStillObjects();
         frame.framesToKeepLights = RtxOptions::AntiCulling::Light::numFramesToExtendLightLifetime();
         frame.objectAntiCulling = RtxOptions::AntiCulling::isObjectAntiCullingEnabled();
         frame.lightAntiCulling = RtxOptions::AntiCulling::isLightAntiCullingEnabled();
@@ -99,28 +103,45 @@ namespace dxvk {
         return object.frameLastSeen + frame.framesToKeepObjects <= frame.currentFrame;
       }
 
-      // For a stale object: true = keep it (anti-culling), false = collect it.
-      static bool keepUnseen(const UnseenObject& object, const LifetimeFrame& frame) {
-        const bool hasLights = object.lightBounds != nullptr && object.lightBounds->isValid();
-        const bool hasMeshes = object.geometryBounds != nullptr && object.geometryBounds->isValid();
-
+      // Why a stale object is collected in any case, as a word for the log. Null when it may be kept.
+      static const char* collectReason(const UnseenObject& object, const LifetimeFrame& frame) {
         // Only anti-cull objects that have been matched at least once after creation.
-        const bool isStable = object.frameLastSeen > object.frameCreated;
-        if (!isStable || frame.seenBeforeKeptCut(object.frameLastSeen)) {
-          return false;
+        if (object.frameLastSeen <= object.frameCreated) {
+          return "drawn once";
+        }
+        if (frame.seenBeforeKeptCut(object.frameLastSeen)) {
+          return "before a cut";
         }
 
         // Skinned and player model objects are always collected when stale (anti-culling them freezes poses), as are
         // objects tagged IgnoreAntiCulling and objects that were moving when last seen (they would freeze mid-motion).
         // The bones of a mesh posed by its vertex shader count as several places.
+        if (object.skinned) {
+          return "skinned or another camera";
+        }
+        if (object.severalPlaces) {
+          return "several places";
+        }
         const CategoryFlags categories(object.categories);
-        const bool exempt =
-          object.skinned ||
-          object.severalPlaces ||
-          categories.test(InstanceCategories::ThirdPersonPlayerModel) ||
-          categories.test(InstanceCategories::IgnoreAntiCulling) ||
-          object.wasMovingWhenLastSeen;
-        if (exempt || frame.forceCollect || !frame.antiCullingSupported) {
+        if (categories.test(InstanceCategories::ThirdPersonPlayerModel) || categories.test(InstanceCategories::IgnoreAntiCulling)) {
+          return "category";
+        }
+        return object.wasMovingWhenLastSeen ? "moving" : nullptr;
+      }
+
+      // For a stale object: true = keep it (anti-culling, or drawn only every few frames), false = collect it.
+      static bool keepUnseen(const UnseenObject& object, const LifetimeFrame& frame) {
+        if (collectReason(object, frame) != nullptr) {
+          return false;
+        }
+        const bool hasLights = object.lightBounds != nullptr && object.lightBounds->isValid();
+        const bool hasMeshes = object.geometryBounds != nullptr && object.geometryBounds->isValid();
+
+        // A solid object that stands still outlasts the frames in which the game does not draw it, in view or not.
+        if (object.solid && object.frameLastSeen + frame.framesToKeepStillObjects > frame.currentFrame) {
+          return true;
+        }
+        if (frame.forceCollect || !frame.antiCullingSupported) {
           return false;
         }
 
