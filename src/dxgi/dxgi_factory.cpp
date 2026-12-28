@@ -1,12 +1,14 @@
 #include "dxgi_factory.h"
 #include "dxgi_swapchain.h"
 #include "dxgi_swapchain_dispatcher.h"
+#include "../util/com/com_query_log.h"
 
 namespace dxvk {
 
   DxgiFactory::DxgiFactory(UINT Flags)
   // NV-DXVK start: Share the instance across unified frontends
   : m_instance    (DxvkInstance::getSharedInstance()),
+    m_interop     (this),
   // NV-DXVK end
     m_monitorInfo (this),
     m_options     (m_instance->config()),
@@ -21,6 +23,40 @@ namespace dxvk {
   }
   
   
+  // NV-DXVK start
+  DxgiVkFactory::DxgiVkFactory(DxgiFactory* pFactory)
+  : m_factory(pFactory) { }
+
+
+  ULONG STDMETHODCALLTYPE DxgiVkFactory::AddRef() {
+    return m_factory->AddRef();
+  }
+
+
+  ULONG STDMETHODCALLTYPE DxgiVkFactory::Release() {
+    return m_factory->Release();
+  }
+
+
+  HRESULT STDMETHODCALLTYPE DxgiVkFactory::QueryInterface(
+          REFIID                  riid,
+          void**                  ppvObject) {
+    return m_factory->QueryInterface(riid, ppvObject);
+  }
+
+
+  void STDMETHODCALLTYPE DxgiVkFactory::GetVulkanInstance(
+          VkInstance*                 pInstance,
+          PFN_vkGetInstanceProcAddr*  ppfnVkGetInstanceProcAddr) {
+    if (pInstance)
+      *pInstance = m_factory->GetDXVKInstance()->handle();
+
+    if (ppfnVkGetInstanceProcAddr)
+      *ppfnVkGetInstanceProcAddr = vkGetInstanceProcAddr;
+  }
+  // NV-DXVK end
+
+
   HRESULT STDMETHODCALLTYPE DxgiFactory::QueryInterface(REFIID riid, void** ppvObject) {
     if (ppvObject == nullptr)
       return E_POINTER;
@@ -45,9 +81,15 @@ namespace dxvk {
       *ppvObject = ref(&m_monitorInfo);
       return S_OK;
     }
+
+    // NV-DXVK start
+    if (riid == __uuidof(IDXGIVkInteropFactory)) {
+      *ppvObject = ref(&m_interop);
+      return S_OK;
+    }
+    // NV-DXVK end
     
-    Logger::warn("DxgiFactory::QueryInterface: Unknown interface query");
-    Logger::warn(str::format(riid));
+    logUnknownInterfaceQuery("DxgiFactory::QueryInterface", riid);
     return E_NOINTERFACE;
   }
   

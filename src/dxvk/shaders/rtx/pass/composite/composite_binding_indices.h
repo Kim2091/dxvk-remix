@@ -95,6 +95,24 @@
 #define COMPOSITE_SKY_NIGHT_SKY_MILKY_WAY_INPUT                    92
 #define COMPOSITE_SKY_NIGHT_SKY_STARLIGHT_LOW_INPUT                93
 #define COMPOSITE_SKY_NIGHT_SKY_MOON_INPUT                         94
+// The near field's deepest surface per froxel column (FrameOutputs::apTileDepth), for the depth-aware upsample.
+#define COMPOSITE_SKY_AP_TILE_DEPTH_INPUT                          95
+// The haze reference's accumulation (FrameOutputs::hazeReference): in-scatter sum and sample count per pixel.
+#define COMPOSITE_SKY_HAZE_REFERENCE_INPUT                         96
+// The haze's light shaping atlas (FrameOutputs::hazeShapingAtlas) and its mipmapped sampler, for the per-pixel glow.
+#define COMPOSITE_SKY_HAZE_SHAPING_ATLAS_INPUT                     97
+#define COMPOSITE_SKY_HAZE_SHAPING_SAMPLER                         98
+// Haze v3: the sun's visibility of the air past the froxel range (FrameOutputs::hazeFarSun), per froxel column.
+#define COMPOSITE_SKY_HAZE_FAR_SUN_INPUT                           99
+// Haze v3: the local fog volumes (FrameOutputs::hazeVolumes), so the per-pixel lamp glow agrees with them.
+#define COMPOSITE_SKY_HAZE_VOLUMES_INPUT                           100
+// Haze v3: the fog light table (FrameOutputs::hazeFogLightTable) for the far fog, and the rolling fog noise volume
+// (FrameOutputs::hazeRollNoise) for the per-pixel lamp glow.
+#define COMPOSITE_SKY_FOG_LIGHT_TABLE_INPUT                        101
+#define COMPOSITE_SKY_HAZE_ROLL_NOISE_INPUT                        102
+// Haze v3: the sky fog lookup table (FrameOutputs::hazeSkyFogLut), read by the _sfl variants. A 1x1 stand-in while NUMOS
+// publishes none.
+#define COMPOSITE_SKY_HAZE_SKY_FOG_LUT_INPUT                       103
 
 // Inputs/Outputs
 

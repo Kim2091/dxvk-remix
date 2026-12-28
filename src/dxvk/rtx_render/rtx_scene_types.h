@@ -50,6 +50,9 @@ struct SkinningData {
   uint32_t numBonesPerVertex = 0;
   XXH64_hash_t boneHash = 0;
   uint32_t minBoneIndex = 0; // This is the smallest index of all bones actually used by vertex data
+  // rtx.windDeform: the instance's wind this frame. Part of the pose: boneHash covers it, so a new wind phase updates
+  // the geometry (kUpdateBVH) as a new bone pose does.
+  std::optional<WindDeformState> wind;
 
   void computeHash() {
     if (numBones > 0) {
@@ -60,6 +63,9 @@ struct SkinningData {
     } else {
       boneHash = 0;
     }
+    if (wind.has_value()) {
+      boneHash = XXH3_64bits_withSeed(&*wind, sizeof(WindDeformState), boneHash ^ 0x57494E44ull);
+    }
   }
 };
 
@@ -69,6 +75,11 @@ struct SkinningData {
 //          generated from has finished executing on the GPU
 struct RasterGeometry {
   GeometryHashes hashes;
+
+  // Set on USD meshes, whose vertex buffer is in system memory and never changes.
+  // All parts of a mesh hold the same one, so they find the video memory copy that an earlier part made
+  // (RtxGeometryUtils::acquireSharedVertexCopy).
+  std::shared_ptr<std::weak_ptr<const Rc<DxvkBuffer>>> sharedVertexCopy;
 
   // Actual vertex/index count (when applicable) as calculated by geo-engine
   uint32_t vertexCount = 0;
@@ -98,6 +109,12 @@ struct RasterGeometry {
 
   remixapi_MaterialHandle externalMaterial = nullptr;
   remixapi_MeshHandle externalMesh = nullptr;
+
+  // Set by a refresh under rtx.hostImport.keepBlasOnContentRefresh (mesh_refresh::shapeHash). 0 = not known.
+  XXH64_hash_t shapeHash = kEmptyHash;
+  // Counts the refreshes of an API mesh. A refresh that keeps the shape keeps every hash, so this alone tells that the
+  // colors or texture coordinates are new.
+  uint64_t contentSerial = 0;
 
   template<uint32_t rule>
   const XXH64_hash_t getHashForRule() const {
@@ -224,6 +241,8 @@ struct DrawCallTransforms {
   // instancesToObject came from the host through the Remix API (GPU-instanced draw), not from a
   // USD PointInstancer replacement. See rtx.pointInstancer.cullHostInstancers.
   bool instancesFromHost = false;
+  // rtx.windDeform.instanceShear: the wind that leans each host placement (instancesFromHost only).
+  std::optional<PointInstancerWind> instanceWind;
 
   void sanitize() {
     if (objectToWorld[3][3] == 0.f) objectToWorld[3][3] = 1.f;
@@ -278,6 +297,7 @@ enum class InstanceCategories : uint32_t {
   ParticleEmitter,
   SmoothNormals,
   HairCards,
+  ViewerLit,
 
   Count,
 };

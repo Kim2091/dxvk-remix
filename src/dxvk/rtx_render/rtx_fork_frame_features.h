@@ -32,6 +32,9 @@ namespace dxvk {
       kScenePom                  = 1u << 6,  // cb.pomMode != Off
       kSceneTranslucentDynamic   = 1u << 7,  // a translucent view-model / player-model instance
       kSceneUnorderedEmpty       = 1u << 8,  // the unordered TLAS is empty
+      kSceneLayers               = 1u << 9,  // a material with OpenPBR layers (sticky); the G-buffer table does not read it
+      kSceneThinOpaqueSeeThrough = 1u << 10, // a thin-opaque material that a shadow ray passes straight through, tinted: not
+                                             // the thin-walled model, which blocks by its opacity. Implies kSceneThinOpaque.
       // Material bits. The direct integrator's variant table reads the render-target,
       // legacy, eye and texture-ops bits.
       kSceneTranslucentInstance  = 1u << 16, // live count of instances bound to a translucent material
@@ -62,9 +65,10 @@ namespace dxvk {
       kModeSamplerBvh                 = 1u << 13,
       kModeBvhSelectPass              = 1u << 14,
       kModeAtmosphereNee              = 1u << 15,
-      // 1u << 16 is unused.
+      kModeReliefExtras               = 1u << 16, // SCCR with the shell march on
       kModeDebugView                  = 1u << 17,
-      // 1u << 18 and 1u << 19 are unused.
+      kModeIndirectUnordered          = 1u << 18, // indirect rays resolve particles and other unordered surfaces
+      // 1u << 19 is unused.
     };
 
     static constexpr uint32_t kLightTypeCount = 5; // sphere, rect, disk, cylinder, distant (light_types.h)
@@ -75,6 +79,7 @@ namespace dxvk {
     uint32_t lightTypes = 0;            // bit t set when cb.lightRanges[t].count > 0
     uint32_t gbufferFeatureVariant = 0; // gbuffer_rayquery features axis index this frame's G-buffer binds
     bool liveMaterialCounts = false;    // the thin-film, portal-material and thin-opaque bits came from live counts (rtx.frameFeatures.liveMaterialCounts)
+    bool layersDebugView = false;       // a debug view that needs the layer kernels (the layer furnaces, the demodulated albedo)
 
     // For the log only; not part of the change test.
     struct Counts {
@@ -95,11 +100,23 @@ namespace dxvk {
     } counts;
 
     bool has(SceneBit bit) const { return (scene & bit) != 0; }
+    // The kernels with the OpenPBR layer code are bound: the `layers` twins and the layered demodulate
+    // (documentation/EnergyConservingBsdf.md, "Layers variant").
+    bool layers() const { return has(kSceneLayers) || layersDebugView; }
+    // The displaced G-buffer kernels with the SCCR shell march are bound: the `relief` twins (docs/ShaderVariants.md).
+    bool reliefExtras() const { return hasMode(kModeReliefExtras); }
+    // The SHaRC kernels with the unordered resolve along indirect rays are bound: the `unordered` twins.
+    bool indirectUnordered() const { return hasMode(kModeIndirectUnordered); }
     bool hasMode(ModeBit bit) const { return (mode & bit) != 0; }
   };
 
   // Builds this frame's mask from `args` (this frame's RaytraceArgs) and the scene, accel and instance managers.
   RtFrameFeatures computeFrameFeatures(RtxContext& ctx, const RaytraceArgs& args);
+
+  // The option can turn RtFrameFeatures::reliefExtras on, once the scene has a displaced material.
+  bool reliefExtrasConfigured();
+  // The options turn RtFrameFeatures::indirectUnordered on.
+  bool indirectUnorderedConfigured();
 
   // [FrameFeatures] line: when the scene bits, mode bits, light-type presence or sticky flags change, at most once per
   // 60 frames (the settled state is still logged), while any slim-variant option, liveMaterialCounts or the material

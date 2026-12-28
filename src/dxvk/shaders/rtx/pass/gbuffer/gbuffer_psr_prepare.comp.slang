@@ -34,6 +34,9 @@
 //!>       GBUFFER_SLIM_NO_THIN_FILM
 //!>       GBUFFER_SLIM_NO_PORTALS
 
+// A `layers` twin, as the slim G-buffer has: the variants compile out the OpenPBR layer code and are bound until a
+// layered material exists (RtFrameFeatures::layers). The twins load a layered pixel's coat for its PSR test.
+//!twin layers OPAQUE_MATERIAL_LAYERS=0 *
 //!end-variants
 
 #define RAY_TRACING_PRIMARY_RAY

@@ -22,8 +22,13 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
 #include "../util/rc/util_rc_ptr.h"
 #include "rtx_types.h"
 #include "rtx/utility/shader_types.h"
@@ -35,6 +40,7 @@
 #include "rtx/pass/raytrace_args.h"
 #include "rtx_fork_light_bvh.h"
 #include "rtx_frontend_interface.h"
+#include "rtx_asset_resolver.h"
 
 #ifndef REMIXAPI_LIGHTHANDLE_DEFINED
 #define REMIXAPI_LIGHTHANDLE_DEFINED
@@ -46,8 +52,10 @@ struct RaytraceArgs;
 namespace dxvk {
 class DxvkContext;
 class DxvkDevice;
+struct AssetReplacer;
 struct RtLight;
 struct LightManager;
+struct ReplacementBucket;
 
 // Forward declarations of fork_hooks functions that require friend access to
 // LightManager private members. Implementations live in rtx_fork_light.cpp.
@@ -78,6 +86,85 @@ struct LightRange {
 struct LightIdentityGpuEntry {
   uint32_t identity;
   uint32_t index;
+};
+
+// Where a light in the light debug view comes from, as far as the light manager can tell.
+enum class LightDebugSource : uint8_t {
+  Game,
+  Replacement,
+  ExternallyTracked,
+  Api,
+  Fallback,
+  SkyProvider,
+};
+
+// A copy of one light's state for the light debug view.
+// The view reads these copies, so it never touches light storage that the render thread changes.
+struct LightDebugInfo {
+  RtLightType type = RtLightType::Sphere;
+  LightDebugSource source = LightDebugSource::Game;
+  Vector4 colorAndIntensity = Vector4(0.0f);
+  Vector3 position = Vector3(0.0f);
+  Vector3 direction = Vector3(0.0f);
+  Vector3 radiance = Vector3(0.0f);
+
+  // Shape parameters.
+  // The sphere and cylinder use radius, the cylinder also uses axis and axisLength.
+  // The rect uses xAxis, yAxis and dimensions, the disk uses them with dimensions holding its half-dimensions.
+  // The rect and disk face along direction, and the distant light shines along direction with halfAngle.
+  float radius = 0.0f;
+  Vector3 axis = Vector3(0.0f);
+  float axisLength = 0.0f;
+  Vector3 xAxis = Vector3(0.0f);
+  Vector3 yAxis = Vector3(0.0f);
+  Vector2 dimensions = Vector2(0.0f);
+  float halfAngle = 0.0f;
+
+  // The luminance of the emitter's radiant intensity facing it, with the host calibration applied.
+  // The view derives its range hint from it.
+  float facingIntensity = 0.0f;
+
+  bool shapingSupported = false;
+  bool shapingEnabled = false;
+  Vector3 shapingDirection = Vector3(0.0f);
+  float shapingCosConeAngle = 1.0f;
+  float shapingConeSoftness = 0.0f;
+  float shapingFocusExponent = 0.0f;
+
+  // Gobo parameters, see documentation/LightGobos.md.
+  // goboRendered follows RtLight::isGoboRendered, and goboTextureIndex is only valid while it is true.
+  bool hasGobo = false;
+  bool goboRendered = false;
+  std::string goboTextureName;
+  uint32_t goboTextureWidth = 0;
+  uint32_t goboTextureHeight = 0;
+  uint32_t goboTextureIndex = BINDING_INDEX_INVALID;
+  // The gobo's settings, with the field of view resolved.
+  RtLightGobo gobo;
+  float goboAspect = 1.0f;
+  double goboTimeOffset = 0.0;
+  uint32_t goboCell = 0;
+  bool goboProjectionValid = false;
+  RtLightGoboGPUData goboProjection = {};
+
+  float volumetricRadianceScale = 1.0f;
+  XXH64_hash_t initialHash = 0;
+  XXH64_hash_t transformedHash = 0;
+  uint32_t frameLastTouched = 0;
+
+  bool hasReplacement = false;
+  size_t replacementIndex = 0;
+  bool isReplacementRoot = false;
+  PrimInstance::Type replacementRootType = PrimInstance::Type::None;
+};
+
+// A copy of the active dome light's state for the light debug view.
+struct DomeLightDebugInfo {
+  bool active = false;
+  Vector3 radiance = Vector3(0.0f);
+  std::string textureName;
+  uint32_t textureWidth = 0;
+  uint32_t textureHeight = 0;
 };
 
 struct LightManager : public CommonDeviceObject {
@@ -131,16 +218,25 @@ public:
   const DomeLightArgs& getDomeLightArgs();
 
   void clear();
+  // Requests a clear of the lights and the fallback light, which the render thread applies in its next prepareSceneData.
   void clearFromUIThread();
 
   void garbageCollection(RtCamera& camera);
   // A camera cut kept the scene. Sleeping static lights last touched
   // before it are collected like awake ones, as a clear would have removed them.
   void setKeptCutFrame(uint32_t frame) { m_keptCutFrame = frame; }
+  // The render origin moved (rtx_render_origin.h): every light the manager keeps moves by delta and keeps its
+  // identity, buffer slot and gobo, and last frame's light buffer moves with them at the next prepareSceneData.
+  // A light touched in sentFrame was sent around the new origin and stays (kInvalidFrameIndex moves all).
+  void shiftOrigin(const Vector3d& delta, uint32_t sentFrame);
 
   void dynamicLightMatching();
 
   void prepareSceneData(Rc<DxvkContext> ctx, CameraManager const& cameraManager);
+
+  // Resolves the bindless indices of gobo textures and their sampler.
+  // Must be called after all lights for the frame are added and before the bindless tables are built.
+  void trackGoboTextures();
 
   void addGameLight(frontend::FixedFunctionLight::Type type, const RtLight& light);
   RtLight* addLight(const RtLight& light, const RtLightAntiCullingType antiCullingType);
@@ -159,6 +255,11 @@ public:
   void registerPersistentExternalLight(remixapi_LightHandle handle);
   void unregisterPersistentExternalLight(remixapi_LightHandle handle);
   void queueAutoInstancePersistent();
+  // Sets the asset key (remixapi_AssetKeyEXT) that an API light's replacement is looked up by.
+  // The key stays until the light is destroyed.
+  void setExternalLightKey(remixapi_LightHandle handle, AssetResolver::AssetKey key);
+  // Returns how many API lights a light replacement replaced in the last prepareSceneData.
+  uint32_t getExternalLightsReplaced() const { return m_externalLightsReplaced; }
 
   void setRaytraceArgs(RaytraceArgs& raytraceArgs, uint32_t rtxdiInitialLightSamples, uint32_t volumeRISInitialLightSamples, uint32_t risLightSamples) const;
   
@@ -185,16 +286,47 @@ private:
   DomeLightArgs m_gpuDomeLightArgs;
 
   // Pending external light mutations to be applied at the start of the frame
-  std::vector<remixapi_LightHandle> m_pendingExternalLightErases{};
-  std::vector<std::pair<remixapi_LightHandle, RtLight>> m_pendingExternalLightUpdates{};
+  std::unordered_set<remixapi_LightHandle> m_pendingExternalLightErases{};
   std::unordered_set<remixapi_LightHandle> m_pendingExternalActiveLights{};
   std::unordered_set<remixapi_LightHandle> m_persistentExternalLights{};
+
+  // Light replacements (light_<key> prims) of API lights.
+  // See docs/RemixApi.md, "Light replacements".
+  struct ExternalLightReplacement {
+    std::shared_ptr<const ReplacementBucket> bucket;
+    // The lights that render in place of the API light. None when the replacement turns it off.
+    std::vector<RtLight> lights;
+  };
+  void resolveExternalLightReplacements();
+  void resolveExternalLightReplacement(AssetReplacer& replacer, remixapi_LightHandle handle, const RtLight& source);
+  uint64_t externalLightKey(remixapi_LightHandle handle) const;
+  // Looks the light up when pLight is null.
+  void markExternalLightChanged(remixapi_LightHandle handle, RtLight* pLight = nullptr);
+  void forgetExternalLight(remixapi_LightHandle handle);
+  std::unordered_map<remixapi_LightHandle, ExternalLightReplacement> m_externalLightReplacements{};
+  std::unordered_map<remixapi_LightHandle, AssetResolver::AssetKey> m_externalLightKeys{};
+  // API lights whose definition or key changed since the last resolve.
+  std::unordered_set<remixapi_LightHandle> m_changedExternalLights{};
+  std::unordered_set<remixapi_LightHandle> m_loggedExternalLightReplacements{};
+  uint64_t m_externalLightReplacementEpoch = ~0ull;
+  bool m_externalLightReplacementsEnabled = false;
+  uint32_t m_externalLightsReplaced = 0;
 
   Rc<DxvkBuffer> m_lightBuffer;
   Rc<DxvkBuffer> m_previousLightBuffer;
   Rc<DxvkBuffer> m_lightMappingBuffer;
   Rc<DxvkBuffer> m_lightIdentityBuffer;
   LightBvh m_lightBvh;
+
+  // The texture cache generations the gobo texture indices in the light buffers were resolved in.
+  uint32_t m_lightBufferTextureGeneration = 0;
+  uint32_t m_previousLightBufferTextureGeneration = 0;
+  // The gobo sampler of each wrap mode, indexed by lightGoboWrapClamp to lightGoboWrapExtend.
+  std::array<uint32_t, 4> m_goboSamplerIndices = { BINDING_INDEX_INVALID, BINDING_INDEX_INVALID, BINDING_INDEX_INVALID, BINDING_INDEX_INVALID };
+  // The world's handedness as the main camera last showed it, see LightUtils::getWorldHandedness.
+  bool m_isWorldLeftHanded = false;
+  // The squared camera distance and buffer index of the nearest animated gobo lights.
+  std::vector<std::pair<float, uint32_t>> m_animatedGoboLights;
 
   uint32_t m_currentActiveLightCount = 0;
   std::array<LightRange, lightTypeCount> m_lightTypeRanges;
@@ -213,6 +345,10 @@ private:
   uint32_t m_lightPrepSerial = 0;
   std::vector<uint32_t> m_lightSlotChangedSerial;
   uint32_t m_keptCutFrame = ~0u;  // setKeptCutFrame
+  // shiftOrigin's delta, applied to last frame's light buffer at the next prepareSceneData.
+  Vector3d m_previousLightShift { 0.0, 0.0, 0.0 };
+  bool m_previousLightShiftPending = false;
+  void shiftPreviousLightBuffer(const Rc<DxvkContext>& ctx, uint32_t previousActiveCount);
   uint32_t m_lightSlotsUploaded = 0;  // [PerfCpu]-style counter: slots written last frame (incremental or full)
 public:
   uint32_t getLightSlotsUploaded() const { return m_lightSlotsUploaded; }
@@ -220,11 +356,19 @@ private:
   std::vector<uint16_t> m_lightMappingData{};
   std::vector<LightIdentityGpuEntry> m_lightIdentityData{};
 
-  // Mutex to prevent the debugging UI from accessing the light data after it's been deleted.
+  // The light debug view's copy of this frame's lights, built by prepareSceneData while the view is enabled.
+  // The UI thread reads it while the render thread replaces it, so both hold m_lightUIMutex.
+  std::vector<LightDebugInfo> m_lightDebugSnapshot{};
+  DomeLightDebugInfo m_domeLightDebugSnapshot{};
   mutable std::mutex m_lightUIMutex;
-  std::unique_lock<std::mutex> m_lightDebugUILock = std::unique_lock<std::mutex>(m_lightUIMutex, std::defer_lock);
+
+  // Set by clearFromUIThread and applied on the render thread at the start of prepareSceneData.
+  std::atomic<bool> m_clearRequested { false };
 
   bool getActiveDomeLight(DomeLight& lightOut);
+
+  // Copies m_linearizedLights into m_lightDebugSnapshot while the light debug view is enabled.
+  void updateDebugSnapshot();
 
   void garbageCollectionInternal();
 
@@ -297,6 +441,10 @@ private:
              "If true, scales the RectLight cone half-angle by the light's aspect ratio in tangent space, "
              "producing a cone that matches the rect's proportions. When false (default), the cone is uniform "
              "and independent of the light's width/height. Ignored when enableLegacyRectLightConeShaping is true.");
+  RTX_OPTION("rtx.lights", bool, enableGobos, true,
+             "Enables light gobos, textures that spot lights project onto the scene like a slide projector, for example window frames or foliage shadows. "
+             "Gobos are authored on replacement sphere lights with shaping through the inputs:shaping:gobo attributes. "
+             "Turning this off renders those lights without their gobo texture, which can help to compare the look or performance.");
 };
 
 }  // namespace dxvk

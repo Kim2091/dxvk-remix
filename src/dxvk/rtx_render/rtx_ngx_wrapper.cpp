@@ -24,7 +24,7 @@
 #include <windows.h>
 #include <ntstatus.h>
 #undef WIN32_NO_STATUS
-#include <Winternl.h>
+#include <winternl.h>
 #include <d3dkmthk.h>
 #include <d3dkmdt.h>
 #include <winver.h>
@@ -169,6 +169,16 @@ namespace dxvk
         return {};
 
       return ViewToResourceVK(tex->view, isUAV);
+    }
+
+    // Returns no context when NGX did not provide capability parameters.
+    template <typename T>
+    std::unique_ptr<T> createFeatureContext(DxvkDevice* pDevice) {
+      std::unique_ptr<T> pContext = std::make_unique<T>(pDevice);
+      if (!pContext->hasParameters()) {
+        return nullptr;
+      }
+      return pContext;
     }
   }
 
@@ -422,7 +432,7 @@ namespace dxvk
       return nullptr;
     }
 
-    return std::make_unique<NGXDLSSContext>(m_device);
+    return createFeatureContext<NGXDLSSContext>(m_device);
   }
 
   std::unique_ptr<NGXRayReconstructionContext> NGXContext::createRayReconstructionContext() {
@@ -437,7 +447,7 @@ namespace dxvk
       return nullptr;
     }
 
-    return std::make_unique<NGXRayReconstructionContext>(m_device);
+    return createFeatureContext<NGXRayReconstructionContext>(m_device);
   }
 
   std::unique_ptr<NGXDLFGContext> NGXContext::createDLFGContext() {
@@ -452,7 +462,7 @@ namespace dxvk
       return nullptr;
     }
 
-    return std::make_unique<NGXDLFGContext>(m_device);
+    return createFeatureContext<NGXDLFGContext>(m_device);
   }
 
   std::unique_ptr<NGXNeuralRenderingContext> NGXContext::createDlssNeuralRenderingContext() {
@@ -467,7 +477,7 @@ namespace dxvk
       return nullptr;
     }
 
-    return std::make_unique<NGXNeuralRenderingContext>(m_device);
+    return createFeatureContext<NGXNeuralRenderingContext>(m_device);
   }
 
   std::string NGXContext::getFeatureSearchPathText() const {
@@ -718,7 +728,7 @@ namespace dxvk
     releaseNGXFeature();
   }
 
-  void NGXDLSSContext::initialize(Rc<DxvkContext> renderContext,
+  bool NGXDLSSContext::initialize(Rc<DxvkContext> renderContext,
                                   uint32_t maxRenderSize[2],
                                   uint32_t displayOutSize[2],
                                   bool isContentHDR,
@@ -765,10 +775,14 @@ namespace dxvk
 
     NVSDK_NGX_Result result = NGX_CALL(NGX_VULKAN_CREATE_DLSS_EXT1(m_device->handle(), vkCommandBuffer, CreationNodeMask, VisibilityNodeMask, &m_featureDLSS, m_parameters, &createParams));
 
-    if (NVSDK_NGX_FAILED(result)) {
-      Logger::warn(str::format("Failed to create DLSS feature: ", resultToString(result)));
-      return;
+    if (NVSDK_NGX_FAILED(result) || m_featureDLSS == nullptr) {
+      Logger::err(str::format("Failed to create DLSS feature: ", resultToString(result)));
+      m_outOfVideoMemory = result == NVSDK_NGX_Result_FAIL_OutOfGPUMemory;
+      releaseNGXFeature();
+      return false;
     }
+
+    return true;
   }
 
   void NGXDLSSContext::releaseNGXFeature() {
@@ -778,7 +792,7 @@ namespace dxvk
     }
   }
 
-  NGXDLSSContext::OptimalSettings NGXDLSSContext::queryOptimalSettings(const uint32_t displaySize[2], NVSDK_NGX_PerfQuality_Value perfQuality) const
+  bool NGXDLSSContext::queryOptimalSettings(const uint32_t displaySize[2], NVSDK_NGX_PerfQuality_Value perfQuality, OptimalSettings& outSettings) const
   {
     ScopedCpuProfileZone();
     OptimalSettings settings;
@@ -794,16 +808,17 @@ namespace dxvk
 
     if (NVSDK_NGX_FAILED(result)) {
       Logger::err(str::format("Querying optimal settings failed: ", resultToString(result)));
-      return settings;
+      return false;
     }
 
-    return settings;
+    outSettings = settings;
+    return true;
   }
 
   bool NGXDLSSContext::evaluateDLSS(
     Rc<DxvkContext> renderContext,
     const NGXBuffers& buffers,
-    const NGXSettings& settings) const
+    const NGXSettings& settings)
   {
     if (!m_featureDLSS)
       return false;
@@ -850,6 +865,8 @@ namespace dxvk
     result = NGX_CALL(NGX_VULKAN_EVALUATE_DLSS_EXT(vkCommandbuffer, m_featureDLSS, m_parameters, &evalParams));
 
     if (NVSDK_NGX_FAILED(result)) {
+      Logger::err(str::format("DLSS evaluation failed: ", resultToString(result)));
+      m_outOfVideoMemory = result == NVSDK_NGX_Result_FAIL_OutOfGPUMemory;
       success = false;
     }
 
@@ -863,7 +880,7 @@ namespace dxvk
     releaseNGXFeature();
   }
 
-  void NGXRayReconstructionContext::initialize(Rc<DxvkContext> renderContext,
+  bool NGXRayReconstructionContext::initialize(Rc<DxvkContext> renderContext,
                                   uint32_t maxRenderSize[2],
                                   uint32_t displayOutSize[2],
                                   bool isContentHDR,
@@ -932,10 +949,14 @@ namespace dxvk
                                                            m_parameters,
                                                            &dlssdCreateParams));
 
-    if (NVSDK_NGX_FAILED(result)) {
+    if (NVSDK_NGX_FAILED(result) || m_featureRayReconstruction == nullptr) {
       Logger::err(str::format("Failed to create DLSS-RR feature: ", resultToString(result)));
-      return;
+      m_outOfVideoMemory = result == NVSDK_NGX_Result_FAIL_OutOfGPUMemory;
+      releaseNGXFeature();
+      return false;
     }
+
+    return true;
   }
 
   void NGXRayReconstructionContext::releaseNGXFeature() {
@@ -946,7 +967,7 @@ namespace dxvk
   }
 
 
-  NGXRayReconstructionContext::QuerySettings NGXRayReconstructionContext::queryOptimalSettings(const uint32_t displaySize[2], NVSDK_NGX_PerfQuality_Value perfQuality) const {
+  bool NGXRayReconstructionContext::queryOptimalSettings(const uint32_t displaySize[2], NVSDK_NGX_PerfQuality_Value perfQuality, QuerySettings& outSettings) const {
     ScopedCpuProfileZone();
     QuerySettings settings;
     // Note: Deprecated, should not be used but still must be passed into the query function.
@@ -961,16 +982,17 @@ namespace dxvk
 
     if (NVSDK_NGX_FAILED(result)) {
       Logger::err(str::format("Querying optimal settings failed: ", resultToString(result)));
-      return settings;
+      return false;
     }
 
-    return settings;
+    outSettings = settings;
+    return true;
   }
 
   bool NGXRayReconstructionContext::evaluateRayReconstruction(
     Rc<DxvkContext> renderContext,
     const NGXBuffers& buffers,
-    const NGXSettings& settings) const {
+    const NGXSettings& settings) {
     if (!m_featureRayReconstruction) {
       return false;
     }
@@ -1033,7 +1055,7 @@ namespace dxvk
     evalParams_DLDN.pInDepth = &depthResource;
     evalParams_DLDN.pInExposureTexture = nullptr;
     evalParams_DLDN.pInMotionVectors = &motionVectorsResource;
-    evalParams_DLDN.pInBiasCurrentColorMask = nullptr;
+    evalParams_DLDN.pInBiasCurrentColorMask = settings.antiGhost ? &biasCurrentColorMaskResource : nullptr;
     evalParams_DLDN.InJitterOffsetX = settings.jitterOffset[0];
     evalParams_DLDN.InJitterOffsetY = settings.jitterOffset[1];
     evalParams_DLDN.InPreExposure = settings.preExposure;
@@ -1050,6 +1072,8 @@ namespace dxvk
     result = NGX_CALL(NGX_VULKAN_EVALUATE_DLSSD_EXT(vkCommandbuffer, m_featureRayReconstruction, m_parameters, &evalParams_DLDN));
 
     if (NVSDK_NGX_FAILED(result)) {
+      Logger::err(str::format("DLSS-RR evaluation failed: ", resultToString(result)));
+      m_outOfVideoMemory = result == NVSDK_NGX_Result_FAIL_OutOfGPUMemory;
       success = false;
     }
 
@@ -1201,7 +1225,8 @@ namespace dxvk
     camera.getJittering(consts.jitterOffset);
     toNGX(consts.mvecScale, motionVectorScale);
     toNGX(consts.cameraPinholeOffset, Vector2(0.0, 0.0));
-    toNGX(consts.cameraPos, camera.getPosition());
+    // The camera in cache space, so a render origin shift is no camera move (rtx_render_origin.h).
+    toNGX(consts.cameraPos, camera.getCachePosition());
     toNGX(consts.cameraUp, camera.getUp());
     toNGX(consts.cameraRight, camera.getRight());
     toNGX(consts.cameraFwd, camera.getDirection());

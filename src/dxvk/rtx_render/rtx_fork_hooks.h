@@ -143,7 +143,7 @@ namespace dxvk {
     // Implementation in rtx_fork_capture.cpp.
     void captureCoordSystemSkip(lss::Export& exportPrep);
 
-    // Drains the deferred external-light erases, updates and activations, in that order,
+    // Drains the deferred external-light erases and activations, in that order,
     // then activates the persistent lights.
     // Called at the top of LightManager::prepareSceneData, before linearization.
     // Requires friend access to LightManager (see rtx_light_manager.h).
@@ -151,7 +151,7 @@ namespace dxvk {
     void flushPendingLightMutations(LightManager& mgr);
 
     // Updates an externally tracked or external API light in place, with static-light sleep.
-    // A static light stops copying new data once isStaticCount reaches numFramesToPutLightsToSleep,
+    // A static light stops copying unchanged data once isStaticCount reaches numFramesToPutLightsToSleep,
     // which preserves its temporal denoiser data.
     // Pass kInvalidExternallyTrackedLightId as externalId for an external API light.
     // Implementation in rtx_fork_light.cpp.
@@ -290,6 +290,12 @@ namespace dxvk {
     // Implementation in rtx_fork_api_entry.cpp.
     void presentCallbackDispatch();
 
+    // Ends the frame, so the next API submission fires the beginScene callback again.
+    // Called from the D3D9 swapchain's Present of the scene output, which also ends the frame of a host that
+    // presents with the game's own device.
+    // Implementation in rtx_fork_api_entry.cpp.
+    void nativePresentEndFrame();
+
     // Fills the RegisterCallbacks, AutoInstancePersistentLights and UpdateLightDefinition interface slots.
     // Only these extern "C" functions can be named from another translation unit.
     // remixapi_InitializeLibrary assigns the anonymous-namespace entry points itself.
@@ -364,12 +370,12 @@ namespace dxvk {
     // Implementation in rtx_fork_fsr.cpp.
     uint32_t fsrJitterSequenceLength(uint32_t finalWidth, uint32_t renderWidth);
 
-    // Returns true when FSR frame generation is selected, enabled and supported on this device.
-    // Backs DxvkContext::isFSRFGEnabled, which D3D9SwapChainEx uses to choose its presenter.
+    // Returns true when FSR frame generation is selected and supported on this device, and has not failed for the session.
+    // Backs DxvkContext::isFSRFGEnabled, which the D3D9 and D3D11 swapchains use to choose their presenter.
     // Implementation in rtx_fork_fsr_framegen.cpp.
     bool isFsrFrameGenEnabled(DxvkDevice* device);
 
-    // Returns true when either frame-generation backend is enabled.
+    // Returns true when a frame-generation backend is selected.
     // The dev menu disables its V-Sync widgets while this is true.
     // Implementation in rtx_fork_upscaler_ui.cpp.
     bool anyFrameGenerationEnabled();
@@ -378,12 +384,16 @@ namespace dxvk {
     // Implementation in rtx_fork_upscaler_ui.cpp.
     bool anyFrameGenerationSupported(const Rc<DxvkContext>& ctx, bool isDlfgSupported);
 
-    // Draws the frame-generation panel: the Off / DLSS / FSR combo, a status line
+    // Draws the frame-generation panel: the Off / DLSS / FSR combo, the status with its reason,
     // and the selected backend's extra controls.
-    // The combo is the enable control (see fork_hooks::applyFrameGenerationType),
-    // so the menus call this instead of ImGUI::showDLFGOptions.
+    // The combo, rtx.frameGenerationType, is the only control that enables frame generation.
     // Implementation in rtx_fork_upscaler_ui.cpp.
     void showFrameGenerationOptions(const Rc<DxvkContext>& ctx, bool isDlfgSupported);
+
+    // Says which DLSS feature failed, or that XeSS did, and what runs instead.
+    // Draws nothing when the selected upscaler is not the replacement for a failed one.
+    // Implementation in rtx_fork_upscaler_ui.cpp.
+    void showUpscalerFailure(const Rc<DxvkContext>& ctx);
 
     // Draws the FSR upscaler settings: the status, the preset combo and the render resolution.
     // Implementation in rtx_fork_upscaler_ui.cpp.

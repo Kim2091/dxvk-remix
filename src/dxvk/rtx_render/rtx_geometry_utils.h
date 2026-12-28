@@ -22,12 +22,15 @@
 #pragma once
 
 #include "dxvk_include.h"
+#include <unordered_map>
+
 #include "dxvk_context.h"
 #include "dxvk_pipemanager.h"
 
 #include "../util/util_matrix.h"
 #include "rtx/pass/gen_tri_list_index_buffer_indices.h"
 #include "rtx/pass/terrain_baking/decode_and_add_opacity_binding_indices.h"
+#include "rtx/pass/wind_deform_binding_indices.h"
 #include "rtx_types.h"
 #include "rtx_common_object.h"
 #include "rtx_staging.h"
@@ -65,6 +68,17 @@ namespace dxvk {
     uint32_t m_skinningCommands = 0;
     // The skinning context's current batch: what it records until its next flush submits it.
     uint64_t m_skinningBatch = 1;
+    // rtx.windDeform statistics, taken by takeWindDeformStats.
+    uint64_t m_windInstances = 0;
+    uint64_t m_windVertices = 0;
+    uint64_t m_windDispatches = 0;
+    // rtx.wind.batchedDeform: the jobs queued since the last flush, and the buffers they write and read (kept alive
+    // and tracked by the command list of the dispatch).
+    std::vector<WindDeformJob> m_windJobs;
+    std::unordered_map<uint64_t, uint32_t> m_windJobIndex;  // a job's current-position address -> its index
+    std::vector<Rc<DxvkBuffer>> m_windJobBuffers;
+    std::vector<Rc<DxvkBuffer>> m_windJobReadBuffers;
+    Rc<DxvkBuffer> m_windJobsGpu;
     // The skinning constants of the last dispatch. Only the bones it used are current.
     std::unique_ptr<SkinningArgs> m_skinningArgs;
 
@@ -119,6 +133,14 @@ namespace dxvk {
       float costPerTexelTapPerMicroTriangleBudget;
       const std::vector<uint16_t>& numTexelsPerMicrotriangle;
 
+      // rtx.opacityMicromap.building.minMaxBake: the min/max opacity chain of the opacity texture, or null to bake from
+      // the texels alone. A texture axis either repeats or is clamped to its edge.
+      Rc<DxvkBuffer> opacityChain;
+      bool opacityChainRepeatsU = false;
+      bool opacityChainRepeatsV = false;
+      // Set to also bake from the texels alone and count the differences here (minMaxBake.check).
+      Rc<DxvkBuffer> opacityChainCheckCounters;
+
       BakeOpacityMicromapDesc(const std::vector<uint16_t>& _numTexelsPerMicrotriangle)
         : numTexelsPerMicrotriangle(_numTexelsPerMicrotriangle) { }
     };
@@ -151,6 +173,9 @@ namespace dxvk {
       uint32_t& availableBakingBudget,
       Rc<DxvkBuffer> opacityMicromapBuffer) const;
 
+    // Builds the min/max opacity chain of mip 0 of a texture (rtx/pass/opacity_micromap/opacity_chain_shared.h).
+    void dispatchBuildOpacityChain(const Rc<DxvkContext>& ctx, const Rc<DxvkImageView>& opacityView, const Rc<DxvkBuffer>& chain) const;
+
     struct TextureConversionInfo {
       ReplacementMaterialTextureType::Enum type = ReplacementMaterialTextureType::Count;
       const TextureRef* sourceTexture = nullptr;
@@ -164,6 +189,30 @@ namespace dxvk {
       Rc<DxvkContext> ctx,
       const TextureRef& colorOpacityTexture,
       const std::vector<TextureConversionInfo>& conversionInfos);
+
+    // The exact decode of interleaveGeometry (INTERLEAVE_DECODE_EXACT): Vulkan format rules,
+    // then decoded * scale + bias per component. It always runs on the GPU.
+    struct VertexDecode {
+      float positionScale[3] = { 1.f, 1.f, 1.f };
+      float positionBias[3] = { 0.f, 0.f, 0.f };
+      float normalScale[3] = { 1.f, 1.f, 1.f };
+      float normalBias[3] = { 0.f, 0.f, 0.f };
+      float texcoordScale[2] = { 1.f, 1.f };
+      float texcoordBias[2] = { 0.f, 0.f };
+      // INTERLEAVE_DECODE_SWIZZLE_* bits.
+      uint32_t swizzles = 0;
+    };
+
+    // Returns the bytes the exact decode reads for one element of format, a multiple of 4.
+    // Returns 0 for a format the exact decode does not read.
+    static uint32_t exactDecodeReadBytes(VkFormat format);
+    // Returns the components one element of format holds, or 0 for a format the exact decode does not read.
+    static uint32_t exactDecodeComponents(VkFormat format);
+    // Returns the bytes decodeSkin reads for one element of a blend index format, a multiple of 4.
+    // Returns 0 for a format it does not read.
+    static uint32_t skinIndexReadBytes(VkFormat format);
+    // Returns the blend indices one element of format holds, or 0 for a format decodeSkin does not read.
+    static uint32_t skinIndexComponents(VkFormat format);
 
     struct InterleavedGeometryDescriptor {
       Rc<DxvkBuffer> buffer = nullptr;
@@ -187,6 +236,10 @@ namespace dxvk {
     static void processGeometryBuffers(const InterleavedGeometryDescriptor& desc, RaytraceGeometry& output);
     static void processGeometryBuffers(const RasterGeometry& input, RaytraceGeometry& output);
     static size_t computeOptimalVertexStride(const RasterGeometry& input, bool forceNormals = false);
+    // Returns the video memory copy of a USD mesh's vertex buffer (RasterGeometry::sharedVertexCopy), and makes it when no
+    // geometry holds one. The copy is freed with the last geometry that holds it. Only the CS thread calls this.
+    static std::shared_ptr<const Rc<DxvkBuffer>> acquireSharedVertexCopy(const Rc<DxvkContext>& ctx, const RasterGeometry& input);
+
     static void cacheVertexDataOnGPU(const Rc<DxvkContext>& ctx, const RasterGeometry& input, RaytraceGeometry& output, bool forceNormals = false);
     
     // Calculate the maximum UV tile size (i.e. minimum UV density) of a draw call.
@@ -195,7 +248,8 @@ namespace dxvk {
     /**
      * \brief Execute a compute shader to generate a triangle list from arbitrary topologies
      */
-    void dispatchGenTriList(const Rc<DxvkContext>& ctx, const GenTriListArgs& args, const DxvkBufferSlice& dst, const RasterBuffer* srcBuffer) const;
+    void dispatchGenTriList(const Rc<DxvkContext>& ctx, const GenTriListArgs& args, const DxvkBufferSlice& dst, const RasterBuffer* srcBuffer,
+                            bool forceGpu = false) const;
 
     /**
      * \brief rtx.alphaBake.census: counts the triangles of a baked opacity micromap array that are
@@ -236,12 +290,31 @@ namespace dxvk {
     
     /**
       * \brief Execute a compute shader to interleave vertex data into a single buffer
+      *
+      * With decode set, the inputs are read with the exact decode (VertexDecode) on the GPU.
       */
     void interleaveGeometry(
       const Rc<DxvkContext>& ctx,
       const RasterGeometry& input,
       InterleavedGeometryDescriptor& output,
-      bool forceNormals = false) const;
+      bool forceNormals = false,
+      const VertexDecode* decode = nullptr) const;
+
+    /**
+      * \brief Decodes blend weights and blend indices into the layout gpu_skinning reads
+      *
+      * Writes INTERLEAVE_SKIN_STRIDE bytes per vertex to output: the first three weights as floats, then the indices
+      * packed into bytes. The weights are read with the exact decode. indices may be null. swizzles takes
+      * INTERLEAVE_DECODE_SWIZZLE_POSITION for the weights and INTERLEAVE_DECODE_SWIZZLE_COLOR0 for the indices.
+      * It always runs on the GPU.
+      */
+    void decodeSkin(
+      const Rc<DxvkContext>& ctx,
+      const RasterBuffer& weights,
+      const RasterBuffer* indices,
+      uint32_t vertexCount,
+      uint32_t swizzles,
+      const Rc<DxvkBuffer>& output) const;
 
     /**
       * \brief Execute a compute shader to generate smooth normals on the GPU
@@ -257,6 +330,49 @@ namespace dxvk {
       const Rc<DxvkContext>& ctx,
       const RasterGeometry& input,
       RaytraceGeometry& geo);
+
+    /**
+      * \brief rtx.windDeform: moves the geometry's positions in place with the draw's wind
+      * (SkinningData::wind, remixapi_InstanceInfoWindEXT). The buffer must hold the rest pose,
+      * as cacheVertexDataOnGPU leaves it, and must be the geometry's own (not aliased from the mesh).
+      */
+    void dispatchWindDeform(
+      const Rc<DxvkContext>& ctx,
+      const SceneDraw& drawCallState,
+      const RaytraceGeometry& geo);
+
+    // The push constants of both wind passes for geo, or false when its formats are not supported.
+    static bool windDeformArgs(const SceneDraw& drawCallState, const RaytraceGeometry& geo, WindDeformArgs& args);
+
+    /**
+      * \brief rtx.wind.batchedDeform: queues the geometry's wind (SkinningData::wind) for flushWindDeform, which moves
+      * every queued geometry in one dispatch. rest: the mesh's own vertices, read for the rest pose when they are
+      * addressable 32-bit float positions; otherwise (or null) the current buffer is moved in place and must hold the
+      * rest pose (cacheVertexDataOnGPU just filled it). previousMode: WIND_DEFORM_PREVIOUS_*; COPY needs the rest
+      * pose from the mesh. False: nothing was queued (unsupported formats, no addresses); the geometry keeps its pose.
+      */
+    bool queueWindDeform(const SceneDraw& drawCallState, const RaytraceGeometry& geo, const RasterGeometry* rest,
+                         uint32_t previousMode);
+    // Whether the mesh's vertices can be read for the rest pose of geo (queueWindDeform's rest).
+    static bool canReadRestPose(const RasterGeometry& rest, const RaytraceGeometry& geo);
+    // Records the queued wind as one dispatch, with the barriers around it. SceneManager::prepareSceneData, before
+    // the BLAS builds (the GPU stage "WindDeform").
+    void flushWindDeform(const Rc<DxvkContext>& ctx);
+    bool hasQueuedWindDeform() const { return !m_windJobs.empty(); }
+    // Scene clear: the queued jobs are dropped.
+    void dropQueuedWindDeform();
+    // The device runs the batched pass: rtx.wind.batchedDeform, buffer device addresses and 64-bit shader integers.
+    bool windBatchSupported() const;
+
+    // rtx.windDeform statistics since the last call: instances and vertices moved, and compute dispatches for them.
+    void takeWindDeformStats(uint64_t& instances, uint64_t& vertices, uint64_t& dispatches) {
+      instances = m_windInstances;
+      vertices = m_windVertices;
+      dispatches = m_windDispatches;
+      m_windInstances = 0;
+      m_windVertices = 0;
+      m_windDispatches = 0;
+    }
 
     inline void flushCommandList() {
       if (m_skinningContext->getCommandList() != nullptr && m_skinningCommands > 0) {

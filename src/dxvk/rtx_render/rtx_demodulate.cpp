@@ -35,11 +35,13 @@
 #include "rtx_debug_view.h"
 
 #include <rtx_shaders/demodulate.h>
+#include <rtx_shaders/demodulate_layers.h>
 
 namespace dxvk {
 
   // Defined within an unnamed namespace to ensure unique definition across binary
   namespace {
+    // Without the OpenPBR layer guides: the albedo is read only and no material is bound.
     class DemodulateShader : public ManagedShader {
       SHADER_SOURCE(DemodulateShader, VK_SHADER_STAGE_COMPUTE_BIT, demodulate)
 
@@ -50,10 +52,10 @@ namespace dxvk {
         TEXTURE2D(DEMODULATE_BINDING_SHARED_FLAGS_INPUT)
         TEXTURE2D(DEMODULATE_BINDING_PRIMARY_VIRTUAL_WORLD_SHADING_NORMAL_INPUT)
         TEXTURE2D(DEMODULATE_BINDING_PRIMARY_LINEAR_VIEW_Z_INPUT)
-        TEXTURE2D(DEMODULATE_BINDING_PRIMARY_ALBEDO_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_PRIMARY_ALBEDO_INPUT_OUTPUT)
         TEXTURE2D(DEMODULATE_BINDING_SECONDARY_VIRTUAL_WORLD_SHADING_NORMAL_INPUT)
         TEXTURE2D(DEMODULATE_BINDING_SECONDARY_LINEAR_VIEW_Z_INPUT)
-        TEXTURE2D(DEMODULATE_BINDING_SECONDARY_ALBEDO_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_SECONDARY_ALBEDO_INPUT_OUTPUT)
         TEXTURE2D(DEMODULATE_BINDING_INDIRECT_RADIANCE_HIT_DISTANCE_INPUT)
         TEXTURE2D(DEMODULATE_BINDING_ACTIVE_PIXEL_MASK_INPUT)
         TEXTURE2D(DEMODULATE_BINDING_PIXEL_SAMPLING_RATE_INPUT)
@@ -72,6 +74,46 @@ namespace dxvk {
     };
 
     PREWARM_SHADER_PIPELINE(DemodulateShader);
+
+    // With them (OPAQUE_MATERIAL_LAYERS): bound while a layered material is loaded (RtFrameFeatures::layers).
+    class DemodulateLayersShader : public ManagedShader {
+      SHADER_SOURCE(DemodulateLayersShader, VK_SHADER_STAGE_COMPUTE_BIT, demodulate_layers)
+
+      PUSH_CONSTANTS(VkExtent2D)
+
+      BEGIN_PARAMETER()
+        CONSTANT_BUFFER(DEMODULATE_BINDING_CONSTANTS)
+        TEXTURE2D(DEMODULATE_BINDING_SHARED_FLAGS_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_PRIMARY_VIRTUAL_WORLD_SHADING_NORMAL_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_PRIMARY_LINEAR_VIEW_Z_INPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_PRIMARY_ALBEDO_INPUT_OUTPUT)
+        TEXTURE2D(DEMODULATE_BINDING_SECONDARY_VIRTUAL_WORLD_SHADING_NORMAL_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_SECONDARY_LINEAR_VIEW_Z_INPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_SECONDARY_ALBEDO_INPUT_OUTPUT)
+        TEXTURE2D(DEMODULATE_BINDING_INDIRECT_RADIANCE_HIT_DISTANCE_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_ACTIVE_PIXEL_MASK_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_PIXEL_SAMPLING_RATE_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_SHARED_MATERIAL_DATA0_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_SHARED_SURFACE_INDEX_INPUT)
+        STRUCTURED_BUFFER(DEMODULATE_BINDING_SURFACE_MATERIAL_DATA_INPUT)
+        STRUCTURED_BUFFER(DEMODULATE_BINDING_SURFACE_MATERIAL_EXT_DATA_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_PRIMARY_LAYERS_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_SECONDARY_LAYERS_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_PRIMARY_BASE_REFLECTIVITY_INPUT)
+        TEXTURE2D(DEMODULATE_BINDING_SECONDARY_BASE_REFLECTIVITY_INPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_PRIMARY_DIRECT_DIFFUSE_RADIANCE_INPUT_OUTPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_PRIMARY_DIRECT_SPECULAR_RADIANCE_INPUT_OUTPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_PRIMARY_INDIRECT_DIFFUSE_RADIANCE_INPUT_OUTPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_PRIMARY_INDIRECT_SPECULAR_RADIANCE_INPUT_OUTPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_SECONDARY_COMBINED_DIFFUSE_RADIANCE_INPUT_OUTPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_SECONDARY_COMBINED_SPECULAR_RADIANCE_INPUT_OUTPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_PRIMARY_SPECULAR_ALBEDO_OUTPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_SECONDARY_SPECULAR_ALBEDO_OUTPUT)
+        RW_TEXTURE2D(DEMODULATE_BINDING_DEBUG_VIEW_OUTPUT)
+      END_PARAMETER()
+    };
+
+    PREWARM_SHADER_PIPELINE(DemodulateLayersShader);
   }
 
   DemodulatePass::DemodulatePass(dxvk::DxvkDevice* device)
@@ -111,10 +153,29 @@ namespace dxvk {
     ctx->bindResourceView(DEMODULATE_BINDING_SHARED_FLAGS_INPUT, rtOutput.m_sharedFlags.view, nullptr);
     ctx->bindResourceView(DEMODULATE_BINDING_PRIMARY_VIRTUAL_WORLD_SHADING_NORMAL_INPUT, rtOutput.m_primaryVirtualWorldShadingNormalPerceptualRoughness.view, nullptr);
     ctx->bindResourceView(DEMODULATE_BINDING_PRIMARY_LINEAR_VIEW_Z_INPUT, rtOutput.m_primaryLinearViewZ.view, nullptr);
-    ctx->bindResourceView(DEMODULATE_BINDING_PRIMARY_ALBEDO_INPUT, rtOutput.m_primaryAlbedo.view, nullptr);
+    // Read-write with the layer guides: the diffuse albedo guide of pixels with an OpenPBR fuzz is written back
+    // (calcDiffuseAlbedoGuide).
+    ctx->bindResourceView(DEMODULATE_BINDING_PRIMARY_ALBEDO_INPUT_OUTPUT, rtOutput.m_primaryAlbedo.view, nullptr);
     ctx->bindResourceView(DEMODULATE_BINDING_SECONDARY_VIRTUAL_WORLD_SHADING_NORMAL_INPUT, rtOutput.m_secondaryVirtualWorldShadingNormalPerceptualRoughness.view, nullptr);
     ctx->bindResourceView(DEMODULATE_BINDING_SECONDARY_LINEAR_VIEW_Z_INPUT, rtOutput.m_secondaryLinearViewZ.view, nullptr);
-    ctx->bindResourceView(DEMODULATE_BINDING_SECONDARY_ALBEDO_INPUT, rtOutput.m_secondaryAlbedo.view, nullptr);
+    ctx->bindResourceView(DEMODULATE_BINDING_SECONDARY_ALBEDO_INPUT_OUTPUT, rtOutput.m_secondaryAlbedo.view, nullptr);
+    // The integration surface's material, for the layer guides.
+    ctx->bindResourceView(DEMODULATE_BINDING_SHARED_MATERIAL_DATA0_INPUT, rtOutput.m_sharedMaterialData0.view, nullptr);
+    ctx->bindResourceView(DEMODULATE_BINDING_SHARED_SURFACE_INDEX_INPUT, rtOutput.m_sharedSurfaceIndex.view(Resources::AccessType::Read), nullptr);
+    {
+      const Rc<DxvkBuffer> surfaceMaterialBuffer = ctx->getSceneManager().getSurfaceMaterialBuffer();
+      const Rc<DxvkBuffer> surfaceMaterialExtensionBuffer = ctx->getSceneManager().getSurfaceMaterialExtensionBuffer();
+      ctx->bindResourceBuffer(DEMODULATE_BINDING_SURFACE_MATERIAL_DATA_INPUT,
+                              DxvkBufferSlice(surfaceMaterialBuffer, 0, surfaceMaterialBuffer->info().size));
+      ctx->bindResourceBuffer(DEMODULATE_BINDING_SURFACE_MATERIAL_EXT_DATA_INPUT, surfaceMaterialExtensionBuffer.ptr() ?
+                              DxvkBufferSlice(surfaceMaterialExtensionBuffer, 0, surfaceMaterialExtensionBuffer->info().size) :
+                              DxvkBufferSlice());
+    }
+    // The pixel's coat weight and roughness (null until a layered material is loaded).
+    ctx->bindResourceView(DEMODULATE_BINDING_PRIMARY_LAYERS_INPUT,
+      rtOutput.m_primaryLayers.isValid() ? rtOutput.m_primaryLayers.view : nullptr, nullptr);
+    ctx->bindResourceView(DEMODULATE_BINDING_SECONDARY_LAYERS_INPUT,
+      rtOutput.m_secondaryLayers.isValid() ? rtOutput.m_secondaryLayers.view : nullptr, nullptr);
 
     // m_indirectRadianceHitDistance and m_primaryIndirectDiffuseRadiance are aliased
     // RestirGI already updated m_primaryIndirectDiffuseRadiance for primary surface pixels
@@ -159,7 +220,9 @@ namespace dxvk {
     ctx->bindResourceView(DEMODULATE_BINDING_SECONDARY_SPECULAR_ALBEDO_OUTPUT, rtOutput.m_secondarySpecularAlbedo.view(Resources::AccessType::Write), nullptr);
     ctx->bindResourceView(DEMODULATE_BINDING_DEBUG_VIEW_OUTPUT, debugView.getDebugOutput(), nullptr);
 
-    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, DemodulateShader::getShader());
+    ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, ctx->getFrameFeatures().layers()
+      ? DemodulateLayersShader::getShader()
+      : DemodulateShader::getShader());
     ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
   }
   

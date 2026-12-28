@@ -178,12 +178,46 @@ What the parser enforces:
 | `label` | Overrides the title-cased id. Must not be empty |
 | `tooltip` | Hover text, shown unformatted - a `%` in it is safe |
 | `items` | Turns an `int` into a labelled combo, entries separated by `\|` |
+| `gameValue` | Binds the parameter to a game value key (section 4, "Binding a parameter to a game value") |
 
 `items` is valid only on an `int`, requires `step 1`, and requires exactly one
 entry per representable value - widen the range and forget the list and you get
 `items declares 3 entries but the range covers 4 values`. The list is indexed
 by the value minus the minimum, so `int 3 [0..3]` with four items starts on the
 fourth.
+
+### Binding a parameter to a game value
+
+```text
+//! remixfx param.fade = color4 1 1 1 0
+//! remixfx param.fade.gameValue = __fo4.imod.fade
+```
+
+`gameValue` names a key in the runtime's game-state store, the one an API
+plugin writes with `remixapi_SetGameValue` ([RemixApi.md](RemixApi.md),
+"Game-state"). While the key is set, its value replaces the parameter for every
+frame the effect runs, and the panel shows the game's value, greyed out, with
+the key under it. While it is not set, or does not parse, the user's value
+applies, so the effect still works without the plugin.
+
+The value is text: whitespace-separated numbers, one per component, or a single
+number for all of them. `"1 1 1 0.4"` sets a `color4`; `"0"` sets all four
+components of a `float4`. Each component is clamped to the declared range, and
+`int` and `bool` components are rounded as the widgets would round them. A
+value with the wrong number of components, or anything that is not a finite
+number, is ignored for that frame. The key must be one token with no spaces.
+
+This is how an effect follows the game: the plugin publishes the game's state
+under keys of its own choosing (by convention `__<game>.<subsystem>.<name>`),
+and the effect file, not the runtime, says which parameter each key drives.
+The user's stored value is never overwritten, so the effect returns to it when
+the plugin stops setting the key.
+
+Optional post effects normally follow `rtx.postfx.enable`, which the Medium and
+Low graphics presets turn off. With `rtx.postfx.external.runGameDrivenWithPostFxOff`
+on, an enabled effect that follows a game value the game currently sets runs
+anyway, so an effect that stands in for a game's own screen effect does not
+depend on the quality preset.
 
 ### Grouping with `param.category`
 
@@ -604,8 +638,9 @@ one of these numbers.
 | 14 | `SamplerState RemixFxSceneLinearSampler` | Linear, clamp-to-edge |
 | 15 | `RWTexture1D<float> RemixFxFocusState` | Tracked DoF auto-focus distance; read element 0. Treat as read-only |
 | 16 | `Texture2D<float> RemixFxProjectedDepth` | Projection-space `z / w`. Prefer linear depth for physical distances |
-| 17 | *reserved* | Held free so a future scene binding cannot move binding 18 out from under shipped effects |
+| 17 | `StructuredBuffer<RemixFxDistortionVolume> RemixFxDistortionVolumes` | The distortion volumes a host set with `remixapi_SetDistortionVolumes`, `remixFxFrame.distortionVolumeCount` of them (section 7, "Distortion volumes") |
 | 18 | `ConstantBuffer<RemixFxParameters> remixFxParams` | Declared parameter values |
+| 19 | `Texture3D<float> RemixFxAirShadow` | How much of a game's light in the air reaches the air in front of the picture (section 7, "Light in the air"). Read it with `remixFxAirLit` |
 
 None of the G-buffers is guaranteed to exist: which ones the renderer produced
 this frame depends on the pipeline configuration. **Ask before you read**, and
@@ -709,6 +744,45 @@ Position helpers: `remixFxScreenUvToNdc`, `remixFxViewDirection`,
 preserve the signed depth convention, so feed them linear depth as it comes.
 
 ---
+
+### Distortion volumes
+
+A host can describe screen distortion, a game's refraction or heat-haze shells,
+as spheres with `remixapi_SetDistortionVolumes` (Remix API 1.9; up to 64). The
+runtime does not trace or draw them. Every effect sees them at binding 17, with
+their number in `remixFxFrame.distortionVolumeCount` and
+`REMIXFX_INPUT_DISTORTION_VOLUMES` set while there are any:
+
+```hlsl
+for (uint i = 0u; i < remixFxFrame.distortionVolumeCount; i++) {
+  const RemixFxDistortionVolume volume = RemixFxDistortionVolumes[i];
+  const float3 center = mul(remixFxFrame.worldToView, float4(volume.position, 0.0f)).xyz;
+  // Intersect the view ray with the sphere, compare with remixFxLoadLinearDepth, offset the lookup.
+}
+```
+
+`position` is relative to the camera, in world axes and units, so the effect
+needs only the rotation of `worldToView` (`w = 0`) and no origin. How a volume
+bends the view is the effect's choice; `strength` is the host's scale for it.
+
+### Light in the air
+
+Some games add a light of their own to the air (volumetric light beams) as
+display values, which an effect can repeat. Its shadow comes from the runtime.
+A host sets `rtx.airShadow.direction` (the way the light travels, world space)
+and `rtx.airShadow.reach`: a share `exp(-reach / distance)` of the light is in
+front of a distance. The runtime then traces shadow rays through a grid of 64 x
+36 cells and 12 slices that hold the same share each, joins them with the last
+frames', and sets `REMIXFX_INPUT_AIR_SHADOW`:
+
+```hlsl
+// The light in front of this pixel, with its shadows. Without the input it is the share itself.
+const float lit = remixFxAirLit(uv, exp(-reach / abs(remixFxLoadLinearDepth(uv))));
+color += lightOfTheAir * lit;
+```
+
+Opaque surfaces and the solid part of alpha-tested ones cast it; glass and water
+do not. With `reach` 0, the default, nothing is traced.
 
 ## 8. `historyInvalid` vs `cameraCut`
 
@@ -886,11 +960,13 @@ the log.
 An external effect is also governed by **Post FX Enabled**, the stack's master
 switch for optional effects.
 
-`effectEnabledStates`, `effectParameterValues`, `effectSearchPath` and
-`slangCompilerPath` are read only when effects are loaded: on first use, on
-**Reload External Effects**, on a hot reload, and after the device is
-recreated. Setting them at any other time, from a config file or the Remix
-API, takes effect at the next load. The other options are read every frame.
+`effectSearchPath` and `slangCompilerPath` are read only when effects are
+loaded: on first use, on **Reload External Effects**, on a hot reload, and
+after the device is recreated. Setting them at any other time, from a config
+file or the Remix API, takes effect at the next load. `effectEnabledStates` and
+`effectParameterValues` are read at every load and are also applied to the
+loaded effects at the end of the frame they change in. The other options are
+read every frame.
 
 ---
 

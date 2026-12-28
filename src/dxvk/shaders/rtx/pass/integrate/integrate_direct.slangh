@@ -29,6 +29,7 @@
 #include "rtx/concept/surface/surface.slangh"
 #include "rtx/concept/surface_material/surface_material.slangh"
 #include "rtx/algorithm/integrator_direct.slangh"
+#include "rtx/algorithm/bsdf_furnace.slangh"
 #include "rtx/pass/sparse_rendering/sparse_rendering.slangh"
 #include "rtx/pass/sparse_rendering/compact_active_pixels.slangh"
 
@@ -62,6 +63,10 @@ void deserializeInteractions(
     polymorphicSurfaceMaterialInteraction = polymorphicSurfaceMaterialInteractionReadFromGBuffer(
       pixelCoordinate, PrimaryWorldShadingNormal, PrimaryPerceptualRoughness, PrimaryAlbedo, PrimaryBaseReflectivity,
       SharedMaterialData0, SharedMaterialData1, SharedSurfaceIndex, SharedSubsurfaceData, SharedSubsurfaceDiffusionProfileData);
+#if OPAQUE_MATERIAL_LAYERS && defined(HAS_LAYER_IMAGES)
+    // The pixel's coat weight and roughness (the layer image).
+    polymorphicSurfaceMaterialInteractionApplyLayerTexel(polymorphicSurfaceMaterialInteraction, PrimaryLayers[pixelCoordinate]);
+#endif
   }
   else
   {
@@ -71,9 +76,32 @@ void deserializeInteractions(
     minimalSurfaceInteraction = minimalSurfaceInteractionReadFromGBufferWithError(
       pixelCoordinate, aliasedData0.SecondaryWorldPositionWorldTriangleNormal, aliasedData2.SecondaryPositionError);
 
+#if OPAQUE_MATERIAL_LAYERS && defined(HAS_LAYER_IMAGES)
+    // A split coat PSR pixel's secondary surface is its first hit, whose material is not in the Shared images
+    // (documentation/EnergyConservingBsdf.md, "Split coat PSR").
+    if (cb.opaqueMaterialArgs.enableSplitCoatPsr && geometryFlags.splitPSR)
+    {
+      polymorphicSurfaceMaterialInteraction = polymorphicSurfaceMaterialInteractionReadSplitFromGBuffer(
+        pixelCoordinate, SecondaryWorldShadingNormal, aliasedData1.SecondaryPerceptualRoughness, SecondaryAlbedo, SecondaryBaseReflectivity,
+        SecondaryLayerSurface);
+
+      if (geometryFlags.splitPSRCoat)
+      {
+        polymorphicSurfaceMaterialInteraction.bdata0 |= uint8_t(OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_COAT_LOBE_IN_PSR);
+      }
+    }
+    else
+    {
+#endif
     polymorphicSurfaceMaterialInteraction = polymorphicSurfaceMaterialInteractionReadFromGBuffer(
       pixelCoordinate, SecondaryWorldShadingNormal, aliasedData1.SecondaryPerceptualRoughness, SecondaryAlbedo, SecondaryBaseReflectivity,
       SharedMaterialData0, SharedMaterialData1, SharedSurfaceIndex, SharedSubsurfaceData, SharedSubsurfaceDiffusionProfileData);
+#if OPAQUE_MATERIAL_LAYERS && defined(HAS_LAYER_IMAGES)
+    }
+
+    // The pixel's coat weight and roughness (the layer image).
+    polymorphicSurfaceMaterialInteractionApplyLayerTexel(polymorphicSurfaceMaterialInteraction, SecondaryLayers[pixelCoordinate]);
+#endif
   }
 }
 
@@ -133,6 +161,19 @@ void integrate_direct_pass(uvec2 threadIndex)
 
   if (!isPixelActive)
   {
+    return;
+  }
+
+#if OPAQUE_MATERIAL_LAYERS
+  if (cb.debugView == DEBUG_VIEW_BSDF_FURNACE || cb.debugView == DEBUG_VIEW_BSDF_FURNACE_COAT ||
+      cb.debugView == DEBUG_VIEW_BSDF_FURNACE_FUZZ || cb.debugView == DEBUG_VIEW_BSDF_FURNACE_COAT_FUZZ ||
+      cb.debugView == DEBUG_VIEW_BSDF_FURNACE_THIN_FILM || cb.debugView == DEBUG_VIEW_BSDF_FURNACE_METAL_TINT ||
+      cb.debugView == DEBUG_VIEW_BSDF_FURNACE_THIN_WALLED)
+#else
+  if (cb.debugView == DEBUG_VIEW_BSDF_FURNACE)
+#endif
+  {
+    bsdfFurnaceOutputDebugView(pixelCoordinate);
     return;
   }
 
@@ -325,6 +366,19 @@ void integrate_direct_trace_pass(uvec2 threadIndex)
 
   if (!isPixelActive)
   {
+    return;
+  }
+
+#if OPAQUE_MATERIAL_LAYERS
+  if (cb.debugView == DEBUG_VIEW_BSDF_FURNACE || cb.debugView == DEBUG_VIEW_BSDF_FURNACE_COAT ||
+      cb.debugView == DEBUG_VIEW_BSDF_FURNACE_FUZZ || cb.debugView == DEBUG_VIEW_BSDF_FURNACE_COAT_FUZZ ||
+      cb.debugView == DEBUG_VIEW_BSDF_FURNACE_THIN_FILM || cb.debugView == DEBUG_VIEW_BSDF_FURNACE_METAL_TINT ||
+      cb.debugView == DEBUG_VIEW_BSDF_FURNACE_THIN_WALLED)
+#else
+  if (cb.debugView == DEBUG_VIEW_BSDF_FURNACE)
+#endif
+  {
+    bsdfFurnaceOutputDebugView(pixelCoordinate);
     return;
   }
 

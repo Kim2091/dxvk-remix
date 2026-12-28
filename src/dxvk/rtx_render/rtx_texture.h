@@ -54,7 +54,7 @@ namespace dxvk {
       kInitialized,     // Texture was initialized and image asset data discovered.
       kQueuedForUpload, // Texture image upload or RTX IO request is in-flight.
       kVidMem,          // Texture image is in VID memory (either partial, or full mip-chain).
-      kFailed           // Texture image to upload or read, or was dropped.
+      kFailed           // Texture image failed to load. The previous view is kept, and only a forced load retries.
     };
 
     // Used only by the texture manager's garbage-collection thread.
@@ -72,6 +72,9 @@ namespace dxvk {
     ColorSpace          m_colorSpace    = { ColorSpace::AUTO };
     size_t              m_uniqueKey     = kInvalidTextureKey;
     bool                m_canDemote       = true;
+    // Mip limits of m_assetData, set with it by setAssetData(), so per-frame mip checks do not read the asset.
+    uint32_t            m_assetMipLevels             = 0;
+    uint32_t            m_assetMininumLevelsToUpload = 0;
 
     // Stage 2 - Video memory
     // The range [m_currentMip_begin, m_currentMip_end) defines the mip-levels that were used to create m_currentMipView.
@@ -85,19 +88,21 @@ namespace dxvk {
 
     std::atomic_uint8_t m_requestedMips      = 0;
     std::atomic<State>  m_state              = State::kUnknown;
-    uint64_t            m_completionSyncpt   = 0; // completion syncpoint value for RTX IO
 
     // Texture streaming
     uint16_t            m_samplerFeedbackStamp = 0; // unique linear index of this asset; required to keep
                                                     // the data structure access simple (i.e. with a linear index, it's just an offset in array)
-    int32_t             m_refCount = 0;  // number of live RtInstances whose bound surface material references this texture; negative values indicate a retain/release bug
+    int32_t             m_refCount = 0;  // number of texture cache slots that hold this texture for live instances (TextureSlotUses)
     uint32_t            m_lastRelocationFrame = 0; // rtx.vramBudget.relocateDrainingTextures
 
   public:
+    void setAssetData(const Rc<AssetData>& assetData);
     bool hasUploadedMips(uint32_t requiredMips, bool exact) const;
     void requestMips(uint32_t requiredMips);
     std::pair<uint16_t, uint16_t> calcRequiredMips_BeginEnd() const;
 
+    // Returns the format of the image, which is known from the file before any of it is loaded.
+    VkFormat imageFormat() const;
     DxvkImageCreateInfo imageCreateInfo() const;
   };
 
@@ -151,6 +156,15 @@ namespace dxvk {
         return m_managedTexture->m_currentMipView.ptr();
 
       return nullptr;
+    }
+
+    // Returns the format the texture is read with.
+    // Returns the format the image will get while a replacement texture is not loaded yet.
+    VkFormat getFormat() const {
+      if (const DxvkImageView* view = getImageView()) {
+        return view->info().format;
+      }
+      return m_managedTexture.ptr() != nullptr ? m_managedTexture->imageFormat() : VK_FORMAT_UNDEFINED;
     }
 
     XXH64_hash_t getImageHash() const {
@@ -267,6 +281,39 @@ namespace dxvk {
       }
     }
 
+    // Returns the format that reads the same image without the sampler's sRGB decode, the inverse of toSRGB().
+    static VkFormat toUNORM(const VkFormat format) {
+      switch (format) {
+      case VK_FORMAT_R8_SRGB:
+        return VK_FORMAT_R8_UNORM;
+      case VK_FORMAT_R8G8_SRGB:
+        return VK_FORMAT_R8G8_UNORM;
+      case VK_FORMAT_R8G8B8_SRGB:
+        return VK_FORMAT_R8G8B8_UNORM;
+      case VK_FORMAT_B8G8R8_SRGB:
+        return VK_FORMAT_B8G8R8_UNORM;
+      case VK_FORMAT_R8G8B8A8_SRGB:
+        return VK_FORMAT_R8G8B8A8_UNORM;
+      case VK_FORMAT_B8G8R8A8_SRGB:
+        return VK_FORMAT_B8G8R8A8_UNORM;
+      case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+        return VK_FORMAT_A8B8G8R8_UNORM_PACK32;
+
+      case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+        return VK_FORMAT_BC1_RGB_UNORM_BLOCK;
+      case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+        return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+      case VK_FORMAT_BC2_SRGB_BLOCK:
+        return VK_FORMAT_BC2_UNORM_BLOCK;
+      case VK_FORMAT_BC3_SRGB_BLOCK:
+        return VK_FORMAT_BC3_UNORM_BLOCK;
+      case VK_FORMAT_BC7_SRGB_BLOCK:
+        return VK_FORMAT_BC7_UNORM_BLOCK;
+      default:
+        return format;
+      }
+    }
+
     static inline bool isBC(const VkFormat format) {
       return format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && format <= VK_FORMAT_BC7_SRGB_BLOCK;
     }
@@ -310,9 +357,13 @@ namespace dxvk {
     static Rc<ManagedTexture> createTexture(const Rc<AssetData>& assetData, ColorSpace colorSpace);
   };
 
-  void loadTextureRtxIo(const Rc<ManagedTexture>& texture,
+  // Returns false when the file cannot be opened or a read fails to enqueue.
+  // pendingSyncpt receives the highest syncpoint of the enqueued reads, or 0 when none were enqueued.
+  // RTX IO writes dstImage until that syncpoint completes, even when the load fails.
+  bool loadTextureRtxIo(const Rc<ManagedTexture>& texture,
                         const Rc<DxvkImageView>& dstImage,
                         const uint32_t mipLevels_begin,
-                        const uint32_t mipLevels_end /* non-inclusive */ );
+                        const uint32_t mipLevels_end, /* non-inclusive */
+                        uint64_t& pendingSyncpt);
 
 } // namespace dxvk

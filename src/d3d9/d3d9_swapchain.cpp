@@ -48,6 +48,7 @@
 // mixed-path consumers that create lights via the C API but present through
 // the native D3D9 path (bypassing remixapi_Present).
 #include <remix/remix_c.h>
+#include "../dxvk/rtx_render/rtx_fork_hooks.h"
 // NV-DXVK end
 
 namespace dxvk {
@@ -395,6 +396,7 @@ namespace dxvk {
     , m_dialog            (pDevice->GetOptions()->enableDialogMode)
     , m_originalWidth(pPresentParams->BackBufferWidth)
     , m_originalHeight(pPresentParams->BackBufferHeight) {
+    m_context->setListWork(perf::GpuWork::Present);
     this->NormalizePresentParameters(pPresentParams);
     m_presentParams = *pPresentParams;
     m_window = m_presentParams.hDeviceWindow;
@@ -405,6 +407,9 @@ namespace dxvk {
     if (RtxOptions::enableVsync() == EnableVsync::WaitingForImplicitSwapchain) {
       // save the vsync state when the first swapchain is created, to act as the default
       RtxOptions::enableVsyncState = m_presentParams.PresentationInterval ? EnableVsync::On : EnableVsync::Off;
+    } else {
+      // A saved choice wins over the game's setting.
+      RtxOptions::enableVsyncState = RtxOptions::enableVsync();
     }
     // NV-DXVK end
 
@@ -467,6 +472,13 @@ namespace dxvk {
       m_dlfgPresenter->synchronize();
     }
     // NV-DXVK end
+
+    // The FFX proxy presents from its own thread, so it is drained and released before waitForIdle idles the queues.
+    // The device can still hold a reference, which waitForIdle drops before vkDeviceWaitIdle.
+    if (m_fsrfgPresenter != nullptr) {
+      m_fsrfgPresenter->synchronize();
+      m_fsrfgPresenter = nullptr;
+    }
 
     m_device->waitForIdle();
   }
@@ -574,6 +586,7 @@ namespace dxvk {
     // concurrent remixapi_* call (a hard hang: RecursiveSpinlock never sleeps).
     if (m_presentsScene) {
       (void)remixapi_AutoInstancePersistentLights();
+      fork_hooks::nativePresentEndFrame();
     }
     // NV-DXVK end
 
@@ -671,6 +684,14 @@ namespace dxvk {
       return D3D_OK;
     } catch (const DxvkError& e) {
       Logger::err(e.message());
+
+      // NV-DXVK start: Discard the interrupted present
+      // Pending barriers can reference resources that were released during unwinding, and the next frame's
+      // SyncFrameLatency waits for this frame's signal.
+      m_context->discardRecording();
+      SignalFrameLatency();
+      // NV-DXVK end
+
       return D3DERR_DEVICEREMOVED;
     }
   }
@@ -1269,6 +1290,9 @@ namespace dxvk {
 
 
   void D3D9SwapChainEx::PresentImage(UINT SyncInterval) {
+    perf::markGameThread();
+    const perf::SpentScope spent { perf::Spent::Calls };
+
     ScopedCpuProfileZone();
     m_parent->Flush();
 
@@ -1332,27 +1356,34 @@ namespace dxvk {
 
       uint32_t imageIndex = 0;
 
-      // NV-DXVK start: DLFG integration
+      // NV-DXVK start: DLFG integration, and bounded acquire retries
       VkResult status = presenter->acquireNextImage(sync, imageIndex);
-      // NV-DXVK end
 
-      while (status != VK_SUCCESS) {
+      // A swap chain that keeps failing to hand out an image (for example out of memory) is recreated a few times,
+      // then the frame skips its present instead of retrying forever.
+      constexpr uint32_t kMaxSwapChainRecreations = 3;
+      for (uint32_t recreateCount = 0; status != VK_SUCCESS && recreateCount < kMaxSwapChainRecreations; recreateCount++) {
         RecreateSwapChain(m_vsync);
 
         // A window with a zero-sized client area, such as a minimized one, gets no swap chain until it is restored.
         if (!presenter->hasSwapChain())
           break;
 
-        // NV-DXVK start: DLFG integration
         info = presenter->info();
         status = presenter->acquireNextImage(sync, imageIndex);
-        // NV-DXVK end
 
         if (status == VK_SUBOPTIMAL_KHR)
           break;
       }
 
-      if (!presenter->hasSwapChain()) {
+      const bool acquired = presenter->hasSwapChain() && (status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR);
+      if (!acquired && presenter->hasSwapChain()) {
+        // Only a failed acquire warns: a minimized window has no swap chain, which is expected.
+        Logger::warn(str::format("D3D9SwapChainEx: Skipping present without a swap chain image: ", status));
+      }
+      // NV-DXVK end
+
+      if (!acquired) {
         // The frame is not presented, but its frame latency signal still fires, because the next frame's
         // SyncFrameLatency waits for it.
         m_context->beginRecording(
@@ -1621,20 +1652,21 @@ namespace dxvk {
 
     m_device->waitForIdle();
 
-    // NV-DXVK start: FSR FG - Capture surface before destroying old presenter
-    // This allows reusing the surface when switching presenter types at runtime.
-    // releaseSurface() sets the presenter's internal handle to VK_NULL_HANDLE so
-    // its destructor won't destroy it - ownership transfers to the new presenter.
+    // NV-DXVK start: presenter switches hand the window over
+    // The next presenter takes over the window's surface and retires the old swap chain.
+    // Destroying the swap chain first and creating a new one can fail with
+    // VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, since the window stays in use for a while
+    // after its swap chain is gone.
     // Note: GetActivePresenterOrNull(), not GetPresenter(): on the first call
     // no presenter exists yet and GetPresenter() asserts on null.
-    VkSurfaceKHR existingSurface = VK_NULL_HANDLE;
+    vk::PresenterHandoff handoff;
     if (vk::Presenter* currentPresenter = GetActivePresenterOrNull()) {
-      existingSurface = currentPresenter->releaseSurface();
+      handoff = currentPresenter->releaseWindow();
     }
     // NV-DXVK end
 
     // Destroy old presenters - must happen before creating new ones
-    // to release the swapchain (but surface ownership transferred above)
+    // (the window's surface and swap chain were handed over above)
     m_presenter = nullptr;
     m_presentStatus.result = VK_SUCCESS;
 
@@ -1642,7 +1674,7 @@ namespace dxvk {
     m_dlfgPresenter = nullptr;
     m_fsrfgPresenter = nullptr;
 
-    // Wait after destroying presenters to ensure swapchains are fully released
+    // Wait after destroying presenters so nothing still uses them
     m_device->waitForIdle();
 
     const bool dlfgEnabled = m_context->isDLFGEnabled();
@@ -1666,15 +1698,7 @@ namespace dxvk {
     presenterDesc.fullScreenExclusive = PickFullscreenMode();
 
     // NV-DXVK start: DLFG/FSR FG integration
-    // Only the FSR FG presenter adopts the surface we captured above; every other
-    // presenter creates its own, and the old one has to go first or surface
-    // creation fails with VK_ERROR_NATIVE_WINDOW_IN_USE_KHR.
-    if (!createFsrfgPresenter && existingSurface != VK_NULL_HANDLE) {
-      m_device->adapter()->vki()->vkDestroySurfaceKHR(
-        m_device->adapter()->vki()->instance(), existingSurface, nullptr);
-      existingSurface = VK_NULL_HANDLE;
-    }
-
+    // Every presenter takes over the handoff, and owns it also when its constructor throws.
     if (dlfgEnabled) {
       // DLFG presents 2 times (1 more frame) in each real frame,
       // increase image count by 1 to avoid resource waiting.
@@ -1685,10 +1709,10 @@ namespace dxvk {
                                               m_device->adapter()->vki(),
                                               m_device->vkd(),
                                               presenterDevice,
-                                              presenterDesc);
+                                              presenterDesc,
+                                              std::exchange(handoff, vk::PresenterHandoff()));
     } else if (createFsrfgPresenter) {
       // FFX contexts are created lazily in presentImage() when ready.
-      // The captured surface is handed over rather than re-created.
       presenterDesc.imageCount++;
       m_fsrfgPresenter = new DxvkFSRFGPresenter(m_device,
                                                 m_context,
@@ -1697,8 +1721,7 @@ namespace dxvk {
                                                 m_device->vkd(),
                                                 presenterDevice,
                                                 presenterDesc,
-                                                existingSurface);
-      existingSurface = VK_NULL_HANDLE;  // Ownership transferred
+                                                std::exchange(handoff, vk::PresenterHandoff()));
       Logger::info(str::format("FSR FG: created FSR FG presenter for swapchain ",
         presenterDesc.imageExtent.width, "x", presenterDesc.imageExtent.height));
     } else {
@@ -1706,8 +1729,14 @@ namespace dxvk {
         m_device->adapter()->vki(),
         m_device->vkd(),
         presenterDevice,
-        presenterDesc);
+        presenterDesc,
+        std::exchange(handoff, vk::PresenterHandoff()));
     }
+
+    const FrameGenerationPresenter presenterKind = dlfgEnabled
+      ? FrameGenerationPresenter::DLSS
+      : (createFsrfgPresenter ? FrameGenerationPresenter::FSR : FrameGenerationPresenter::Standard);
+    m_device->getCommon()->metaFrameGenerationStatus().setPresenter(presenterKind, "D3D9");
 
     GetPresenter()->setFrameRateLimit(m_parent->GetOptions()->maxFrameRate);
     GetPresenter()->setFrameRateLimiterRefreshRate(m_displayRefreshRate);
@@ -1874,6 +1903,7 @@ namespace dxvk {
 
     // Wait for the sync event so that we respect the maximum frame latency
     // NV-DXVK start: [PerfCpu] frame-latency wait time, [GpuStall] on a long wait
+    const perf::SpentScope spent { perf::Spent::Present };
     const uint64_t latencyWaitStart = perf::nowNs();
     m_frameLatencySignal->wait(m_frameId - GetActualFrameLatency());
     const uint64_t latencyWaitNs = perf::nowNs() - latencyWaitStart;
@@ -1883,6 +1913,19 @@ namespace dxvk {
     }
     // NV-DXVK end
   }
+
+
+  // NV-DXVK start: Signal the frame latency fence for a skipped present
+  void D3D9SwapChainEx::SignalFrameLatency() {
+    // Signaling through the CS thread keeps the fence ordered after earlier frames' signals.
+    m_parent->EmitCs([
+      cSignal  = m_frameLatencySignal,
+      cFrameId = m_frameId
+    ] (DxvkContext* ctx) {
+      ctx->signal(cSignal, cFrameId);
+    });
+  }
+  // NV-DXVK end
 
 
   // NV-DXVK start

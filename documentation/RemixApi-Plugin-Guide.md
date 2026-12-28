@@ -135,21 +135,67 @@ client forwards:
 | :-- | :-- |
 | `CreateMaterial`, `DestroyMaterial`, `CreateTexture`, `DestroyTexture`, `CreateMesh`, `DestroyMesh`, `DrawInstance`, `CreateLight`, `DestroyLight`, `DrawLightInstance`, `SetConfigVariable` | Forwarded. The client checks a few arguments and returns without waiting for the server, so a failure on the server shows only in the server's log. |
 | `SetGameValue`, `GetGameValue` | Forwarded, and they wait for the server's answer. A value longer than 4096 bytes reads as `GENERAL_FAILURE`. |
-| `GetUIState`, `SetUIState`, `AutoInstancePersistentLights`, `UpdateLightDefinition` | Stubs that log a warning once and do nothing. `UpdateLightDefinition` returns `GENERAL_FAILURE`. |
+| `UpdateLightDefinition`, `AutoInstancePersistentLights` | Forwarded when you pass version 1.1 or later, without waiting for the server. `UpdateLightDefinition` checks the handle and `sType` and returns `INVALID_ARGUMENTS` for a handle the client did not hand out. The update applies at the game's next `Present`. Before 1.1, both are stubs that log a warning once and return `GENERAL_FAILURE`. |
+| `GetUIState`, `SetUIState` | Stubs that log a warning once and do nothing. |
 | `dxvk_CreateD3D9`, `dxvk_RegisterD3D9Device` | Return `GENERAL_FAILURE`: the server registers the game's device itself. |
-| Every other slot, `Startup`, `Shutdown`, `Present`, `SetupCamera` and `CreateMeshBatched` among them | Null. Check a slot before you call it. |
+| `QueryStructSupport`, `TakeIgnoredStructs`, `QueryFormatSupport` | Answered by the client from the tables it shares with the server. Before 1.5, `QueryFormatSupport` answers 0 for every format, since the v-next slots are null. From 1.5 it answers as the runtime does. |
+| The v-next slots of 1.2 to 1.5: `CreateBufferFromData`, `ReleaseBuffer`, `CreateMeshFromBuffers`, `CreateHostBuffer`, `BufferWritten`, `UpdateMeshFromBuffers`, `SetSceneConventions`, `DescribeInstances`, `UpdateInstances`, `DestroyInstances`, `ImportD3D9Buffer`, `ImportD3D9TextureVNext` | Forwarded when you pass version 1.5 or later, and null before (1.5). See "v-next through the bridge" below. |
+| Every other slot, `Startup`, `Shutdown`, `Present`, `SetupCamera`, `CreateMeshBatched` and `ImportD3D11Buffer` among them | Null. Check a slot before you call it. |
 
 The client also exports `remixapi_RegisterCallbacks` and the color grading functions (`remixapi_SetColorGradePreset`
 and the rest, see [RemixApi.md](../docs/RemixApi.md#color-grading-named-exports)). It exports none of the other named
 exports, such as retained instances or host settings.
 
-Chained structs: the client forwards the opaque, subsurface, translucent and portal extensions of a material; the
-object picking, blend, bone transform and particle system extensions of an instance; and every light shape. It drops
-every other extension with a warning. Keep `remixapi_MeshInfo::pNext` null through the bridge: the client forwards no
-mesh extension. Send static meshes only. The bridge's mesh serializer does not handle skinning data yet.
+Chained structs: the client forwards the opaque, subsurface, translucent, portal and sky-lit particle
+(`remixapi_MaterialInfoOpaqueSkyLitParticleEXT`) extensions of a material; the
+object picking, blend, bone transform and particle system extensions of an instance, and from 1.5 its bone palette
+and material override; and every light shape. It drops every other extension with a warning. Keep
+`remixapi_MeshInfo::pNext` null through the bridge: the client forwards no `CreateMesh` extension. Skinned meshes work
+as on the 64-bit path: the client forwards each surface's `remixapi_MeshInfoSkinning` and the bone transforms of each
+draw.
 
 Handles work differently. Through the bridge, a handle is a number the client counts up, not the `hash` you passed,
 so keep the handle each create call returns and pass that.
+
+#### v-next through the bridge (1.5)
+
+From 1.5 the bridge carries the v-next calls, so a 32-bit plugin can hand over the game's own D3D9 buffers and
+textures and describe its meshes and instances as a 64-bit plugin does. Pass version 1.5 or later; an older version
+keeps the slots null and the old wire format. [RemixApi.md](../docs/RemixApi.md#v-next-through-the-bridge-15) has
+the full rules.
+
+- **The game's buffers, without copies.** `ImportD3D9Buffer` takes a vertex or index buffer the game created on the
+  bridge's device (the object `CreateVertexBuffer` or `CreateIndexBuffer` returned). Only its id crosses to the
+  server, which already holds the buffer and its contents from the game's own `Lock` and `Unlock`, so no bytes are
+  copied. `ImportD3D9TextureVNext` does the same for a 2D texture. This is the fast path: describe the game's buffers
+  with `CreateMeshFromBuffers` instead of decoding vertices on the CPU and sending them with `CreateMesh`.
+- **Your own bytes.** `CreateBufferFromData` sends its bytes once, through the bridge's data channel.
+  `CreateHostBuffer` hands you memory of your own process. `BufferWritten` copies the range on your thread into a
+  block of the bridge's shared heap (or into the data channel when the heap is off or full), so you may write again
+  as soon as it returns, as on the 64-bit path. Keep host buffers small: they take address space in the game's 32-bit
+  process.
+- **No waiting.** Every v-next call returns at once. The client checks its arguments, the buffer ids it named (so
+  `LIVE_OBJECT` and `UNKNOWN_OBJECT` on buffers are reported as on the 64-bit path) and whether conventions were
+  declared already. Anything only the runtime can check, such as a format, a range or a live mesh hash, fails on the
+  server and shows only in its log, and the handle you got back then names nothing. The one exception is
+  `ImportD3D9TextureVNext` with `REMIXAPI_D3D9_TEXTURE_IMPORT_RUNTIME_HASH` and an `out_hash`: it waits for the server,
+  since only the runtime knows that hash.
+- **Handles.** `CreateMeshFromBuffers` and `ImportD3D9TextureVNext` return the client's own handle numbers, as
+  `CreateMesh` does. Material handles in submeshes, instance updates and material overrides, and mesh handles in
+  instance descriptions, are mapped to the runtime's on the server. Buffer and instance ids are yours and cross as
+  they are.
+- **Chained structs.** `remixapi_AssetKeyEXT` is forwarded on `CreateMeshFromBuffers`, and every flat struct
+  (`remixapi_ObjectIdentityEXT`, `remixapi_InstanceStreamEXT` and later ones) on the v-next calls, as its bytes.
+  `InstanceInfoGpuInstancingEXT` is not forwarded; use an instance stream. With `REMIXAPI_VNEXT_FLAG_STRICT_CHAIN`, a
+  struct the client does not forward fails the call with `UNSUPPORTED_STRUCT`, as on the 64-bit path.
+- **Instance streams** read the bytes of the last `BufferWritten` of a host buffer, not the memory as you last wrote
+  it, since the runtime reads them on the server later than your call.
+- Call the v-next functions from the thread that drives the game's device, as the other bridge calls.
+- **From 1.6**, pass 1.6 or later and the client also forwards material descriptions on `CreateMaterial`, instance
+  tints on `DrawInstance`, and `remixapi_TextureInfoHostImportEXT` on `CreateTexture`, so a BC format outside
+  `remixapi_Format` reaches the runtime as it is. A material description names textures by the hash you gave
+  `CreateTexture` (or the hash `ImportD3D9TextureVNext` returned), not by the bridge's handle.
+- **From 1.7**, pass 1.7 or later and the client also forwards material layers on `CreateMaterial`.
 
 Build the bridge client, the bridge server and the runtime from the same tree. The client checks your version with
 the same rule as the runtime (below). The server initializes the runtime with its own compiled version, and a
@@ -158,7 +204,7 @@ mismatch there logs `[RemixApi] RemixApi initialization failed` and leaves the g
 ### Version negotiation
 
 `remixapi_InitializeLibrary` compares the version you pass with the version the runtime was built with. The version
-is three numbers, `major.minor.patch`, packed by `REMIXAPI_VERSION_MAKE`. This runtime is **1.0.0**. The check, in
+is three numbers, `major.minor.patch`, packed by `REMIXAPI_VERSION_MAKE`. This runtime is **1.3.0**. The check, in
 order:
 
 1. Your version is 0.1000.x and the runtime's major is 1: accepted. The 0.1000.x header of the previous Remix Plus
@@ -170,16 +216,22 @@ Anything else returns `REMIXAPI_ERROR_CODE_INCOMPATIBLE_VERSION`. The patch is n
 (0.x) and other forks have other table layouts, so their headers are rejected. The bridge client applies the same
 rule.
 
-On success the runtime fills a complete `remixapi_Interface` of its own build, 41 slots in 328 bytes, and copies the
-whole struct into yours. There is no size field and no partial copy. That is exact for every caller it accepts today,
-because all of them have the same 41-slot table. The runtime also remembers your version, and reads struct fields
-that were added after your version only from newer callers: an older caller gets the defaults for those fields. With
-two plugins in one process, the version of the last `remixapi_InitializeLibrary` call is the one remembered.
+On success the runtime writes the part of `remixapi_Interface` that your version knows: 41 slots for 1.0 and
+0.1000.x, 43 for 1.1, 48 for 1.2 and 51 for 1.3. Slots added after your version stay as you left them, so zero the
+struct first.
+The runtime also remembers your version, and reads struct fields that were added after your version only from newer
+callers: an older caller gets the defaults for those fields. With two plugins in one process, the version of the last
+`remixapi_InitializeLibrary` call is the one remembered.
+
+A runtime older than your header rejects your version. To also run there, load with
+`remixapi_lib_loadRemixDllAndInitializeMinVersion` and a minimum version such as `REMIXAPI_VERSION_BASELINE` (1.0.0):
+it retries with the minimum, reports the version that was accepted, and leaves the newer slots null. Check each slot
+added after your minimum before you call it.
 
 Newer features are named exports rather than table slots. Look each one up with `GetProcAddress` on the DLL handle,
 and treat a null pointer as "this runtime does not have it". Extensions that come with a version query
 (`remixapi_GetSpecGlossMaterialVersion`, `remixapi_GetMaterialAlbedoTintVersion`,
-`remixapi_GetInstanceMaterialOverrideVersion`) should be chained only when the query exists and returns a revision
+`remixapi_GetInstanceMaterialOverrideVersion`, `remixapi_GetSkyLitParticleMaterialVersion`) should be chained only when the query exists and returns a revision
 you support. [RemixApi-Migration.md](../docs/RemixApi-Migration.md#2-version-and-compatibility) has the version
 table and the probing pattern.
 
@@ -233,8 +285,9 @@ shares it:
 3. Send API content during the game's frame. The game's draws keep working as before.
 
 The game ends the frame with its own `Present`, which also applies the batched work and keeps your lights in the
-scene. Do not call `Present` yourself: it would present the game's device a second time. Do not call `Shutdown`
-while the game still uses its device: `Shutdown` releases the registered device until it is destroyed.
+scene. Do not call `Present` yourself: it would present the game's device a second time. `Shutdown` leaves the
+game's device alone and releases only the reference that registering took, but it still unregisters the device and
+drops everything you created, so call it only when your plugin is done.
 
 ### D3D11 host
 
@@ -354,7 +407,9 @@ call, so they can live on the stack.
 
 Units and axes come from the runtime's options, not from the API: with the default `rtx.sceneScale` of 1, one unit is
 one centimeter, so the example's cube is one meter wide. `rtx.zUp` (default off, so +Y is up) and
-`rtx.leftHandedCoordinateSystem` describe your world. Set them in `rtx.conf` to match your engine.
+`rtx.leftHandedCoordinateSystem` describe your world. Set them in `rtx.conf` to match your engine. From 1.4 the
+v-next calls can also take your engine's own axes, units and matrix layout (section 4, "Instances by id, conventions
+and instance streams").
 
 `CreateMesh` drops a surface it cannot build (no vertices, or a null array with a count) and returns
 `INVALID_ARGUMENTS` when no surface is left. It fixes what it can: a non-finite position becomes 0 and an index past
@@ -451,7 +506,8 @@ A material is one of three kinds, chosen by the extension on its `pNext`:
 
 Further extensions chain after the opaque one: `remixapi_MaterialInfoOpaqueSubsurfaceEXT` (skin, foliage),
 `remixapi_MaterialInfoOpaqueSpecGlossEXT` (specular/gloss source maps) and `remixapi_MaterialInfoOpaqueAlbedoTintEXT`
-(one untinted texture shared by tinted materials). The last two have version queries (section 1).
+(one untinted texture shared by tinted materials). The last two have version queries (section 1). So does
+`remixapi_MaterialInfoOpaqueSkyLitParticleEXT`, which lets a particle drawn with the material take the sky's light.
 `emissiveIntensity` above 0 on the base struct turns emission on.
 
 A texture slot is a `wchar_t` path, and the runtime accepts two kinds:
@@ -493,6 +549,116 @@ Keep a table from your material to its handle and create each material once.
 To draw one mesh with several materials, chain `remixapi_InstanceInfoMaterialOverrideEXT` on the instance instead of
 creating a mesh per material.
 
+### Material descriptions and tints (1.6)
+
+From 1.6 a material can read your engine's textures as they are, instead of you converting them on the CPU into
+Remix's layout. Check `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL,
+REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_EXT, &revision)` first, and keep filling the base fields: a runtime without
+the struct uses them. [RemixApi.md](../docs/RemixApi.md#material-descriptions-16) has the full rules.
+
+```c
+// The engine keeps gloss in G and metalness in B of one packed map, and opacity in a separate mask.
+remixapi_MaterialInfoMappingEXT mapping = { 0 };
+mapping.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_EXT;
+mapping.bodySize = sizeof(mapping) - offsetof(remixapi_MaterialInfoMappingEXT, bodySize);
+mapping.revision = 1;
+mapping.albedo.texture = diffuseHash;                 // the hash you gave CreateTexture
+mapping.roughness.texture = packedHash;
+mapping.roughness.channel = REMIXAPI_TEXTURE_CHANNEL_G;
+mapping.roughness.flags = REMIXAPI_TEXTURE_SLOT_FLAG_INVERT;  // roughness = 1 - gloss
+mapping.metallic.texture = packedHash;
+mapping.metallic.channel = REMIXAPI_TEXTURE_CHANNEL_B;
+mapping.alphaSource = REMIXAPI_ALPHA_SOURCE_SLOT;
+mapping.alpha.texture = maskHash;
+mapping.vertexColor = REMIXAPI_VERTEX_COLOR_MULTIPLY_ALBEDO;
+opaque.pNext = &mapping;                              // after remixapi_MaterialInfoOpaqueEXT
+check(g_remix.CreateMaterial(&material, &handle), "CreateMaterial");
+```
+
+What it costs:
+
+- A slot the material reads as it is (albedo with alpha in A and no scale, bias, palette or floor; a scalar map in R
+  with no scale, bias or flag; emissive without scale or bias; a normal map with X in R) uses your texture itself,
+  so a BC texture stays BC. Any other slot is made once, when the material is created, into an RGBA8 copy on the GPU.
+  Nothing is decoded on the CPU, but the copy takes memory: where you can, upload a texture in the layout the
+  material reads, and give a normal map its encoding at upload (`remixapi_TextureInfoHostImportEXT::encoding`).
+- Create the textures before the material. A copy is made from the textures as they are then, so when you replace a
+  source texture, destroy the material and create it again.
+
+The vertex color use applies to instances whose texture stage state is the default. An `InstanceInfoBlendEXT` that
+sets its own texture stages keeps them.
+
+**Per-instance tints.** Chain `remixapi_InstanceTintEXT` on an instance description (or a `DrawInstance` instance) to
+multiply its albedo and emissive color by `tint[0..2]` and its opacity by `tint[3]`, and change it in place with
+`UpdateInstances` and `REMIXAPI_INSTANCE_UPDATE_TINT`. One material then serves every tint of a skin or a paint job.
+The tint is kept at 8 bits per channel and clamped to [0, 1]; for a tint above 1, use a material's `albedoTint`.
+
+**Compressed textures.** `CreateTexture` uploads BC data as it is. The `remixapi_Format` values cover BC1, BC3, BC5 and
+BC7; for BC1 with alpha, BC2, BC4, BC5 SNORM and BC6H, set `remixapi_TextureInfoHostImportEXT::vkFormat` to the
+`VkFormat` value and ask `QueryFormatSupport(REMIXAPI_FORMAT_USE_TEXTURE, vkFormat, &supported)` first. Mips follow
+one another, each mip's rows of 4 x 4 blocks packed.
+
+### Layered materials (1.7)
+
+From 1.7 a material can blend up to four layers over itself by vertex weights, a mask texture or a layer's own alpha,
+as your engine does for terrain, overlays, or hair and skin layers, instead of you baking them into one texture on the
+CPU. Check `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL, REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_LAYERS_EXT,
+&revision)` first, and keep a baked fallback for a runtime without it. [RemixApi.md](../docs/RemixApi.md#layered-materials-17)
+has the full rules.
+
+```c
+// Terrain: a base of grass, and rock and dirt by the splat weights the engine keeps in the vertex color's R and G.
+remixapi_MaterialInfoLayersEXT layers = { 0 };
+layers.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_LAYERS_EXT;
+layers.bodySize = sizeof(layers) - offsetof(remixapi_MaterialInfoLayersEXT, bodySize);
+layers.revision = 1;
+layers.layerCount = 2;
+layers.flags = REMIXAPI_MATERIAL_LAYERS_FLAG_WEIGHTED_SUM;   // grass = 1 - rock - dirt
+layers.layers[0].albedo.texture = rockHash;
+layers.layers[0].normal.texture = rockNormalHash;
+layers.layers[0].maskSource = REMIXAPI_LAYER_MASK_VERTEX_WEIGHT;
+layers.layers[0].maskChannel = REMIXAPI_TEXTURE_CHANNEL_R;
+layers.layers[1].albedo.texture = dirtHash;
+layers.layers[1].maskSource = REMIXAPI_LAYER_MASK_VERTEX_WEIGHT;
+layers.layers[1].maskChannel = REMIXAPI_TEXTURE_CHANNEL_G;
+opaque.pNext = &layers;                                      // after remixapi_MaterialInfoOpaqueEXT
+check(g_remix.CreateMaterial(&material, &handle), "CreateMaterial");
+```
+
+- The layers change the albedo, the normal and the roughness. The opacity, metalness, emissive and height stay the
+  base material's.
+- Vertex weights are the mesh's vertex color, so a material that reads them takes no vertex color tint: leave
+  `vertexColor` of a material description at `REMIXAPI_VERTEX_COLOR_IGNORE`.
+- A layer slot reads its texture as a material description slot does. A mask texture is made into the alpha of the
+  layer's albedo when the material is created, so create the textures first, as for material descriptions.
+- Each layer costs up to three texture reads where it is drawn, and none where its vertex weight is 0. Two or three
+  layers on terrain are fine; materials without layers cost nothing more.
+
+### Snow, moss and dust (1.22)
+
+If your engine projects snow or moss on surfaces that face up, chain `remixapi_MaterialInfoCoverEXT` instead of baking it
+or drawing a second mesh. Check `QueryStructSupport(REMIXAPI_FUNCTION_CREATE_MATERIAL,
+REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT, &revision)` first.
+[RemixApi.md](../docs/RemixApi.md#cover-layer-122) has the full rule.
+
+```c
+// Snow on slopes of up to 60 degrees in a z-up world, one tile of noise per 200 units.
+remixapi_MaterialInfoCoverEXT snow = { 0 };
+snow.sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT;
+snow.bodySize = sizeof(snow) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize);
+snow.revision = 1;
+snow.albedo.texture = snowHash;
+snow.noise.texture = noiseHash;
+snow.roughness = 0.8f;
+snow.threshold = 0.5f;       // cos(60 degrees)
+snow.noiseAmount = 0.3f;
+snow.edge = 0.2f;
+snow.axisU[0] = 1.f / 200.f;
+snow.axisV[1] = 1.f / 200.f;
+opaque.pNext = &snow;        // after remixapi_MaterialInfoOpaqueEXT
+check(g_remix.CreateMaterial(&material, &handle), "CreateMaterial");
+```
+
 ### Skinned meshes
 
 Give each surface of a skinned mesh its blend data in `remixapi_MeshInfoSkinning`: `bonesPerVertex` weights and as
@@ -523,6 +689,235 @@ For geometry your engine deforms on the CPU (morph targets, cloth), re-create th
 `remixapi_MeshInfoRefreshGeometryEXT` chained. Without that extension, a create of a live hash is ignored and keeps
 the first geometry. The refresh needs the same surface count.
 
+### Meshes from the engine's buffers (1.2)
+
+`CreateMesh` takes the fixed 64-byte vertex, so a plugin converts every vertex on its own thread. From 1.2 a static
+mesh can come straight from the engine's buffers instead: you name the buffers, describe the layout as the engine
+stores it, and the runtime decodes it on the GPU. The result is an ordinary mesh handle, so the instance, material
+and retained code stays as it is. [RemixApi.md](../docs/RemixApi.md#meshes-from-buffers-12) has the full rules.
+
+1. Name each buffer with an id of your choice. On a D3D11 host, `ImportD3D11Buffer` takes an IMMUTABLE or DEFAULT
+   `ID3D11Buffer` of the registered device. Anywhere else, `CreateBufferFromData` copies host memory once.
+2. Describe the mesh: streams (a buffer range and a stride), attributes (semantic, stream, offset, `VkFormat`, scale
+   and bias), the index buffer and the submeshes, each with its index range, vertex range, material and bounds.
+3. Call `CreateMeshFromBuffers`. Release the buffers when no further mesh needs them; meshes keep their own copies.
+
+A mesh whose vertices are half-float positions, UNORM normals and float texture coordinates in one 20-byte stream,
+with 16-bit indices:
+
+```c
+g_remix.ImportD3D11Buffer(vertexBuffer, 1, REMIXAPI_BUFFER_FLAG_IMMUTABLE);  // or CreateBufferFromData
+g_remix.ImportD3D11Buffer(indexBuffer, 2, REMIXAPI_BUFFER_FLAG_IMMUTABLE);
+
+remixapi_VertexStream stream = { { 1, 0, 0 }, 20 };     // buffer 1, whole buffer, 20-byte stride
+remixapi_VertexAttribute attributes[3] = { 0 };
+attributes[0].semantic = REMIXAPI_VERTEX_SEMANTIC_POSITION;
+attributes[0].offset = 0;
+attributes[0].format = 97;                               // R16G16B16A16_SFLOAT
+attributes[1].semantic = REMIXAPI_VERTEX_SEMANTIC_NORMAL;
+attributes[1].offset = 8;
+attributes[1].format = 37;                               // R8G8B8A8_UNORM: 0..1, so scale 2 and bias -1
+for (int c = 0; c < 4; ++c) {
+  attributes[1].scale[c] = 2.0f;
+  attributes[1].bias[c] = -1.0f;
+}
+attributes[2].semantic = REMIXAPI_VERTEX_SEMANTIC_TEXCOORD0;
+attributes[2].offset = 12;
+attributes[2].format = 103;                              // R32G32_SFLOAT
+
+remixapi_SubmeshDesc submesh = { 0 };
+submesh.indexCount = indexCount;
+submesh.vertexCount = vertexCount;
+submesh.material = (uint64_t) g_material;
+submesh.boundsMin = boundsMin;
+submesh.boundsMax = boundsMax;
+
+remixapi_MeshDescInfo desc = { 0 };
+desc.sType = REMIXAPI_STRUCT_TYPE_MESH_DESC_INFO;
+desc.hash = hashName("example/mesh/rock");
+desc.streams_values = &stream;
+desc.streams_count = 1;
+desc.attributes_values = attributes;
+desc.attributes_count = 3;
+desc.indices.range.buffer = 2;
+desc.indices.indexType = 0;                              // VK_INDEX_TYPE_UINT16
+desc.indices.topology = 3;                               // VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+desc.submeshes_values = &submesh;
+desc.submeshes_count = 1;
+check(g_remix.CreateMeshFromBuffers(&desc, &g_rock), "CreateMeshFromBuffers");
+```
+
+Things to know:
+
+- Check the slots for null first: a runtime before 1.2, or the bridge before 1.5, does not have them. Ask `QueryFormatSupport`
+  for every format your engine uses, once at startup, and keep the old path for meshes it cannot describe.
+- A submesh of a shared buffer decodes only its own vertices: give each one its `firstVertex` and `vertexCount`.
+  Index `i` names vertex `i + baseVertex`.
+- 1.2 decodes positions, normals, one texture coordinate set and one color, from triangle lists, and 1.3 adds blend
+  weights and indices (below). A layout that names tangents or a second texture coordinate set fails with
+  `UNSUPPORTED_FORMAT`, so leave those attributes out.
+- The bounds you give are used for culling and anti-culling as they are.
+- A create of a live hash returns `LIVE_OBJECT`, where `CreateMesh` ignores it. Destroy the mesh first.
+- On a D3D11 host, call the buffer and mesh functions on the immediate context's thread. The copy runs at the call's
+  place in that context's command stream, so later writes to the buffer do not reach the mesh.
+
+### Deforming and skinned meshes from the engine's buffers (1.3)
+
+From 1.3 a buffer mesh can change after it is made, and it can be skinned with the engine's own blend data.
+[RemixApi.md](../docs/RemixApi.md#updating-meshes-from-buffers-13) has the full rules.
+
+**Geometry the engine rewrites** (morph targets, cloth, wind, CPU skinning). Make the mesh with
+`REMIXAPI_MESH_FLAG_UPDATABLE` or `REMIXAPI_MESH_FLAG_DEFORMING`, from buffers the engine keeps writing:
+
+- On a D3D11 host, import the DYNAMIC or DEFAULT buffer with `REMIXAPI_BUFFER_FLAG_HOST_WRITES` and keep writing it
+  as the engine does. The runtime reads it in the immediate context's order.
+- Anywhere else, `CreateHostBuffer` gives you memory to write. After each write, call `BufferWritten` with the range.
+  The runtime copies it then, so you may write the memory again at once.
+
+Then tell the runtime when to read the buffers again:
+
+- `UPDATABLE`: call `UpdateMeshFromBuffers` with the submesh and vertex range that changed, before the frame's draws.
+- `DEFORMING`: nothing. The runtime reads the whole mesh once in each frame that draws it.
+
+Either way the mesh keeps its handle and its BLAS is refit, so motion vectors and denoiser history stay right. This
+replaces re-creating the mesh every frame with `remixapi_MeshInfoRefreshGeometryEXT`.
+
+```c
+// Once: a mesh whose positions the engine rewrites every frame.
+void* mapped = NULL;
+g_remix.CreateHostBuffer(vertexBytes, kClothVertices, 0, &mapped);
+writeClothVertices(mapped);
+g_remix.BufferWritten(kClothVertices, 0, 0);
+desc.flags = REMIXAPI_MESH_FLAG_DEFORMING;               // streams name kClothVertices
+check(g_remix.CreateMeshFromBuffers(&desc, &g_cloth), "CreateMeshFromBuffers");
+
+// Each frame.
+writeClothVertices(mapped);
+g_remix.BufferWritten(kClothVertices, 0, 0);
+g_remix.DrawInstance(&clothInstance);                    // the runtime reads the new vertices here
+```
+
+**Skinned meshes.** Add the blend weights and indices to the layout as the engine stores them, for example
+`R8G8B8A8_UNORM` weights and `R8G8B8A8_UINT` indices, or D3D9's `R32G32B32_SFLOAT` weights with
+`REMIXAPI_VERTEX_DECODE_IMPLIED_LAST_WEIGHT` and D3DCOLOR indices read with `REMIXAPI_VERTEX_DECODE_SWIZZLE_BGRA`. A
+vertex has up to 4 bones, and the mesh needs normals. Then send each pose in the engine's matrix layout with
+`remixapi_InstanceInfoBonePaletteEXT`, without converting the bones:
+
+```c
+remixapi_InstanceInfoBonePaletteEXT palette = { 0 };
+palette.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_PALETTE_EXT;
+palette.data = engineBones;                              // the engine's own array
+palette.boneCount = boneCount;
+palette.stride = sizeof(EngineBone);                     // may hold more than the matrix
+palette.layout = REMIXAPI_MATRIX_LAYOUT_ROW_VECTOR_4X3;  // D3D style, translation in the last row
+
+remixapi_InstanceInfo instance = { 0 };
+instance.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_INFO;
+instance.pNext = &palette;
+instance.mesh = g_character;                             // a CreateMeshFromBuffers mesh with blend data
+instance.transform = characterToWorld;
+g_remix.DrawInstance(&instance);
+```
+
+Things to know:
+
+- Check the 1.3 slots for null, and ask `QueryStructSupport(REMIXAPI_FUNCTION_DRAW_INSTANCE,
+  REMIXAPI_STRUCT_TYPE_INSTANCE_INFO_BONE_PALETTE_EXT, ...)` before relying on the palette. The bridge has both from
+  1.5.
+- The palette must hold every bone the vertices name. The runtime does not see a buffer mesh's indices on the CPU, so
+  it cannot fill missing bones with identity as it does for `CreateMesh` meshes.
+- The runtime takes the last weight as 1 minus the others, so weights must sum to 1.
+- An updatable mesh keeps its buffers alive until `DestroyMesh`, even after `ReleaseBuffer`.
+
+### Instances by id, conventions and instance streams (1.4)
+
+From 1.4 the scene can hold instances under your own ids, with the engine's own object identity, and you change
+only what changed. [RemixApi.md](../docs/RemixApi.md#scene-conventions-and-instances-by-id-14) has the full rules.
+Check the four slots for null first. Through the bridge they are filled from 1.5.
+
+**Declare your conventions once.** Before the first `CreateMeshFromBuffers` or `DescribeInstances`, tell the runtime
+how your data is laid out instead of converting it:
+
+```c
+remixapi_SceneConventionsInfo conventions = { 0 };
+conventions.sType = REMIXAPI_STRUCT_TYPE_SCENE_CONVENTIONS_INFO;
+conventions.flags = REMIXAPI_SCENE_CONVENTIONS_FLAG_CONVERT_WORLD;
+conventions.matrixLayout = REMIXAPI_MATRIX_LAYOUT_ROW_VECTOR_4X4;  // D3D-style matrices, as the engine keeps them
+conventions.uvOrigin = REMIXAPI_UV_ORIGIN_TOP_LEFT;
+conventions.zUp = 1;                                              // a Z-up, left-handed world in centimeters
+conventions.leftHanded = 1;
+conventions.unitsPerMeter = 100.0f;
+check(g_remix.SetSceneConventions(&conventions), "SetSceneConventions");
+```
+
+The declaration covers only content you make with the v-next calls: buffer meshes get the front face and texture
+origin, instances by id the matrix layout and the world conversion. Everything else keeps its meaning: `CreateMesh`,
+`DrawInstance`, the retained instance calls, lights, and the camera, which you still send in the runtime's world
+(`rtx.zUp`, `rtx.leftHandedCoordinateSystem`, `rtx.sceneScale`). Mods and captures made for your current content
+keep matching. The world conversion is computed from those options when the call runs, so set them in `rtx.conf`.
+
+**Instances by id.** Pick an id per instance (a pointer or handle of the engine is a good choice) and describe it:
+
+```c
+remixapi_ObjectIdentityEXT identity = { 0 };
+identity.sType = REMIXAPI_STRUCT_TYPE_OBJECT_IDENTITY_EXT;
+identity.bodySize = sizeof(identity) - offsetof(remixapi_ObjectIdentityEXT, bodySize);
+identity.revision = 1;
+identity.engineObject = (uint64_t) engineRef->objectId;         // the engine's own stable id
+identity.generation = engineRef->reuseCount;                    // bumped when the engine reuses that id
+
+remixapi_InstanceDescInfo desc = { 0 };
+desc.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_DESC_INFO;
+desc.pNext = &identity;
+desc.id = (uint64_t) engineRef;
+desc.mesh = meshOf(engineRef);
+memcpy(desc.transform, engineRef->worldMatrix, 16 * sizeof(float));  // in the declared layout
+check(g_remix.DescribeInstances(&desc, 1), "DescribeInstances");
+```
+
+Then send only the parts that change, many instances in one call:
+
+```c
+remixapi_InstanceUpdate move = { 0 };
+move.id = (uint64_t) engineRef;
+move.flags = REMIXAPI_INSTANCE_UPDATE_TRANSFORM | REMIXAPI_INSTANCE_UPDATE_VISIBILITY;
+memcpy(move.transform, engineRef->worldMatrix, 16 * sizeof(float));
+move.visible = engineRef->shown;
+g_remix.UpdateInstances(&move, 1);
+pfnDrawRetained(NULL);                 // the named export, as for retained instances
+```
+
+Transform and visibility change the instance in place. Material, texture transform and category changes rebuild it
+from the description the runtime keeps, and that keeps its history too. A describe of a live id replaces its
+description and keeps its history. When the engine puts another object under the same id, bump `generation`: the
+runtime starts a new instance without history, unless you set `REMIXAPI_OBJECT_IDENTITY_FLAG_INHERIT_HISTORY`
+because the new object continues the old one (a door swapped for its open model, a LOD change). `DestroyInstances`
+and a new describe of the same id may come in one frame. You no longer keep a mirror of the scene, a park queue or
+content hashes for identity.
+
+**Instance streams.** For foliage, debris and other many-copy content, chain `remixapi_InstanceStreamEXT` on the
+description and point it at the engine's own placement buffer, in the declared matrix layout or as position,
+quaternion and scale:
+
+```c
+remixapi_InstanceStreamEXT stream = { 0 };
+stream.sType = REMIXAPI_STRUCT_TYPE_INSTANCE_STREAM_EXT;
+stream.bodySize = sizeof(stream) - offsetof(remixapi_InstanceStreamEXT, bodySize);
+stream.revision = 1;
+stream.range.buffer = kGrassPlacements;                  // a CreateBufferFromData or CreateHostBuffer buffer
+stream.stride = sizeof(EnginePlacement);
+stream.count = placementCount;
+stream.layout = REMIXAPI_INSTANCE_STREAM_LAYOUT_POS_ROT_SCALE;
+stream.positionOffset = offsetof(EnginePlacement, position);
+stream.rotationOffset = offsetof(EnginePlacement, rotation);
+stream.scaleOffset = offsetof(EnginePlacement, scale);
+desc.pNext = &stream;
+```
+
+The runtime reads the placements on your thread during the call. When the engine rewrites a host buffer, send
+`UpdateInstances` with `REMIXAPI_INSTANCE_UPDATE_STREAM` and the runtime reads it again. D3D11 buffers cannot be read
+on the CPU, so a stream comes from a data or host buffer. The copies render as `GpuInstancingEXT` copies do.
+
 ### Instances and categories
 
 `remixapi_InstanceInfo::categoryFlags` says what an instance is, so the renderer can treat it right. The common
@@ -537,10 +932,12 @@ bits:
 | `DECAL_STATIC`, `DECAL_DYNAMIC` | Decals blended over the surface beneath them. |
 | `ALPHA_BLEND_TO_CUTOUT` | Blended content that ray tracing should treat as alpha-tested. |
 | `TERRAIN`, `ANIMATED_WATER` | Terrain blends and water surfaces. |
+| `VIEWER_LIT` | People, in a game that lights its characters a little from the camera. They get `rtx.hostCalibration.viewerLight`. |
 | `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY` | The player's own body, kept out of the primary view but in shadows and reflections. |
 | `HIDDEN` | Kept in the scene for captures but not rendered. |
 | `IGNORE` | Skipped entirely. |
-| `IGNORE_LIGHTS`, `IGNORE_ANTI_CULLING`, `IGNORE_MOTION_BLUR`, `IGNORE_OPACITY_MICROMAP`, `IGNORE_BAKED_LIGHTING`, `IGNORE_ALPHA_CHANNEL` | Turn one treatment off for this instance. |
+| `IGNORE_LIGHTS`, `IGNORE_ANTI_CULLING`, `IGNORE_MOTION_BLUR`, `IGNORE_OPACITY_MICROMAP`, `IGNORE_BAKED_LIGHTING` | Turn one treatment off for this instance. |
+| `IGNORE_ALPHA_CHANNEL` | The alpha channel counts as 1: a cutout or an alpha-blended surface is solid, and rays do not read its texture. Decals and particles keep their blending, and a material that sets its own alpha state keeps that. |
 
 The meanings are those of the texture categories in [RtxOptions.md](../RtxOptions.md) (`rtx.skyBoxTextures`,
 `rtx.decalTextures` and so on). You can also put a texture into such a category: `AddTextureHash("rtx.skyBoxTextures",
@@ -587,6 +984,10 @@ lights at once.
 **Per-frame instances** are the simple model: every frame, `DrawInstance` everything that exists. An instance you do
 not draw is gone from that frame on. That suits a few hundred objects, and anything that changes every frame:
 skinned characters, the view model, short effects.
+
+The runtime recognizes a per-frame instance that did not change and reuses what it built. An instance whose mesh a mod
+replaces is built again from all its parts every frame, unless `rtx.enableExternalPreservePath` is on. With mods that
+replace many static objects, turn that option on, or better, register those objects as retained instances.
 
 **Retained instances** are for everything static. Register each placed object once, report only what changed, and
 draw the whole set with one call per frame. They are named exports, so look them up first:
@@ -667,6 +1068,7 @@ frame is the object it saw last frame, and where it was. Everything you send car
 | :-- | :-- |
 | Mesh, material, texture, light | The `hash` you pass, which is also the handle |
 | Retained instance | Its handle, from create to destroy |
+| Instance by id (1.4) | Your id, plus the engine object and generation of `remixapi_ObjectIdentityEXT` |
 | Per-frame instance | Matched to last frame's draws by mesh, material override, categories, camera type and surface count, to the nearest one not yet matched |
 
 Keep identities stable and motion vectors and the denoiser's history follow. The rules:
@@ -716,6 +1118,8 @@ matter most:
   several frames.
 - **Do not re-create.** Create each mesh, material and light once, and update in place (light updates, mesh refresh,
   texture replacement).
+- **Do not convert vertices yourself.** From 1.2, `CreateMeshFromBuffers` decodes the engine's own layout on the GPU
+  (section 4).
 - **Do not cull for the camera.** Keep objects by area or distance, and hide them only for gameplay reasons.
 - **Use alpha only where it is needed.** Alpha-tested and blended materials cost more in every ray pass.
 - **Follow memory pressure.** `remixapi_GetMemoryPressure` says when the runtime wants you to release content.
@@ -829,7 +1233,13 @@ mesh.hash = meshHash;
 ```
 
 A mesh replacement is drawn in place of your mesh, at your instance's transform, and a material replacement shades
-your surfaces in place of your material. Asset keys are not forwarded through the bridge.
+your surfaces in place of your material. Through the bridge, asset keys are forwarded only on `CreateMeshFromBuffers`
+(from 1.5).
+
+From 1.4, a mesh made with `CreateMeshFromBuffers` is also found by its `assetName`: the runtime derives a key from the
+normalized path (lowercase, forward slashes) with XXH3-64 and looks it up after `key` and the aliases, so mod authors
+can name engine meshes by path. [RemixApi.md](../docs/RemixApi.md#asset-keys-remixapi_assetkeyext) gives the exact
+rule. Your hash keys still come first, so existing mods keep working.
 
 ---
 
@@ -851,11 +1261,12 @@ your surfaces in place of your material. Asset keys are not forwarded through th
 - **Callbacks** registered with `RegisterCallbacks` run on the thread that made the call that fired them, with no
   Remix lock held: begin-scene on the first `DrawInstance`, `DrawLightInstance` or `DrawRetainedInstances` of a frame,
   end-scene and present around `Present` and `RenderD3D11`. Through the bridge they run inside the game's
-  `BeginScene`, `EndScene` and `Present` instead. On the D3D9 host path, the game's own `Present` fires neither the
-  end-scene nor the present callback, so the begin-scene callback fires only once.
+  `BeginScene`, `EndScene` and `Present` instead. On the D3D9 host path, the game's own `Present` ends the frame, so
+  the begin-scene callback fires on the first submission of every frame, but it fires neither the end-scene nor the
+  present callback. Hook the game's `Present` for those.
 - **The object picking callback** may run on any thread.
-- **`Startup` and `Shutdown`** must not overlap any other API call. `Shutdown` releases the device while other calls
-  may still use it.
+- **`Startup` and `Shutdown`** must not overlap any other API call. `Shutdown` releases the device from `Startup` or
+  `dxvk_CreateD3D9` while other calls may still use it.
 - **D3D11 calls** have their own rules: `remixapi_RegisterD3D11Device`, `remixapi_RenderD3D11` and
   `remixapi_DrawScreenOverlayD3D11` on the game's render thread, and `remixapi_PrepareD3D11Texture(Ex)` on the
   thread of the immediate context, outside deferred recording.

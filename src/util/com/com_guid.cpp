@@ -22,3 +22,30 @@ std::ostream& operator << (std::ostream& os, REFIID guid) {
      << std::setw(2) << static_cast<short>(guid.Data4[7]);
   return os;
 }
+
+#include <mutex>
+#include <string>
+#include <unordered_set>
+
+#include "com_query_log.h"
+#include "../log/log.h"
+#include "../util_string.h"
+
+namespace dxvk {
+
+  void logUnknownInterfaceQuery(const char* where, REFIID riid) {
+    static std::mutex s_mutex;
+    static std::unordered_set<std::string> s_logged;
+
+    const std::string iid = str::format(riid);
+    {
+      std::lock_guard<std::mutex> lock(s_mutex);
+      if (!s_logged.insert(std::string(where) + '|' + iid).second)
+        return;
+    }
+
+    Logger::warn(str::format(where, ": Unknown interface query (logged once per interface and IID)"));
+    Logger::warn(iid);
+  }
+
+}

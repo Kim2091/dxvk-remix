@@ -43,17 +43,29 @@ made) with the version the runtime was built with:
 
 The 32-bit bridge client applies the same rule to the version a 32-bit game passes to it.
 
-Remix Plus reports API version **1.0.0**. `rebased-9-19` and the first Remix Plus release candidate report
+Remix Plus reports API version **1.4.0**. `rebased-9-19` and the first Remix Plus release candidate report
 `0.1000.1`. Major 1 marks the Remix Plus line as distinct from NVIDIA dxvk-remix (0.x) and from other forks
 (for example 0.1003.x), whose tables have other layouts.
 
-| Your header | Remix Plus runtime 1.0.0 | `rebased-9-19` runtime 0.1000.1 |
-| :-- | :-- | :-- |
-| NVIDIA dxvk-remix 0.6.x | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` |
-| Other forks, for example 0.1003.x | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` |
-| `rebased-9-19` or Remix Plus rc1, 0.1000.x | Accepted | Accepted |
-| Remix Plus 1.0.0 | Accepted | `INCOMPATIBLE_VERSION` |
-| A later Remix Plus 1.y, y > 0 | `INCOMPATIBLE_VERSION` (a runtime 1.z accepts headers 1.0 to 1.z) | `INCOMPATIBLE_VERSION` |
+| Your header | Remix Plus runtime 1.4.0 | Remix Plus runtime 1.3.0 | Remix Plus runtime 1.2.0 | Remix Plus runtime 1.1.0 | Remix Plus runtime 1.0.0 | `rebased-9-19` runtime 0.1000.1 |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| NVIDIA dxvk-remix 0.6.x | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` |
+| Other forks, for example 0.1003.x | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` |
+| `rebased-9-19` or Remix Plus rc1, 0.1000.x | Accepted, 1.0 table | Accepted, 1.0 table | Accepted, 1.0 table | Accepted, 1.0 table | Accepted | Accepted |
+| Remix Plus 1.0.0 | Accepted, 1.0 table | Accepted, 1.0 table | Accepted, 1.0 table | Accepted, 1.0 table | Accepted | `INCOMPATIBLE_VERSION` |
+| Remix Plus 1.1.0 | Accepted, 1.1 table | Accepted, 1.1 table | Accepted, 1.1 table | Accepted | `INCOMPATIBLE_VERSION`; retry with `REMIXAPI_VERSION_BASELINE` | `INCOMPATIBLE_VERSION` |
+| Remix Plus 1.2.0 | Accepted, 1.2 table | Accepted, 1.2 table | Accepted | `INCOMPATIBLE_VERSION`; retry with a lower minimum | `INCOMPATIBLE_VERSION`; retry with `REMIXAPI_VERSION_BASELINE` | `INCOMPATIBLE_VERSION` |
+| Remix Plus 1.3.0 | Accepted, 1.3 table | Accepted | `INCOMPATIBLE_VERSION`; retry with a lower minimum | `INCOMPATIBLE_VERSION`; retry with a lower minimum | `INCOMPATIBLE_VERSION`; retry with `REMIXAPI_VERSION_BASELINE` | `INCOMPATIBLE_VERSION` |
+| Remix Plus 1.4.0 | Accepted | `INCOMPATIBLE_VERSION`; retry with a lower minimum | `INCOMPATIBLE_VERSION`; retry with a lower minimum | `INCOMPATIBLE_VERSION`; retry with a lower minimum | `INCOMPATIBLE_VERSION`; retry with `REMIXAPI_VERSION_BASELINE` | `INCOMPATIBLE_VERSION` |
+| A later Remix Plus 1.y, y > 4 | `INCOMPATIBLE_VERSION` (a runtime 1.z accepts headers 1.0 to 1.z) | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` | `INCOMPATIBLE_VERSION` |
+
+A 1.1 or later runtime writes only the part of `remixapi_Interface` that the caller's version knows, so a caller built
+against an older header never has more written than its struct holds. A plugin built against 1.1 that should also
+run on 1.0 runtimes loads with `remixapi_lib_loadRemixDllAndInitializeMinVersion` and `REMIXAPI_VERSION_BASELINE`:
+on a 1.0 runtime the retry succeeds and the slots added in 1.1 stay null. The same holds for a 1.2 plugin on a
+1.1 or 1.0 runtime: the slots added in 1.2 (the buffer mesh calls) stay null, for a 1.3 plugin on an older
+runtime: the slots added in 1.3 (host buffers and mesh updates) stay null, and for a 1.4 plugin on an older runtime:
+the slots added in 1.4 (scene conventions and instances by id) stay null.
 
 The `rebased-9-19` table and structs are the same as 1.0.0's, so a binary built against the 0.1000.x header keeps
 working unrebuilt. Struct fields that are read only from newer callers stay gated on the caller's version: a
@@ -143,7 +155,8 @@ const bool hasMaterialOverride = pfnOverrideVersion != NULL && pfnOverrideVersio
 ```
 
 Versioned extensions have a version query: `remixapi_GetSpecGlossMaterialVersion`,
-`remixapi_GetMaterialAlbedoTintVersion` and `remixapi_GetInstanceMaterialOverrideVersion` (each returns 1). Chain the
+`remixapi_GetMaterialAlbedoTintVersion`, `remixapi_GetInstanceMaterialOverrideVersion` and
+`remixapi_GetSkyLitParticleMaterialVersion` (each returns 1). Chain the
 matching struct only when the query exists and returns a revision you support. A runtime without the struct skips
 it, and the result is then wrong rather than an error: an untinted texture, a spec map read as roughness, or the
 mesh's own material.
@@ -390,6 +403,8 @@ checking their version export:
   roughness encoding and an optional metalness ramp from the specular level.
 - `remixapi_MaterialInfoOpaqueAlbedoTintEXT`: multiplies the albedo texture by `albedoTint`, so one texture serves
   differently tinted materials.
+- `remixapi_MaterialInfoOpaqueSkyLitParticleEXT`: a particle drawn with the material also takes the sky provider's
+  light. Only for particles that see open sky.
 - `remixapi_InstanceInfoMaterialOverrideEXT` (on `remixapi_InstanceInfo`): draws a mesh with another material, so
   you create one mesh per unique geometry. Opaque instances of one mesh share one geometry copy and BLAS across
   materials (`rtx.hostImport.shareGeometryAcrossMaterials`, default on).
@@ -474,8 +489,10 @@ another device from the same `IDirect3D9Ex` replaces the registered one (unverif
 
 `SetGameValue` and `GetGameValue` are unchanged: a thread-safe string map that survives `Shutdown`. The runtime
 reads one convention from it: with `rtx.worldOrigin.enable` on, a host that renders relative to a moving origin
-publishes that origin in `__mcrtx.world_origin.x`, `.y` and `.z` before each `SetupCamera`, and the runtime moves the
-camera and instance history with it. The `__weather.*` keys are gone (section 5).
+publishes that origin in `__mcrtx.world_origin.x`, `.y` and `.z` before each `SetupCamera`, and the runtime
+re-expresses its scene around it. The keys are the same as before, and the values are read as double, so print them
+with `%.17g`. The origin is one of four doors into the render origin described in RemixApi-Performance.md, "Origin
+shifts". The `__weather.*` keys are gone (section 5).
 
 ```c
 remix.SetGameValue("__mcrtx.world_origin.x", "4096.0");

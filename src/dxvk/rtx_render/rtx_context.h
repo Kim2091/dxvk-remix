@@ -32,6 +32,7 @@
 #include <functional>
 #include <optional>
 #include <array>
+#include <vector>
 #include "rtx_options.h"
 #include "rtx_perf_log.h"
 #include "rtx_fork_frame_features.h"
@@ -120,7 +121,9 @@ namespace dxvk {
     void bakeTerrain(const frontend::RasterDrawInfo& info, const std::function<void(const frontend::RasterPass&)>& draw,
                      frontend::RasterResult& result);
     void commitExternalGeometryToRT(std::unique_ptr<ExternalDrawState> state);
-    void commitRetainedExternalGeometry(const Vector3& sceneOrigin);
+    void commitRetainedExternalGeometry();
+    // The history pass of a render origin shift (rtx_origin_shift_history.cpp). Does nothing without a shift this frame.
+    void dispatchOriginShiftHistory(const Resources::RaytracingOutput& rtOutput);
     // Applies every retained command queued by the API threads, in order; a frame marker
     // among them runs commitRetainedExternalGeometry. CS thread.
     // Applies the retained commands queued up to `bound`, a SceneCommandQueue::issued() value taken on the API thread
@@ -155,6 +158,9 @@ namespace dxvk {
 
     static void blitImageHelper(Rc<DxvkContext> ctx, const Rc<DxvkImage>& srcImage, const Rc<DxvkImage>& dstImage, VkFilter filter);
 
+    // Stretches the composite into the final output, for a frame whose upscaler did not write it.
+    static void stretchCompositeToOutput(Rc<DxvkContext> ctx, const Resources::RaytracingOutput& rtOutput);
+
     virtual void flushCommandList() override;
 
     SceneManager& getSceneManager();
@@ -163,6 +169,10 @@ namespace dxvk {
     static void triggerUsdCapture() { s_triggerUsdCapture = true; }
 
     void bindCommonRayTracingResources(const Resources::RaytracingOutput& rtOutput);
+
+    // Marks every graphics binding dirty, so the next draw binds its own framebuffer, pipeline, descriptors and push
+    // constants again. A pass that draws with its own state and then restores the frame's state calls it.
+    void invalidateGraphicsState();
 
     void bindResourceView(const uint32_t slot, const Rc<DxvkImageView>& imageView, const Rc<DxvkBufferView>& bufferView);
 
@@ -192,6 +202,15 @@ namespace dxvk {
     // Labels must outlive the delayed query readback.
     void recordGpuStageTiming(const char* label);
 
+    // Leaves the render pass of the game's draws, if one is open, so that a memory barrier can follow.
+    // The next draw opens it again.
+    void suspendRenderPass() { spillRenderPass(true); }
+
+    // rtx.profile.detailedLogging: the kinds the GPU work outside the stages is split into (dxvk_frame_timeline.h).
+    virtual perf::GpuWork setGpuWork(perf::GpuWork work) override;
+    virtual void setGpuWorkFromTargets() override;
+    virtual void onInitWork(perf::GpuWork work, VkDeviceSize bytes) override;
+
     // This frame's feature mask, computed once right after updateRaytraceArgsConstantBuffer. The slim
     // selectors of the G-buffer, direct and indirect passes read it (rtx_fork_frame_features.h).
     const RtFrameFeatures& getFrameFeatures() const { return m_frameFeatures; }
@@ -220,6 +239,9 @@ namespace dxvk {
   protected:
     virtual void updateComputeShaderResources() override;
     virtual void updateRaytracingShaderResources() override;
+    virtual void updateGraphicsShaderResources() override;
+    virtual void onListStart() override;
+    virtual void onListEnd() override;
 
   private:
     // SceneCommandQueue::issued() when the next injectRTX was emitted (setInjectionSceneCommandBound).
@@ -265,18 +287,63 @@ namespace dxvk {
 
     void beginGpuStageTiming();
     void endGpuStageTiming();
+    // The most stage timestamps one sampled frame takes. rtx.profile.splitAtmosphereStages adds about two per NUMOS pass.
+    // What follows after the limit is one stage, StagesOverLimit.
+    static constexpr uint32_t kMaxGpuStageStamps = 512;
+    // The most changes of the kind of work one sampled frame times. The reserved ones are for the starts and ends of the
+    // command lists and of the ray tracing. Other work after the limit counts as Untracked.
+    static constexpr uint32_t kMaxGpuWorkMarks = 4096;
+    static constexpr uint32_t kReservedGpuWorkMarks = 256;
     struct GpuStageFrame {
-      std::array<Rc<DxvkGpuQuery>, 80> queries;
-      std::array<const char*, 80> labels = {};
+      std::vector<Rc<DxvkGpuQuery>> queries;
+      std::vector<const char*> labels;
       uint32_t count = 0;
       uint32_t frameId = 0;
       bool pending = false;
+      bool overLimit = false;
+
+      // rtx.profile.detailedLogging times the whole frame around the stages, from the end of the frame before it to its
+      // own end (perf::splitGpuFrame).
+      bool wholeFrame = false;
+      bool stagesDone = false;
+      Rc<DxvkGpuQuery> frameStart;
+      Rc<DxvkGpuQuery> frameEnd;
+      perf::GpuWork startWork = perf::GpuWork::Other;
+      std::vector<Rc<DxvkGpuQuery>> workQueries;
+      std::vector<perf::GpuWork> workKinds;
+      uint32_t workCount = 0;
+      uint32_t lastExecMark = 0;  // one past the last mark in an exec command buffer, 0 for startWork
+      std::array<perf::InitWorkCount, perf::kGpuWorkCount> initWork = {};
     };
     // 16 slots: samples are read back 8+ frames late, and rtx.profile.detailedLogging samples every 1-2 frames.
     std::array<GpuStageFrame, 16> m_gpuStageFrames;
     uint32_t m_gpuStageSampleCounter = 0;
     uint32_t m_gpuStageNextSlot = 0;
     int m_gpuStageSlot = -1;
+    int m_gpuFrameSlot = -1;  // the whole frame being timed
+
+    uint32_t gpuSamplePeriod() const;
+    void writeGpuStageStamp(GpuStageFrame& frame, const char* label);
+    // Ends the timed frame, and starts the next one when it is a sampled one.
+    void stepGpuFrameTiming();
+    void markGpuWork(perf::GpuWork work, bool force);
+    bool writeGpuWorkMark(GpuStageFrame& frame, perf::GpuWork work, DxvkCmdBuffer cmdBuffer);
+    void readGpuListTimes();
+    void readWholeGpuFrame(GpuStageFrame& frame, const std::vector<uint64_t>& stageTimes, double msPerTick);
+
+    perf::GpuWork m_gpuWork = perf::GpuWork::Other;      // the kind of the work recorded now
+    perf::GpuWork m_gpuListWork = perf::GpuWork::Other;  // the kind the last command list ended in
+    perf::GpuWork m_gpuInitWork = perf::GpuWork::Count;  // the kind of the last mark in the init command buffer
+    uint64_t m_gpuWorkCommands = 0;                      // the work commands of the list at the last mark
+    VkExtent2D m_gpuOutputExtent = {};                   // the size of the last ray traced image
+    std::vector<DxvkGpuListTime> m_gpuListTimes;         // command lists of other contexts, not read back yet
+    std::vector<std::pair<uint32_t, perf::GpuListSpan>> m_gpuLists;  // those read back, with their device frame
+
+    // The render thread's time that no timed part covers, by the kind of the commands it runs.
+    perf::CommandClock<perf::kGpuWorkCount> m_commandClock;
+    // The render thread's time inside injectRTX by stage. 0 outside the stages, else the end of the last one.
+    uint64_t m_stageCpuNs = 0;
+    void bookStageCpu(const char* label);
 
     // The always-on [Perf] window: about 30 s of ray traced frames (rtx_context.cpp, recordPerfWindow).
     struct PerfWindow {

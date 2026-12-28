@@ -21,6 +21,9 @@
 */
 #pragma once
 
+#include <bitset>
+#include <string_view>
+
 #include "../../lssusd/mdl_helpers.h"
 
 #include "../../lssusd/usd_include_begin.h"
@@ -45,7 +48,9 @@
   X(SubsurfaceThicknessTexture,              subsurface_thickness_texture,         TextureRef, void, void, {}) \
   X(SubsurfaceSingleScatteringAlbedoTexture, subsurface_single_scattering_texture, TextureRef, void, void, {}) \
   X(SubsurfaceRadiusTexture,                 subsurface_radius_texture,            TextureRef, void, void, {}) \
-  X(SecondaryTexture,                        secondary_texture,                    TextureRef, void, void, {})
+  X(SecondaryTexture,                        secondary_texture,                    TextureRef, void, void, {}) \
+  /* OpenPBR coat_weight map: multiplies the coat weight (a channel of it, CoatWeightTextureChannel). */ \
+  X(CoatWeightTexture,                       clear_coat_weight_texture,            TextureRef, void, void, {})
 
 
 #define LIST_OPAQUE_MATERIAL_CONSTANTS(X) \
@@ -59,6 +64,8 @@
   X(MetallicConstant,                 metallic_constant,                      float,          0.f,                        1.f,                       0.f) \
   X(EmissiveColorConstant,            emissive_color_constant,                Vector3,        Vector3(0.f),               Vector3(1.f),              Vector3(1.0f, 0.1f, 0.1f)) \
   X(EnableEmission,                   enable_emission,                        bool,           false,                      true,                      false) \
+  /* Animates only the emissive texture with the sprite sheet; the other textures keep the whole UV range. */ \
+  X(EnableEmissionAnimatedOnly,       enable_emission_animated_only,          bool,           false,                      true,                      false) \
   X(SkyLitParticle,                   sky_lit_particle,                       bool,           false,                      true,                      false) \
   X(SpriteSheetRows,                  sprite_sheet_rows,                      uint8_t,        0,                          255,                       0) \
   X(SpriteSheetCols,                  sprite_sheet_cols,                      uint8_t,        0,                          255,                       0) \
@@ -101,7 +108,48 @@
   X(SpecularMetalParams,              specular_metal_params,                  Vector3,        Vector3(0.f),               Vector3(1.f),               Vector3(0.35f, 0.65f, 1.f)) \
   X(SpecularMetalTint,                specular_metal_tint,                    Vector3,        Vector3(0.f),               Vector3(1.f),               Vector3(0.f)) \
   /* Gamma-space RGB multiplier on the sampled albedo texture (remixapi_MaterialInfoOpaqueAlbedoTintEXT). */ \
-  X(AlbedoTint,                       albedo_tint,                            Vector3,        Vector3(0.f),               Vector3(16.f),              Vector3(1.f))
+  X(AlbedoTint,                       albedo_tint,                            Vector3,        Vector3(0.f),               Vector3(16.f),              Vector3(1.f)) \
+  /* Dielectric F0, linear RGB (remixapi_MaterialInfoDielectricSpecularEXT). 0 = the standard 0.04. */ \
+  X(DielectricSpecular,               dielectric_specular,                    Vector3,        Vector3(0.f),               Vector3(1.f),               Vector3(0.f)) \
+  /* The dielectric F0 lights highlights only (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY). */ \
+  X(DielectricSpecularDirectOnly,     dielectric_specular_direct_only,        bool,           false,                      true,                       false) \
+  /* The dielectric F0 is multiplied by the normal texture's alpha (..._FLAG_LEVEL_IN_NORMAL_ALPHA). */ \
+  X(DielectricSpecularInNormalAlpha,  dielectric_specular_in_normal_alpha,    bool,           false,                      true,                       false) \
+  /* Specular occlusion (remixapi_MaterialInfoSpecularOcclusionEXT, rtx.specularOcclusion.enable): the share of open */ \
+  /* directions above the surface (1 = none occluded) and how strongly it applies. 1 and 1 = no occlusion.            */ \
+  X(SpecularOcclusionConstant,        specular_occlusion_constant,            float,          0.f,                        1.f,                        1.f) \
+  X(SpecularOcclusionStrength,        specular_occlusion_strength,            float,          0.f,                        1.f,                        1.f) \
+  /* OpenPBR inputs (remixapi_MaterialInfoOpenPbrEXT, rtx.opaqueMaterial.energyConservingBsdf.mode). BsdfModel 1 opts   */ \
+  /* the material in to the energy-conserving BSDF. The others apply only where that BSDF shades the material: the     */ \
+  /* dielectric F0 becomes specular_weight * specular_color * ((ior - 1) / (ior + 1))^2, and base_diffuse_roughness is */ \
+  /* the EON diffuse roughness (0 = Lambert). The defaults are the legacy look (F0 0.04).                               */ \
+  X(BsdfModel,                        bsdf_model,                             int,            0,                          1,                          0) \
+  X(SpecularWeight,                   specular_weight,                        float,          0.f,                        1.f,                        1.f) \
+  X(SpecularColor,                    specular_color,                         Vector3,        Vector3(0.f),               Vector3(1.f),               Vector3(1.f)) \
+  X(SpecularIor,                      specular_ior,                           float,          1.f,                        3.f,                        1.5f) \
+  X(DiffuseRoughness,                 base_diffuse_roughness,                 float,          0.f,                        1.f,                        0.f) \
+  /* OpenPBR coat (documentation/EnergyConservingBsdf.md, "Coat"): a clear dielectric layer over the base, applied   */ \
+  /* where the energy-conserving BSDF shades the material. coat_weight 0 (the default) is no coat. Roughness is       */ \
+  /* perceptual; coat_color tints the base seen through the coat; coat_darkening scales the darkening of the base.    */ \
+  X(CoatWeight,                       clear_coat_weight,                      float,          0.f,                        1.f,                        0.f) \
+  X(CoatColor,                        clear_coat_color,                       Vector3,        Vector3(0.f),               Vector3(1.f),               Vector3(1.f)) \
+  X(CoatRoughness,                    clear_coat_roughness,                   float,          0.f,                        1.f,                        0.f) \
+  X(CoatIor,                          clear_coat_ior,                         float,          1.f,                        3.f,                        1.6f) \
+  X(CoatDarkening,                    clear_coat_darkening,                   float,          0.f,                        1.f,                        1.f) \
+  /* OpenPBR fuzz (documentation/EnergyConservingBsdf.md, "Fuzz"): a sheen layer of fibres over the coat and base,       */ \
+  /* for cloth, velvet and dust, applied where the energy-conserving BSDF shades the material. fuzz_weight 0 (the        */ \
+  /* default) is no fuzz. fuzz_color is linear.                                                                          */ \
+  X(FuzzWeight,                       fuzz_weight,                            float,          0.f,                        1.f,                        0.f) \
+  X(FuzzColor,                        fuzz_color,                             Vector3,        Vector3(0.f),               Vector3(1.f),               Vector3(1.f)) \
+  X(FuzzRoughness,                    fuzz_roughness,                         float,          0.f,                        1.f,                        0.5f) \
+  /* Coat weight sources (documentation/EnergyConservingBsdf.md, "Coat weight sources"): the channel (0-3, R G B A) of */ \
+  /* CoatWeightTexture, and a base roughness ramp: the coat is full at and below the min, none at and above the max,     */ \
+  /* smooth in between (perceptual roughness of the base texel). min >= max (the default 0, 0) is no ramp.               */ \
+  X(CoatWeightTextureChannel,         clear_coat_weight_texture_channel,      uint8_t,        0,                          3,                          0) \
+  X(CoatRoughnessRampMin,             clear_coat_roughness_ramp_min,          float,          0.f,                        1.f,                        0.f) \
+  X(CoatRoughnessRampMax,             clear_coat_roughness_ramp_max,          float,          0.f,                        1.f,                        0.f) \
+  /* The OpenPBR thin film's IOR (documentation/EnergyConservingBsdf.md, "Thin film"). */ \
+  X(ThinFilmIor,                      thin_film_ior,                          float,          1.f,                        3.f,                        1.5f)
 
 #define LIST_OPAQUE_MATERIAL_PARAMS(X)\
   LIST_OPAQUE_MATERIAL_TEXTURES(X) \
@@ -123,6 +171,7 @@
   X(TransmittanceColor,               transmittance_color,                Vector3,  Vector3(0.f),               Vector3(1.f),              Vector3(0.97f, 0.97f, 0.97f)) \
   X(TransmittanceMeasurementDistance, transmittance_measurement_distance, float,    .001f,                      65504.0f,                  1.f) \
   X(EnableEmission,                   enable_emission,                    bool,     false,                      true,                      false) \
+  X(EnableEmissionAnimatedOnly,       enable_emission_animated_only,      bool,     false,                      true,                      false) \
   /* Note: Maximum clamped to float 16 max due to GPU encoding requirements. */ \
   X(EmissiveIntensity,                emissive_intensity,                 float,    0.f,                        65504.0f,                  40.f) \
   X(EmissiveColorConstant,            emissive_color_constant,            Vector3,  Vector3(0.f),               Vector3(1.f),              Vector3(1.0f, 0.1f, 0.1f)) \
@@ -138,7 +187,25 @@
   /* Sampler State */ \
   X(FilterMode,                       filter_mode,                        uint8_t,  lss::Mdl::Filter::Nearest,  lss::Mdl::Filter::Linear,  lss::Mdl::Filter::Linear)  \
   X(WrapModeU,                        wrap_mode_u,                        uint8_t,  lss::Mdl::WrapMode::Clamp,  lss::Mdl::WrapMode::Clip,  lss::Mdl::WrapMode::Repeat) \
-  X(WrapModeV,                        wrap_mode_v,                        uint8_t,  lss::Mdl::WrapMode::Clamp,  lss::Mdl::WrapMode::Clip,  lss::Mdl::WrapMode::Repeat)
+  X(WrapModeV,                        wrap_mode_v,                        uint8_t,  lss::Mdl::WrapMode::Clamp,  lss::Mdl::WrapMode::Clip,  lss::Mdl::WrapMode::Repeat) \
+  /* Per-material normal and animated-water values (remixapi_MaterialInfoTranslucentAnimatedNormalEXT). Each applies  */ \
+  /* only while its TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set in AnimatedNormalFlags, and replaces the global       */ \
+  /* rtx.translucentMaterial setting. With no bit set (the default) the material uses the global settings.            */ \
+  X(AnimatedNormalFlags,              animated_normal_flags,              uint8_t,  0,                          127,                       0) \
+  X(AnimatedNormalIntensity,          animated_normal_intensity,          float,    0.f,                        16.f,                      1.f) \
+  X(AnimatedNormalPrimaryMotionU,     animated_normal_primary_motion_u,   float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalPrimaryMotionV,     animated_normal_primary_motion_v,   float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryMotionU,   animated_normal_secondary_motion_u, float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryMotionV,   animated_normal_secondary_motion_v, float,    -16.f,                      16.f,                      0.f) \
+  X(AnimatedNormalSecondaryScale,     animated_normal_secondary_scale,    float,    1.f / 64.f,                 64.f,                      1.f) \
+  /* Revision 2: the thick medium's look, each only while its AnimatedNormalFlags bit is set (IN_SCATTER,              */ \
+  /* REFLECTION_SCALE, SHORE_FADE). No global setting is replaced; with the bit clear the material looks as before.    */ \
+  X(InScatterColor,                   in_scatter_color,                   Vector3,  Vector3(0.f),               Vector3(64.f),             Vector3(0.f)) \
+  X(ReflectionScale,                  reflection_scale,                   float,    0.f,                        64.f,                      1.f) \
+  X(ShoreFadeDepth,                   shore_fade_depth,                   float,    0.f,                        65504.0f,                  0.f) \
+  /* Revision 3: the sparkle of the rippled surface, only while the SPARKLE bit is set.                                */ \
+  X(SparkleStrength,                  sparkle_strength,                   float,    0.f,                        64.f,                      0.f) \
+  X(SparklePower,                     sparkle_power,                      float,    1.f,                        65504.0f,                  1.f)
 
 #define LIST_TRANSLUCENT_MATERIAL_PARAMS(X)\
   LIST_TRANSLUCENT_MATERIAL_TEXTURES(X) \
@@ -190,7 +257,7 @@
 
 #define WRITE_CONSTANT_DESERIALIZER(name, usd_attr, type, minVal, maxVal, defaultVal) \
       if(shader.HasAttribute(get##name##Token())) { \
-        static_assert(uint64_t(DirtyFlags::k_##name) < 64); \
+        static_assert(uint64_t(DirtyFlags::k_##name) < kMaxMaterialParameters); \
         target.m_dirty.set(DirtyFlags::k_##name); \
         pxr::VtValue val; \
         shader.GetAttribute(get##name##Token()).Get(&val); \
@@ -200,7 +267,7 @@
 
 #define WRITE_TEXTURE_DESERIALIZER(name, usd_attr, type, minVal, maxVal, defaultVal) \
       if(shader.HasAttribute(get##name##Token())) { \
-        static_assert(uint64_t(DirtyFlags::k_##name) < 64); \
+        static_assert(uint64_t(DirtyFlags::k_##name) < kMaxMaterialParameters); \
         target.m_dirty.set(DirtyFlags::k_##name); \
         target.m_##name = TextureRef(getTexture(shader, get##name##Token())); \
       }
@@ -220,8 +287,27 @@
 #define WRITE_TEXTURE_HASH(name, usd_attr, type, minVal, maxVal, defaultVal) \
       h += m_##name.getImageHash();
 
+// Constants added after material keys were published fold in only when they differ from their default, so the keys of
+// materials that do not use them stay the same (see rtx_asset_resolver.cpp).
+constexpr bool isKeyNeutralAtDefault(std::string_view name) {
+  return name == "DielectricSpecular" || name == "DielectricSpecularDirectOnly" || name == "DielectricSpecularInNormalAlpha" ||
+         name == "SpecularOcclusionConstant" || name == "SpecularOcclusionStrength" ||
+         name == "BsdfModel" || name == "SpecularWeight" || name == "SpecularColor" || name == "SpecularIor" ||
+         name == "DiffuseRoughness" || name == "CoatWeight" || name == "CoatColor" || name == "CoatRoughness" ||
+         name == "CoatIor" || name == "CoatDarkening" || name == "FuzzWeight" || name == "FuzzColor" ||
+         name == "FuzzRoughness" || name == "CoatWeightTextureChannel" || name == "CoatRoughnessRampMin" ||
+         name == "CoatRoughnessRampMax" || name == "ThinFilmIor" || name == "AnimatedNormalFlags" ||
+         name == "AnimatedNormalIntensity" || name == "AnimatedNormalPrimaryMotionU" ||
+         name == "AnimatedNormalPrimaryMotionV" || name == "AnimatedNormalSecondaryMotionU" ||
+         name == "AnimatedNormalSecondaryMotionV" || name == "AnimatedNormalSecondaryScale" ||
+         name == "InScatterColor" || name == "ReflectionScale" || name == "ShoreFadeDepth" ||
+         name == "SparkleStrength" || name == "SparklePower";
+}
+
 #define WRITE_CONSTANT_HASH(name, usd_attr, type, minVal, maxVal, defaultVal) \
-      h = XXH64(&m_##name, sizeof(m_##name), h);
+      if (!(isKeyNeutralAtDefault(#name) && m_##name == type(defaultVal))) { \
+        h = XXH64(&m_##name, sizeof(m_##name), h); \
+      }
 
 #define WRITE_PARAMETER_MEMBERS(name, usd_attr, type, minVal, maxVal, defaultVal) \
       type m_##name = defaultVal;
@@ -229,6 +315,17 @@
 #define WRITE_DIRTY_FLAGS(name, usd_attr, type, minVal, maxVal, defaultVal) \
       k_##name,
 
+
+// The parameters a material sets explicitly (USD attributes present, setters called), one bit per parameter. The opaque
+// material has more than 64 parameters, so this is wider than a Flags<> word.
+constexpr size_t kMaxMaterialParameters = 128;
+struct MaterialDirtyBits {
+  MaterialDirtyBits(uint64_t initial = 0) : m_bits(initial) { }
+  template<typename E> void set(E flag) { m_bits.set(size_t(flag)); }
+  template<typename E> bool test(E flag) const { return m_bits.test(size_t(flag)); }
+private:
+  std::bitset<kMaxMaterialParameters> m_bits;
+};
 
 #define REMIX_MATERIAL(name, X_CONSTANTS, X_TEXTURES, X_PARAMS)                                      \
 struct name##Data {                                                                                  \
@@ -316,7 +413,7 @@ private:                                                                        
     X_PARAMS(WRITE_DIRTY_FLAGS)                                                                      \
   };                                                                                                 \
                                                                                                      \
-  Flags<DirtyFlags> m_dirty { 0 };                                                                   \
+  MaterialDirtyBits m_dirty { 0 };                                                                   \
   XXH64_hash_t m_cachedHash { 0 };                                                                   \
   Rc<DxvkSampler> m_samplerOverride = nullptr;                                                       \
   bool m_ignoreAlphaChannelOverride = false;                                                         \

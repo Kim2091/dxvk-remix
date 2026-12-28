@@ -32,7 +32,7 @@
 
 /* rtx.integrateIndirect.slimAssembly. Slim variants compile out POM, and are bound while the frame's POM mode is off
    or POM does not affect NEE-cache shadows. Lean variants also set INDIRECT_SLIM_LEAN_VISIBILITY, for frames where
-   the NEE ray cannot hit a translucent or thin-opaque surface. The host binds them only while the compiled-out
+   the NEE ray cannot hit a translucent surface. The host binds them only while the compiled-out
    branches cannot run. */
 
 //!variant integrate_nee_plain_slim.comp
@@ -76,6 +76,10 @@
 //!>       RAB_HAS_RESTIR_GI_RESERVOIRS=1
 //!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
 
+// The kernels the default settings bind get a `layers` twin: the variant itself compiles out the OpenPBR layer code
+// (OPAQUE_MATERIAL_LAYERS=0) and is bound until a layered material exists (RtFrameFeatures::layers). The other
+// kernels carry the layer code always.
+//!twin layers OPAQUE_MATERIAL_LAYERS=0 *
 //!end-variants
 // NV-DXVK end
 

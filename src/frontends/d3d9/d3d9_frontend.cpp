@@ -919,6 +919,11 @@ namespace dxvk {
             rejectHandover(scene, handle, reason);
             return;
           }
+          if (replacement.loading && !replacement.keepsOriginal) {
+            // The draw is left out while its replacement is read, and tried again.
+            channel->push(handle, translator::Channel::Kind::Retry);
+            return;
+          }
           DrawCallState kept = std::move(state);
 
           // An update that would describe the object as the scene already has it counts as seen, without the snapshot and

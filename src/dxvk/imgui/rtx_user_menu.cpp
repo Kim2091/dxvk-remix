@@ -45,11 +45,14 @@
 #include "rtx_render/rtx_tone_mapping.h"
 #include "rtx_render/rtx_rtxdi_rayquery.h"
 #include "rtx_render/rtx_restir_gi_rayquery.h"
+#include "rtx_render/rtx_pt_performance.h"
 #include "rtx_render/rtx_neural_radiance_cache.h"
 #include "rtx_render/rtx_numos_ui.h"
 #include "rtx_render/rtx_option_layer_gui.h"
 #include "rtx_render/rtx_scene_manager.h"
 #include "rtx_render/rtx_screenshot.h"
+#include "rtx_render/rtx_numos.h"
+#include "rtx_render/rtx_sky_haze_timing.h"
 #include "rtx_render/rtx_color_grade.h"
 #include "../util/util_string.h"
 
@@ -98,6 +101,7 @@ namespace dxvk {
         {GraphicsPreset::High, "High"},
         {GraphicsPreset::Medium, "Medium"},
         {GraphicsPreset::Low, "Low"},
+        {GraphicsPreset::VeryLow, "Very Low"},
         {GraphicsPreset::Custom, "Custom"},
     } }
   };
@@ -582,6 +586,9 @@ namespace dxvk {
 
     SectionColumns columns("##generalColumns", true);
 
+    sectionHeader("Path Tracing Mode");
+    RemixGui::Checkbox("Path Tracing: Performance", &PtPerformance::enableObject());
+
     // Preset Settings
 
     if (dlssSupported) {
@@ -596,7 +603,11 @@ namespace dxvk {
         RtxOptions::resetUpscaler();
       }
 
-      RtxOptions::updateUpscalerFromDlssPreset();
+      // Only a preset change applies the preset again. Applying it every frame would write DLSS over a runtime
+      // fallback in the same layer while the menu is open, so a DLSS that cannot start would fail every frame.
+      if (RtxOptions::dlssPreset() != prevDlssPreset) {
+        RtxOptions::updateUpscalerFromDlssPreset();
+      }
     }
 
     // Note: Disable all settings in this section beyond the preset when a non-Custom DLSS preset is in use,
@@ -608,6 +619,8 @@ namespace dxvk {
     // Upscaling Settings
 
     sectionHeader("Upscaling Settings");
+
+    fork_hooks::showUpscalerFailure(ctx);
 
     {
       ImGui::BeginDisabled(disableNonPresetSettings);
@@ -766,22 +779,56 @@ namespace dxvk {
       sectionHeader("Game Settings");
       host_settings::showUserMenuSettings();
     }
+    sectionHeader("Performance Overlay");
+    RtxPerfOverlay::showImguiSettings();
+
     sectionHeader("Screenshots");
 
-    if (ImGui::Button("Take Screenshot")) {
-      common->metaScreenshot().request();
-    }
-    RemixGui::SetTooltipToLastWidgetOnHover("Saves the next frame as a PNG, with the game's interface and without this menu. "
-                                            "With HDR output active, an HDR PNG and an SDR PNG are saved.");
-    RemixGui::InputKeyBind("Screenshot Key", &RtxScreenshot::hotkeyObject());
+    common->metaScreenshot().showButtons();
+    RtxScreenshot::showKeySettings();
     RemixGui::InputText("Screenshot Folder", &RtxScreenshot::folderObject());
     ImGui::TextWrapped("Saved to: %s", RtxScreenshot::resolveFolder().c_str());
 
-    sectionHeader("Problems");
-    FaultNotice::showSection();
+    sectionHeader("Timing Tests");
+    showTimingTests(ctx);
 
-    sectionHeader("Logs");
-    showLogFolder();
+    sectionHeader("Help");
+    FaultNotice::showSection();
+  }
+
+  void ImGUI::showTimingTests(const Rc<DxvkContext>& ctx) {
+    RtxSkyHazeTiming& timing = ctx->getCommonObjects()->metaSkyHazeTiming();
+    ImGui::TextWrapped("Stand still, press a button and don't touch anything until it says it is done. "
+                       "Then send remix-dxvk.log from the game folder.");
+    const auto testButton = [&](const char* label, sky_haze_timing::TestKind kind, const char* tooltip) {
+      pushButtonStyle();
+      ImGui::BeginDisabled(timing.isActive());
+      if (ImGui::Button(label)) {
+        timing.requestStart(kind);
+        // The menu closes, so the view is clear and the measurement does not include it.
+        switchMenu(UIType::None);
+      }
+      ImGui::EndDisabled();
+      popButtonStyle();
+      RemixGui::SetTooltipToLastWidgetOnHover(tooltip);
+    };
+    if (ctx->getCommonObjects()->metaNumos().active()) {
+      testButton("Run sky and haze timing test (about 4 minutes)", sky_haze_timing::TestKind::SkyHaze,
+                 "Stand somewhere outside for this one. Measures the sky, clouds and haze with your settings and with a fixed "
+                 "list of other settings, and writes the times to remix-dxvk.log. Your settings come back afterwards, and no "
+                 "settings file is changed. Esc cancels.");
+    }
+    testButton("Run frame cost test (about 6 minutes)", sky_haze_timing::TestKind::FrameCost,
+               "Best in a place that runs slowly, such as a forest or a town. Measures what Frame Generation, shadows, "
+               "indirect light, and leaves and fences cost, and writes the times to remix-dxvk.log. Leaves and fences look "
+               "wrong or disappear for a moment during the test. Your settings come back afterwards, and no settings file is "
+               "changed. Esc cancels.");
+    const std::string result = timing.resultText();
+    if (timing.isActive()) {
+      ImGui::TextWrapped("The test is running. Esc cancels it.");
+    } else if (!result.empty()) {
+      ImGui::TextWrapped("%s", result.c_str());
+    }
   }
 
   void ImGUI::showUserRenderingSettings(const Rc<DxvkContext>& ctx) {
@@ -822,7 +869,7 @@ namespace dxvk {
       // NRC Quality Preset dropdown
       NeuralRadianceCache& nrc = common->metaNeuralRadianceCache();
       if (nrc.checkIsSupported(m_device)) {
-        bool enableNeuralRadianceCache = RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache;
+        bool enableNeuralRadianceCache = RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache;
 
         // Disable NRC quality preset combo when NRC is not enabled.
         ImGui::BeginDisabled(!enableNeuralRadianceCache);
@@ -863,9 +910,10 @@ namespace dxvk {
         ImGui::EndDisabled();
       }
 
-      // Note: Medium and Low presets disable all post effects, so no value in changing the individual settings.
+      // Note: Medium, Low and Very Low presets disable all post effects, so no value in changing the individual settings.
       // High and Ultra allow these to be changed without requiring Custom, so leave enabled for those.
-      ImGui::BeginDisabled(RtxOptions::graphicsPreset() == GraphicsPreset::Medium || RtxOptions::graphicsPreset() == GraphicsPreset::Low);
+      ImGui::BeginDisabled(RtxOptions::graphicsPreset() == GraphicsPreset::Medium || RtxOptions::graphicsPreset() == GraphicsPreset::Low ||
+                           RtxOptions::graphicsPreset() == GraphicsPreset::VeryLow);
       {
         columns.beginSubItems();
 
@@ -948,7 +996,8 @@ namespace dxvk {
     bullet("The << or >> button at the end of the developer menu's tab row moves it to the other side of the screen.");
 
     sectionHeader("Developer Menu Tabs");
-    bullet("Rendering: almost every renderer setting, in sections you open by clicking their headers. General has "
+    bullet("Rendering: almost every renderer setting, in sections you open by clicking their headers. The first one, "
+           "Performance Overlay and Ray Views, shows how fast the game runs and what makes it slow. General has "
            "upscaling, frame generation and DLSS 3D-Guided Neural Generation. Pathtracing, Lighting, RTX Volumetrics "
            "and Denoising control how light is traced and cleaned up. Post-Processing has tone mapping, auto exposure, "
            "bloom, motion blur and the order the effects run in.");

@@ -252,10 +252,7 @@ DxvkMemory::DxvkMemory() { }
           DxvkMemoryType*       type,
           DxvkDeviceMemory      memory,
           DxvkMemoryFlags       hints)
-  : m_alloc(alloc), m_type(type), m_memory(memory), m_hints(hints), m_freeBytes(memory.memSize) {
-    // Mark the entire chunk as free
-    m_freeList.push_back(FreeSlice { 0, memory.memSize });
-  }
+  : m_alloc(alloc), m_type(type), m_memory(memory), m_hints(hints), m_freeList(memory.memSize) { }
   
   
   DxvkMemoryChunk::~DxvkMemoryChunk() {
@@ -277,52 +274,10 @@ DxvkMemory::DxvkMemory() { }
     if (m_memory.memFlags != flags || !checkHints(hints))
       return DxvkMemory();
     
-    // If the chunk is full, return
-    if (m_freeList.size() == 0)
+    VkDeviceSize length = 0;
+    const VkDeviceSize allocStart = m_freeList.alloc(size, align, length);
+    if (allocStart == memory_policy::FreeList::kInvalid)
       return DxvkMemory();
-    
-    if (m_freeBytes < size)
-      return DxvkMemory();
-
-    // Best fit: the smallest slice that holds the aligned allocation. Large
-    // free ranges stay whole, so freed regions can merge until the chunk empties.
-    auto bestSlice = m_freeList.end();
-
-    for (auto slice = m_freeList.begin(); slice != m_freeList.end(); slice++) {
-      const VkDeviceSize start = dxvk::align(slice->offset, align);
-      const VkDeviceSize end   = dxvk::align(start + size, align);
-
-      if (end > slice->offset + slice->length)
-        continue;
-
-      if (bestSlice == m_freeList.end() || slice->length < bestSlice->length) {
-        bestSlice = slice;
-
-        if (slice->length == size)
-          break;
-      }
-    }
-
-    if (bestSlice == m_freeList.end())
-      return DxvkMemory();
-
-    const VkDeviceSize sliceStart = bestSlice->offset;
-    const VkDeviceSize sliceEnd   = bestSlice->offset + bestSlice->length;
-
-    const VkDeviceSize allocStart = dxvk::align(sliceStart,        align);
-    const VkDeviceSize allocEnd   = dxvk::align(allocStart + size, align);
-
-    // We can use this slice, but we'll have to add
-    // the unused parts of it back to the free list.
-    m_freeList.erase(bestSlice);
-    
-    if (allocStart != sliceStart)
-      m_freeList.push_back({ sliceStart, allocStart - sliceStart });
-    
-    if (allocEnd != sliceEnd)
-      m_freeList.push_back({ allocEnd, sliceEnd - allocEnd });
-
-    m_freeBytes -= allocEnd - allocStart;
 
     // NV-DXVK start:
     // Calculate the pointer to the mapped data, if any
@@ -330,7 +285,7 @@ DxvkMemory::DxvkMemory() { }
 
     // Create the memory object with the aligned slice
     return DxvkMemory(m_alloc, this, m_type,
-      m_memory.memHandle, allocStart, allocEnd - allocStart,
+      m_memory.memHandle, allocStart, length,
       mapPtr, category);
     // NV-DXVK end
   }
@@ -339,32 +294,21 @@ DxvkMemory::DxvkMemory() { }
   void DxvkMemoryChunk::free(
           VkDeviceSize  offset,
           VkDeviceSize  length) {
-    // Remove adjacent entries from the free list and then add
-    // a new slice that covers all those entries. Without doing
-    // so, the slice could not be reused for larger allocations.
-    m_freeBytes += length;
+    m_freeList.free(offset, length);
+  }
 
-    auto curr = m_freeList.begin();
-    
-    while (curr != m_freeList.end()) {
-      if (curr->offset == offset + length) {
-        length += curr->length;
-        curr = m_freeList.erase(curr);
-      } else if (curr->offset + curr->length == offset) {
-        offset -= curr->length;
-        length += curr->length;
-        curr = m_freeList.erase(curr);
-      } else {
-        curr++;
-      }
-    }
-    
-    m_freeList.push_back({ offset, length });
+
+  VkDeviceSize DxvkMemoryChunk::getUsableFreeBytes() const {
+    // Small-class chunks only take allocations up to SmallAllocationThreshold.
+    const VkDeviceSize minSlice = m_hints.test(DxvkMemoryFlag::Small)
+      ? std::min<VkDeviceSize>(DxvkMemoryAllocator::SmallAllocationThreshold, memory_policy::kUsableFreeSliceBytes)
+      : memory_policy::kUsableFreeSliceBytes;
+    return m_freeList.usableBytes(minSlice);
   }
   
   
   bool DxvkMemoryChunk::isEmpty() const {
-    return m_freeBytes == m_memory.memSize;
+    return m_freeList.isEmpty();
   }
 
 
@@ -509,10 +453,17 @@ DxvkMemory::DxvkMemory() { }
 
       // Large resources outside the acceleration-structure and micromap classes get memory of
       // their own, which goes back to the driver as soon as they are freed. Those two classes
-      // allocate too often for that. Half of the device's allocation count limit is kept in reserve.
-      if (req->size >= DedicatedAllocationThreshold &&
-          !hints.any(DxvkMemoryFlag::AccelStructure, DxvkMemoryFlag::Micromap) &&
-          m_deviceMemoryCount.load(std::memory_order_relaxed) < m_devProps.limits.maxMemoryAllocationCount / 2)
+      // allocate too often for that. Scene content gets it from a lower size: a large streamed
+      // texture in a shared chunk leaves a hole that smaller resources fill, so the chunk rarely
+      // empties. Half of the device's allocation count limit is kept in reserve.
+      VkDeviceSize ownMemoryMinSize = DedicatedAllocationThreshold;
+      const VkDeviceSize sceneOwnMemoryMinSize = m_sceneOwnMemoryMinSize.load(std::memory_order_relaxed);
+      if (hints.test(DxvkMemoryFlag::Application) && sceneOwnMemoryMinSize != 0)
+        ownMemoryMinSize = std::min(ownMemoryMinSize, sceneOwnMemoryMinSize);
+
+      if (!hints.any(DxvkMemoryFlag::AccelStructure, DxvkMemoryFlag::Micromap) &&
+          memory_policy::allocatesOwnMemory(req->size, ownMemoryMinSize,
+            m_deviceMemoryCount.load(std::memory_order_relaxed), m_devProps.limits.maxMemoryAllocationCount))
         hints.set(DxvkMemoryFlag::Dedicated);
     }
 
@@ -530,14 +481,17 @@ DxvkMemory::DxvkMemory() { }
     if (!result) {
       hints.set(DxvkMemoryFlag::IgnoreConstraints);
       hints.clr(DxvkMemoryFlag::Dedicated);
-      result = this->tryAlloc(req, nullptr, flags, hints, category);
+      // NV-DXVK start: Keep a required dedicated allocation and its export or import chain
+      // The pointer is only still set here when a dedicated allocation is required.
+      result = this->tryAlloc(req, dedAllocPtr, flags, hints, category);
+      // NV-DXVK end
     }
 
     // Empty chunks of other memory types and classes still count against the heap, so they
     // are returned to the driver before the allocation moves to slower memory or fails.
     if (!result) {
       this->freeUnusedChunks();
-      result = this->tryAlloc(req, nullptr, flags, hints, category);
+      result = this->tryAlloc(req, dedAllocPtr, flags, hints, category);
     }
 
     // If that still didn't work, probe slower memory types as well
@@ -596,6 +550,8 @@ DxvkMemory::DxvkMemory() { }
     timing.maxMs = double(m_allocNsMax.exchange(0, std::memory_order_relaxed)) / 1.0e6;
     timing.chunksMade = m_chunksMade.exchange(0, std::memory_order_relaxed);
     timing.chunksFreed = m_chunksFreed.exchange(0, std::memory_order_relaxed);
+    timing.ownMade = m_ownMade.exchange(0, std::memory_order_relaxed);
+    timing.ownFreed = m_ownFreed.exchange(0, std::memory_order_relaxed);
     return timing;
   }
 
@@ -635,10 +591,12 @@ DxvkMemory::DxvkMemory() { }
         VkDeviceSize freeBytes = 0;
         VkDeviceSize largestFree = 0;
         chunk->getFreeSpace(freeBytes, largestFree);
+        const VkDeviceSize usableFree = chunk->getUsableFreeBytes();
         usage.chunkCount++;
         usage.emptyChunkCount += chunk->isEmpty() ? 1 : 0;
         usage.chunkBytes += chunk->getSize();
         usage.freeBytes += freeBytes;
+        usage.usableFreeBytes += usableFree;
         usage.largestFreeSlice = std::max(usage.largestFreeSlice, largestFree);
 
         PoolUsage& pool = usage.pools[uint32_t(chunkPoolOf(chunk->getHints()))];
@@ -646,6 +604,7 @@ DxvkMemory::DxvkMemory() { }
         pool.drainingCount += chunk->isDraining() ? 1 : 0;
         pool.chunkBytes += chunk->getSize();
         pool.freeBytes += freeBytes;
+        pool.usableFreeBytes += usableFree;
       }
     }
     return usage;
@@ -801,8 +760,11 @@ DxvkMemory::DxvkMemory() { }
       DxvkDeviceMemory devMem = this->tryAllocDeviceMemory(
         type, flags, size, hints, dedAllocInfo, category);
 
-      if (devMem.memHandle != VK_NULL_HANDLE)
+      if (devMem.memHandle != VK_NULL_HANDLE) {
         memory = DxvkMemory(this, nullptr, type, devMem.memHandle, 0, size, devMem.memPointer, category);
+        m_ownMade.fetch_add(1, std::memory_order_relaxed);
+        m_ownLiveCount.fetch_add(1, std::memory_order_relaxed);
+      }
     } else {
       memory = allocFromChunks(type, flags, size, align, hints, category);
 
@@ -810,9 +772,9 @@ DxvkMemory::DxvkMemory() { }
       if (!memory && !hints.test(DxvkMemoryFlag::IgnoreConstraints))
         memory = allocFromChunks(type, flags, size, align, hints | DxvkMemoryFlag::IgnorePriority, category);
 
-      // So is free space in a draining chunk, unless memory is tight enough that the chunk
-      // must empty (setDrainingBeforeNewChunk).
-      if (!memory && m_drainingBeforeNewChunk.load(std::memory_order_relaxed))
+      // So is free space in a draining chunk, at every pressure level: a new chunk would add a
+      // whole chunk to the driver's usage, while the draining chunk is already counted.
+      if (!memory)
         memory = allocFromChunks(type, flags, size, align, hints | DxvkMemoryFlag::UseDraining, category);
 
       if (!memory) {
@@ -981,6 +943,8 @@ DxvkMemory::DxvkMemory() { }
       devMem.memPointer = nullptr;
       devMem.memSize    = memory.m_length;
       this->freeDeviceMemory(memory.m_type, devMem);
+      m_ownFreed.fetch_add(1, std::memory_order_relaxed);
+      m_ownLiveCount.fetch_sub(1, std::memory_order_relaxed);
     }
   }
 
@@ -1026,7 +990,14 @@ DxvkMemory::DxvkMemory() { }
     // NV-DXVK start: configurable memory allocation chunk sizes
     const DxvkOptions& options = m_device->instance()->options();
     const bool isDeviceLocal = (type.propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
-    VkDeviceSize chunkSize = (isDeviceLocal ? options.deviceLocalMemoryChunkSizeMB : options.otherMemoryChunkSizeMB) << 20;
+    VkDeviceSize chunkSize = VkDeviceSize(isDeviceLocal ? options.deviceLocalMemoryChunkSizeMB : options.otherMemoryChunkSizeMB) << 20;
+
+    // Host-visible device-local memory (resizable BAR) can have its own chunk size.
+    const bool hasHostVisibleOverride = isDeviceLocal && (type.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                                        options.hostVisibleDeviceLocalMemoryChunkSizeMB != 0;
+    if (hasHostVisibleOverride) {
+      chunkSize = VkDeviceSize(options.hostVisibleDeviceLocalMemoryChunkSizeMB) << 20;
+    }
     // NV-DXVK end
 
     // Streamed scene content, scene geometry copies and micromaps come and go with the scene.
@@ -1034,8 +1005,11 @@ DxvkMemory::DxvkMemory() { }
     if (isDeviceLocal && hints.any(DxvkMemoryFlag::Application, DxvkMemoryFlag::Geometry, DxvkMemoryFlag::Micromap))
       chunkSize = std::min<VkDeviceSize>(chunkSize, 32 << 20);
 
-    if (hints.test(DxvkMemoryFlag::Small))
-      chunkSize = 16 << 20;
+    // Small allocations get 16 MiB chunks, or the host-visible override if it is smaller.
+    if (hints.test(DxvkMemoryFlag::Small)) {
+      const VkDeviceSize smallChunkSize = VkDeviceSize(16) << 20;
+      chunkSize = hasHostVisibleOverride ? std::min(chunkSize, smallChunkSize) : smallChunkSize;
+    }
 
     // Try to waste a bit less system memory especially in
     // 32-bit applications due to address space constraints

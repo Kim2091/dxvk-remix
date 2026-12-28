@@ -141,8 +141,8 @@ struct ReplacementInstance {
 
   // Per-submission update routing. Lookup-drift bits (Transform, VertexPosHash,
   // MaterialHash, Other) reflect LookupKey changes; cleared on the first exact-match
-  // lookup each frame. Dynamic-feature bits (ParticleSystem, EffectLight) are set
-  // during processDrawCallState and cleared only when entering the dynamic path.
+  // lookup each frame. Dynamic-feature bits are set while processing a draw and
+  // cleared only when entering the dynamic path.
   //
   // Note: distinct from boundingBoxDirty. That flag is a "pending work" signal
   // set externally and cleared by the consumer (recalculateBoundingBox).
@@ -155,6 +155,7 @@ struct ReplacementInstance {
     
     // These bits indicate that something in the previous frame's update required the next frame to be dynamic.
     ParticleSystem,
+    NewMeshRoot,
   };
   using DirtyFlags = Flags<DirtyFlag>;
   inline static const DirtyFlags kLookupDriftMask{
@@ -165,6 +166,7 @@ struct ReplacementInstance {
   };
   inline static const DirtyFlags kDynamicFeatureMask{
     DirtyFlag::ParticleSystem,
+    DirtyFlag::NewMeshRoot,
   };
   inline static const DirtyFlags kAllDirtyFlags = kLookupDriftMask | kDynamicFeatureMask;
 
@@ -186,12 +188,27 @@ struct ReplacementInstance {
   void setup(PrimInstance newRoot, size_t numPrims,
              std::shared_ptr<const ReplacementBucket> replacements);
 
+  // Makes the mesh in slot `index` the root if there is none yet. The slots were allocated by setup(), so graphs and
+  // lights already attached to them stay.
+  void promoteMeshRoot(size_t index) {
+    if (root.getUntyped() == nullptr) {
+      assert(prims[index].getInstance() != nullptr);
+      root = prims[index];
+
+      // A graph reset after root creation gets one dynamic submission before the preserve path resumes.
+      dirtyFlags.set(DirtyFlag::NewMeshRoot);
+    }
+  }
+
   // Frame-to-frame tracking fields (used by SceneManager two-level lookup)
   uint32_t id = 0;
   XXH64_hash_t identityHash = kEmptyHash;
   XXH64_hash_t spatialMapHash = kEmptyHash;
   XXH64_hash_t materialHash = kEmptyHash;
   XXH64_hash_t legacyMaterialIdentityHash = kEmptyHash;
+  // SceneManager::computeExternalDrawInputsHash of the last full update of a Remix API draw.
+  // kEmptyHash while rtx.enableExternalPreservePath is off.
+  XXH64_hash_t externalInputsHash = kEmptyHash;
   XXH64_hash_t vertexPositionHash = kEmptyHash;
   Vector3 centroid = Vector3(0.f);
   uint32_t frameCreated = 0;
@@ -214,6 +231,10 @@ struct ReplacementInstance {
   bool isSkinned = false;
   // SceneDraw::newGeometryEveryFrame of the last draw.
   bool newGeometryEveryFrame = false;
+  // The last draw was a per-frame Remix API draw with a mesh replacement, GPU-instanced by the host. Such an instance is
+  // never kept alive unseen (anti-culling): its bounding box covers the base transform only, not the host's placements,
+  // and a draw whose placement list changes can be matched to a new instance while the old one would stay.
+  bool hostInstancedReplacement = false;
 
   // When true, the aggregate object-space bounding boxes (geometryBoundingBox,
   // lightBoundingBox) will be recomputed from the replacement mesh/light data
@@ -242,6 +263,30 @@ struct ReplacementInstance {
   AxisAlignedBoundingBox geometryBoundingBox;
   AxisAlignedBoundingBox lightBoundingBox;
   Matrix4 objectToWorld;
+
+  // The lights of a mesh replacement whose draw the host GPU-instances, one per light prim and lit placement
+  // (see SceneManager::processPlacementLights). prims[prim] links the first light of each light prim.
+  struct PlacementLight {
+    RtLight* light = nullptr;
+    uint32_t prim = 0;
+    // A hash of the light prim and the placement's translation. It keeps a light on a placement that stays put.
+    uint64_t key = 0;
+  };
+  std::vector<PlacementLight> placementLights;
+  // The inputs the placement lights were last placed from.
+  std::shared_ptr<const std::vector<Matrix4>> placementLightSource;
+  Matrix4 placementLightObjectToWorld;
+  uint32_t placementLightCap = 0;
+  // Set when the cap left placements without lights. The lit placements are then chosen again once
+  // the camera is further than placementLightReselectDistance from placementLightCameraPos.
+  bool placementLightsCapped = false;
+  Vector3 placementLightCameraPos = Vector3(0.f);
+  float placementLightReselectDistance = 0.f;
+  // The placement lights' bounds in the space of objectToWorld. They replace lightBoundingBox while valid.
+  AxisAlignedBoundingBox placementLightBoundingBox;
+
+  // Unlinks every placement light, marks it for garbage collection and resets the placement state.
+  void releasePlacementLights();
 
   // Cached copies of the texture-coordinate projection fields from the last
   // submission's LookupKey. Compared against the current key in computeDirtyFlags
@@ -317,6 +362,9 @@ struct RaytraceGeometry {
 
   XXH64_hash_t lastBoneHash = 0;
 
+  // RasterGeometry::contentSerial of the vertices in historyBuffer[0].
+  uint64_t contentSerial = 0;
+
   uint32_t vertexCount = 0;
   uint32_t indexCount = 0;
   VkCullModeFlags cullMode = VkCullModeFlags(0);
@@ -337,6 +385,8 @@ struct RaytraceGeometry {
   uint32_t indexBufferIndex = kSurfaceInvalidBufferIndex;
 
   Rc<DxvkBuffer> historyBuffer[2] = {nullptr};
+  // Keeps RasterGeometry::sharedVertexCopy findable while this geometry uses it.
+  std::shared_ptr<const Rc<DxvkBuffer>> sharedVertexCopy;
   Rc<DxvkBuffer> indexCacheBuffer = nullptr;
 
   // Set to true after the smooth normals compute pass has been applied to this geometry.
@@ -429,7 +479,10 @@ struct GeometryBufferData {
   }
 
   uint32_t getIndex32(uint32_t i) const {
-    return (uint32_t)indexData[i * indexStride];
+    if (indexStride >= 2) {
+      return *reinterpret_cast<const uint32_t*>(indexData + i * indexStride);
+    }
+    return static_cast<uint32_t>(indexData[i * indexStride]);
   }
 
   Vector3& getPosition(uint32_t index) const {
@@ -501,6 +554,13 @@ struct SceneDraw {
     return skinningData;
   }
 
+  // rtx.wind.retainedUpdate: a geometry's draw takes a new wind without a geometry update (RetainedScene::
+  // updateWindInPlace). The pose hash follows, as SkinningData::computeHash makes it.
+  void replaceWind(const WindDeformState& wind) {
+    skinningData.wind = wind;
+    skinningData.computeHash();
+  }
+
   const CategoryFlags getCategoryFlags() const {
     return categories;
   }
@@ -527,6 +587,14 @@ struct SceneDraw {
   uint32_t drawCallID = 0;
 
   bool isUsingRaytracedRenderTarget = false;
+
+  // Camera rays skip the instance, PSR and indirect rays see it (remixapi_InstanceInfoRayVisibilityEXT,
+  // secondary_rays in rtx_host_particles.h).
+  bool secondaryRaysOnly = false;
+
+  // The range of a particle's soft fade in world units (remixapi_InstanceInfoSoftEdgeEXT, soft_edge::encode in
+  // rtx_fork_soft_edge.h). 0 = rtx.particleSoftnessFactor and rtx.particleSoftnessMaxMeters.
+  uint8_t softEdgeCode = 0;
 
   // The draw's geometry is new every frame, as the particle system's output is. Its instance is collected the first
   // frame it is not drawn, whatever rtx.numFramesToKeepInstances is.
@@ -680,6 +748,10 @@ struct PooledBlas : public RcObject {
   bool compactionDone = false;                        // queried since the last build (compacted or not worth it)
   bool hasOmm = false;                                // merged bucket built with OMM instances
 
+  // The position in AccelManager's list of spares while this is a geometry's spare BLAS (BlasEntry::spareDynamicBlas).
+  static constexpr uint32_t kNotASpare = UINT32_MAX;
+  uint32_t spareIndex = kNotASpare;
+
   bool isCompacted() const { return uncompactedSize != 0; }
   void noteBuilt(uint32_t frame) {
     frameLastBuilt = frame;
@@ -760,6 +832,11 @@ struct BlasEntry {
   uint64_t retainedPinGeneration = 0;
 
   Rc<PooledBlas> dynamicBlas = nullptr;
+  // The per-geometry BLAS the previous build left, which takes the next full build once no TLAS still in use can
+  // reference it. Geometry that is rebuilt on every change alternates between the two: moving geometry with an opacity
+  // micromap, and particles with rtx.rebuildParticleBlas.
+  // It has no acceleration structure any more after AccelManager released an idle one.
+  Rc<PooledBlas> spareDynamicBlas = nullptr;
 
   std::vector<VkAccelerationStructureGeometryKHR> buildGeometries;
   std::vector<VkAccelerationStructureBuildRangeInfoKHR> buildRanges;
@@ -897,6 +974,7 @@ enum class RtxFramePassStage {
   FSR,
   TAA,
   DustParticles,
+  RasterParticles,
   Bloom,
   PostFX,
   AutoExposure_Histogram,

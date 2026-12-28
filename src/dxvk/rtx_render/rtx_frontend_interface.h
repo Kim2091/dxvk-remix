@@ -39,6 +39,7 @@
 
 #include "rtx_scene_input.h"
 
+#include "rtx/pass/instance_culling/point_instancer_culling_binding_indices.h"
 #include "rtx/pass/particles/particle_system_common.h"
 
 namespace dxvk {
@@ -52,6 +53,18 @@ namespace dxvk {
   struct MaterialData;
   struct RasterGeometry;
   struct SurfaceDescs;
+
+  // rtx.windDeform: one frame of an instance's wind (remixapi_InstanceInfoWindEXT, REMIXAPI_WIND_MODEL_FO4_TREE).
+  struct WindDeformState {
+    float amplitude = 0.f;
+    float leafPhase = 0.f;
+    float bendPhase = 0.f;
+    float ampMin = 0.f;
+    float ampHalf = 0.f;
+    float invHeight = 0.f;
+    float leafScale = 0.f;
+    Vector3 direction { 0.f, 0.f, 0.f };
+  };
 
   namespace frontend {
 
@@ -74,7 +87,7 @@ namespace dxvk {
       kFrameEventCameraCut         = 1u << 0,  // temporal history reset
       kFrameEventHistoryInvalid    = 1u << 1,  // full temporal reset
       kFrameEventModsChanged       = 1u << 2,  // the asset resolver re-resolves
-      kFrameEventOriginShift       = 1u << 3,  // one translation for the whole scene
+      kFrameEventOriginShift       = 1u << 3,  // the render origin moved (rtx_render_origin.h)
       kFrameEventCategoriesChanged = 1u << 4,  // instance categories re-resolve per material
       kFrameEventReKeyAll          = 1u << 5,  // the key-derivation rule changed
     };
@@ -172,9 +185,14 @@ namespace dxvk {
       std::shared_ptr<const LegacyMaterialData> legacyMaterial;
       // The blend and texture-combiner state of the default legacy material. Only without legacyMaterial.
       std::optional<LegacyBlendDesc> blend;
+      // A tint of the instance (remixapi_InstanceTintEXT), applied as the default legacy material's texture factor.
+      // Components in [0, 1]. Only without legacyMaterial.
+      std::optional<Vector4> tint;
       std::optional<RtxParticleSystemDesc> particles;
       // Per-copy transforms of a GPU-instanced draw, relative to objectToWorld.
       std::vector<Matrix4> gpuInstancing;
+      // rtx.windDeform.instanceShear: the wind that leans each gpuInstancing placement.
+      std::optional<PointInstancerWind> instanceWind;
 
       // The geometry travels with the description instead of being a mesh made earlier, usually from
       // SceneInterface::createMesh.
@@ -188,8 +206,14 @@ namespace dxvk {
       std::optional<AssetKeys> assetKeys;
       // The geometry changes from description to description, so the backend never shares it with other instances.
       bool deforming = false;
+      // rtx.windDeform: the backend moves the vertices with this wind (and deforming is set).
+      std::optional<WindDeformState> wind;
       // The decal draw order of the instance's decal instances. Unset: the order the instances were made in.
       std::optional<uint8_t> sortOrder;
+      // Camera rays skip the instance, PSR and indirect rays see it (REMIXAPI_INSTANCE_RAY_VISIBILITY_FLAG_SECONDARY_ONLY).
+      bool secondaryRaysOnly = false;
+      // How far before the surface behind it a particle fades out, in world units. 0: the renderer's own options.
+      float softEdge = 0.0f;
     };
 
     // A description the backend has already converted into its own record. It is made on the calling thread, so the
@@ -231,7 +255,8 @@ namespace dxvk {
       enum class Kind : uint8_t {
         Accepted,  // built: the scene owns it
         Rejected,  // the scene cannot take the description, and nothing of it is built
-        Released,  // a later rebuild could not take it any more, and nothing of it stays built
+        Released,  // a later rebuild could not take it any more and nothing of it stays built, or its mesh replacement
+                   // has been read since (ReplacementQuery::loading)
       };
       InstanceHandle handle = 0;
       Kind kind = Kind::Accepted;
@@ -258,6 +283,9 @@ namespace dxvk {
       bool found = false;
       // A prim of the replacement keeps the original mesh, so the description must carry the original geometry.
       bool keepsOriginal = false;
+      // The replacement's geometry is still being read (rtx.usd.loadMeshesOnDemand). Until then it holds at most the
+      // original mesh, and without that there is nothing to build.
+      bool loading = false;
       // The key the replacement was found under: 0 for mesh, 1 and 2 for legacyMesh[0] and legacyMesh[1].
       uint32_t matchedKey = 0;
       // Stays the same while the resolver's replacement for the keys stays the same.
@@ -285,10 +313,10 @@ namespace dxvk {
       CameraView view = CameraView::Main;
       Matrix4 worldToView;
       Matrix4 viewToProjection;
-      // worldToView in double precision, when the frontend has it. Used while rtx.worldOrigin.preciseCamera is on.
+      // worldToView in double precision, when the frontend has it. It replaces worldToView for the camera's matrices.
       std::optional<Matrix4d> preciseWorldToView;
-      // The frontend's render origin for this camera (render position + origin = world position), when it publishes one.
-      std::optional<Vector3> worldOrigin;
+      // The frontend's render origin (render position + origin = world position), when it publishes one.
+      std::optional<Vector3d> worldOrigin;
       // FrameEventBits. The camera cut and history events act on the Main camera only.
       uint32_t events = 0;
       // The translation of a kFrameEventOriginShift event.
@@ -328,10 +356,10 @@ namespace dxvk {
     };
 
     struct FrameInfo {
-      // Retained transforms are absolute. The backend subtracts this origin, so the frontend keeps stable coordinates
-      // while the scene stays near the origin. The frontend rebases its cameras and lights by the same amount.
-      // Unset: the origin stays as the last frame set it.
-      std::optional<Vector3> sceneOrigin;
+      // The frame's render origin. When set, retained transforms are absolute and the backend subtracts this origin,
+      // so the frontend keeps stable coordinates while the scene stays near the origin. Everything else the frontend
+      // sends is relative to it. Unset declares nothing.
+      std::optional<Vector3d> sceneOrigin;
       // The frame's fog states in the order the frontend drew them, each once. The backend renders the first one
       // without a replacement.
       std::vector<FogDesc> fog;
@@ -409,7 +437,7 @@ namespace dxvk {
       float fov = 0.f;  // vertical, in radians
     };
 
-    // Any thread. True while the free camera is on (rtx.camera.enableFreeCamera).
+    // Any thread. True while the Main camera renders with the free camera.
     bool freeCameraEnabled();
 
     // The render-thread half of the interface: commands and queries, applied in call order. Callers on other threads

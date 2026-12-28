@@ -323,7 +323,7 @@
 
 /* Plain and NRC TraceRay hit shaders (NEE cache, WBOIT, no portals), with and without POM.
    Slim variants compile out the RIS and light BVH fallback of secondary NEE, and lean variants also compile out
-   the translucent and thin-opaque handling of the secondary NEE visibility ray.
+   the translucent handling of the secondary NEE visibility ray.
    The host binds them only on frames where the compiled-out branches cannot run. */
 
 //!variant integrate_indirect_neeCache_material_opaque_translucent_closestHit_wboit_slim.rchit
@@ -449,6 +449,41 @@
 //!>       INDIRECT_SLIM_NEE_CACHE_ONLY=1
 //!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
 
+/* Lean SHARC hit shaders that keep the RIS and light BVH sampling of secondary NEE (_leanls, see
+   integrate_indirect.slang). */
+
+//!variant integrate_indirect_sharc_query_closesthit_wboit_leanls.rchit
+//!>       SURFACE_MATERIAL_RESOLVE_TYPE_ACTIVE_MASK=SURFACE_MATERIAL_RESOLVE_TYPE_OPAQUE_TRANSLUCENT
+//!>       ENABLE_SHARC=1
+//!>       SHARC_QUERY=1
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update4_closesthit_wboit_leanls_df.rchit
+//!>       SURFACE_MATERIAL_RESOLVE_TYPE_ACTIVE_MASK=SURFACE_MATERIAL_RESOLVE_TYPE_OPAQUE_TRANSLUCENT
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update8_closesthit_wboit_leanls_df.rchit
+//!>       SURFACE_MATERIAL_RESOLVE_TYPE_ACTIVE_MASK=SURFACE_MATERIAL_RESOLVE_TYPE_OPAQUE_TRANSLUCENT
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+// The kernels the default settings bind get a `layers` twin: the variant itself compiles out the OpenPBR layer code
+// (OPAQUE_MATERIAL_LAYERS=0) and is bound until a layered material exists (RtFrameFeatures::layers). The other
+// kernels carry the layer code always.
+//!twin layers OPAQUE_MATERIAL_LAYERS=0 integrate_indirect_sharc_*
 //!end-variants
 #define ATMOSPHERE_AVAILABLE
 

@@ -38,6 +38,7 @@
 #include "rtx_terrain_baker.h"
 
 #include "rtx_matrix_helpers.h"
+#include "rtx_host_particles.h"
 #include "dxvk_scoped_annotation.h"
 
 #include "rtx/pass/common_binding_indices.h"
@@ -158,7 +159,7 @@ namespace dxvk {
   namespace {
     template<int RtInstanceSize> struct CheckRtInstanceSize {
       // The second line of the build error should contain the new size of RtInstance in the template argument, i.e. `dxvk::CheckRtInstanceSize<newSize>`
-      static_assert(RtInstanceSize == 824,"RtInstance size has changed.  Fix the copy constructor above this message, then update the expected size.");
+      static_assert(RtInstanceSize == 848,"RtInstance size has changed.  Fix the copy constructor above this message, then update the expected size.");
     };
     CheckRtInstanceSize<sizeof(RtInstance)> _rtInstanceSizeTest;
   }
@@ -208,6 +209,7 @@ namespace dxvk {
     m_previousSurfaceIndex = src.m_previousSurfaceIndex;
     m_isHidden = src.m_isHidden;
     m_isPlayerModel = src.m_isPlayerModel;
+    m_secondaryRaysOnly = src.m_secondaryRaysOnly;
     m_isWorldSpaceUI = src.m_isWorldSpaceUI;
     m_isUnordered = src.m_isUnordered;
     m_isObjectToWorldMirrored = src.m_isObjectToWorldMirrored;
@@ -225,7 +227,7 @@ namespace dxvk {
 
     // Intentionally NOT synced (identity / lifecycle / per-build state):
     //   m_id, m_instanceVectorId, m_cacheIdentity, m_isMarkedForGC, m_isUnlinkedForGC,
-    //   m_isInsideFrustum, m_frameLastUpdated, m_frameCreated,
+    //   m_isInsideFrustum, m_frameLastUpdated, m_frameCreated, m_originShiftFrame,
     //   m_isCreatedByRenderer, m_spatialCacheHash,
     //   OMM request registration state,
     //   m_primInstanceOwner, buildGeometries, buildRanges,
@@ -302,6 +304,16 @@ namespace dxvk {
     surface.normalObjectToWorld = transpose(inverse(Matrix3(surface.objectToWorld)));
     surface.prevObjectToWorld = prevObjectToWorld;
     onTransformChanged();
+  }
+
+  void RtInstance::shiftOriginBy(const Vector3d& delta, uint32_t frame, bool historyOnly) {
+    const Matrix4 current = historyOnly ? surface.objectToWorld : render_origin::shift(surface.objectToWorld, delta);
+    shiftOrigin(current, render_origin::shift(surface.prevObjectToWorld, delta));
+    m_originShiftFrame = frame;
+    if (!historyOnly && surface.eyeParams) {
+      // The eye parameters are baked in world space (see RtEyeParams), so the eyeball center follows the shift.
+      surface.eyeParams->eyeballOrigin = render_origin::shift(surface.eyeParams->eyeballOrigin, delta);
+    }
   }
 
   void RtInstance::teleportWithHistory(const Matrix4& oldToNew) {
@@ -938,6 +950,10 @@ namespace dxvk {
     currentInstance.m_categoryFlags = drawCall.getCategoryFlags();
     currentInstance.surface.instancesToObject = drawCall.getTransformData().instancesToObject;
     currentInstance.surface.instancesFromHost = drawCall.getTransformData().instancesFromHost;
+    const std::optional<PointInstancerWind>& instanceWind = drawCall.getTransformData().instanceWind;
+    currentInstance.surface.instanceWind = drawCall.getTransformData().instancesFromHost && instanceWind.has_value()
+      ? std::make_shared<const PointInstancerWind>(*instanceWind)
+      : nullptr;
 
     // setFrameLastUpdated() must be called first as it resets instance's state on a first call in a frame
     const bool isFirstUpdateThisFrame = currentInstance.setFrameLastUpdated(m_device->getCurrentFrameId());
@@ -949,6 +965,8 @@ namespace dxvk {
     currentInstance.m_isHidden = currentInstance.testCategoryFlags(InstanceCategories::Hidden);
     currentInstance.m_isPlayerModel = currentInstance.testCategoryFlags(InstanceCategories::ThirdPersonPlayerModel);
     currentInstance.m_isWorldSpaceUI = currentInstance.testCategoryFlags(InstanceCategories::WorldUI);
+    currentInstance.m_secondaryRaysOnly = drawCall.secondaryRaysOnly;
+    currentInstance.surface.softEdgeCode = drawCall.softEdgeCode;
 
     // Hide the sky instance since it is not raytraced.
     // Sky mesh and material are only good for capture and replacement purposes.
@@ -1013,6 +1031,7 @@ namespace dxvk {
         currentInstance.surface.tFactor = legacySurface.tFactor;
         currentInstance.surface.alphaState = alphaState;
         currentInstance.surface.isAnimatedWater = currentInstance.testCategoryFlags(InstanceCategories::AnimatedWater);
+        currentInstance.surface.isViewerLit = currentInstance.testCategoryFlags(InstanceCategories::ViewerLit);
         currentInstance.surface.associatedGeometryHash = drawCall.getHash(RtxOptions::geometryAssetHashRule());
         currentInstance.surface.isTextureFactorBlend = legacySurface.isTextureFactorBlend;
         currentInstance.surface.isVertexColorBakedLighting = legacySurface.isVertexColorBakedLighting;
@@ -1020,7 +1039,10 @@ namespace dxvk {
 
         // Note: Skip the spritesheet adjustment logic in the surface interaction when using Ray Portal materials as this logic
         // is done later in the Surface Material Interaction (and doing it in both places will just double up the animation).
-        currentInstance.surface.skipSurfaceInteractionSpritesheetAdjustment = (currentInstance.m_materialType == MaterialDataType::RayPortal);
+        // The same holds for materials that animate only their emissive texture, which the material interaction adjusts alone.
+        currentInstance.surface.spriteSheetEmissiveOnly = materialData->getSpriteSheetEmissiveOnly();
+        currentInstance.surface.skipSurfaceInteractionSpritesheetAdjustment =
+          currentInstance.m_materialType == MaterialDataType::RayPortal || currentInstance.surface.spriteSheetEmissiveOnly;
 
         currentInstance.surface.blendModeState = drawCall.getMaterialData().blendMode;
 
@@ -1134,6 +1156,14 @@ namespace dxvk {
           objectToWorld[3] += objectToWorld[2] * worldSpaceUiBackgroundOffset;
         }
 
+        // A host re-sends its draws around the new render origin after a shift. When the re-sent transform only
+        // differs from the shifted one by rounding, the shifted one stays, so the instance keeps its BLAS and history.
+        if (isFirstUpdateThisFrame && !isFirstUpdateAfterCreation &&
+            currentInstance.getOriginShiftFrame() == m_device->getCurrentFrameId() &&
+            render_origin::nearlyEqual(objectToWorld, currentInstance.surface.objectToWorld, 2)) {
+          objectToWorld = currentInstance.surface.objectToWorld;
+        }
+
         // Update the transform based on what state we're in
         if (isFirstUpdateAfterCreation) {
           hasTransformChanged = currentInstance.teleport(objectToWorld);
@@ -1185,22 +1215,18 @@ namespace dxvk {
 #endif
     }
 
+    // Every draw sorts the surface anew, since a game can draw the same geometry layered in one frame and solid in the next.
+    const bool usesRaytracedRenderTarget = currentInstance.isOpaque() && drawCall.isUsingRaytracedRenderTarget;
+    const bool wasUnorderedThisFrame = !isFirstUpdateThisFrame && currentInstance.m_isUnordered;
+    currentInstance.m_isUnordered = !usesRaytracedRenderTarget && currentInstance.surface.isUnordered(currentInstance.m_isPlayerModel);
+
     // Update the geometry and instance flags
-    if (currentInstance.isOpaque() && drawCall.isUsingRaytracedRenderTarget) {
+    if (usesRaytracedRenderTarget) {
       // render target texture - need this to be in the opaque pass, even if alphaState.isFullyOpaque is false.
       currentInstance.m_geometryFlags = VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
-    } else if (
-      (!currentInstance.surface.alphaState.isFullyOpaque && currentInstance.surface.alphaState.isParticle) ||
-      (currentInstance.surface.alphaState.isDecal) ||
-      // Note: include alpha blended geometry on the player model into the unordered TLAS. This is hacky as there might be
-      // suitable geometry outside of the player model, but we don't have a way to distinguish it from alpha blended geometry
-      // that should be alpha tested instead, like some metallic stairs in Portal -- those should be resolved normally.
-      (!currentInstance.surface.alphaState.isFullyOpaque && !currentInstance.surface.alphaState.isBlendingDisabled && currentInstance.m_isPlayerModel) ||
-      currentInstance.surface.alphaState.emissiveBlend
-    ) {
+    } else if (currentInstance.m_isUnordered) {
       // Alpha-blended and emissive particles go to the separate "unordered" TLAS as non-opaque geometry
       currentInstance.m_geometryFlags = VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;
-      currentInstance.m_isUnordered = true;
       // Unordered resolve only accumulates via any-hits and ignores opaque hits, therefore force 
       // the opaque hits resolve via OMMs to be turned into any-hits.
       // Note: this has unexpected effect even with OMM off and results in minor visual changes in Portal MF A DLSS test
@@ -1237,7 +1263,9 @@ namespace dxvk {
 
     // Update mask
     {
-      uint mask = isFirstUpdateThisFrame ? 0 : currentInstance.m_vkInstance.mask;
+      // The ordered and the unordered TLAS give the same mask bits different meanings, so bits of the other one are dropped.
+      const bool keepsMask = !isFirstUpdateThisFrame && wasUnorderedThisFrame == currentInstance.m_isUnordered;
+      uint mask = keepsMask ? currentInstance.m_vkInstance.mask : 0;
 
       if (currentInstance.m_isPlayerModel && drawCall.cameraType != CameraType::ViewModel) {
         mask |= OBJECT_MASK_PLAYER_MODEL;
@@ -1463,6 +1491,7 @@ namespace dxvk {
     viewModelInstance->setFrameLastUpdated(frameId);
     viewModelInstance->m_vkInstance.mask = OBJECT_MASK_VIEWMODEL;
     viewModelInstance->setCustomIndexBit(CUSTOM_INDEX_IS_VIEW_MODEL, true);
+    viewModelInstance->surface.isViewModel = true;
 
     if (RtxOptions::ViewModel::perspectiveCorrection()) {
       // A transform that looks "correct" only from a main camera's point of view
@@ -1515,6 +1544,7 @@ namespace dxvk {
                                                  const CameraManager& cameraManager,
                                                  const RayPortalManager& rayPortalManager) {
     ScopedGpuProfileZone(ctx, "ViewModel");
+    m_viewModelDistanceScale = 1.0f;
 
     auto cleanupAllPersistentViewModelInstances = [this]() {
       for (auto& [ref, inst] : m_persistentViewModelInstances) {
@@ -1533,8 +1563,8 @@ namespace dxvk {
       return;
     }
 
-    // If the first person player model is enabled, hide the view model.
-    if (RtxOptions::PlayerModel::enableInPrimarySpace()) {
+    // Hide the view model when the first person player model is enabled, and while a free camera sees it from outside.
+    if (RtxOptions::PlayerModel::enableInPrimarySpace() || (RtCamera::isFreeCameraEnabled() && RtFreeCamera::hideViewModel())) {
       for (auto* candidateInstance : m_viewModelCandidates) {
         candidateInstance->m_vkInstance.mask = 0;
       }
@@ -1548,13 +1578,13 @@ namespace dxvk {
     // Use the FOV (XY scaling) from the view-model matrix and the near/far planes (ZW scaling) from the main matrix.
     // The view-model camera has different near/far planes, so if that projection matrix is used naively,
     // the gun ends up being scaled up by a factor of 7 or so (in Portal).
-    const auto& mainProjectionMatrix = camera.getViewToProjection();
+    const auto& mainProjectionMatrix = camera.getViewToProjection(false);
     auto viewModelProjectionMatrix = viewModelCamera.getViewToProjection();
     viewModelProjectionMatrix[2][2] = mainProjectionMatrix[2][2];
     viewModelProjectionMatrix[2][3] = mainProjectionMatrix[2][3];
     viewModelProjectionMatrix[3][2] = mainProjectionMatrix[3][2];
 
-    const auto& mainPreviousProjectionMatrix = camera.getPreviousViewToProjection();
+    const auto& mainPreviousProjectionMatrix = camera.getPreviousViewToProjection(false);
     auto previousViewModelProjectionMatrix = viewModelCamera.getPreviousViewToProjection();
     previousViewModelProjectionMatrix[2][2] = mainPreviousProjectionMatrix[2][2];
     previousViewModelProjectionMatrix[2][3] = mainPreviousProjectionMatrix[2][3];
@@ -1571,8 +1601,14 @@ namespace dxvk {
     // where 'position' is the original vertex data supplied by the game, and 'transformedPosition' is what we need to compute in order to make
     // the view model project into the same screen positions using the main camera.
     // The 'objectToWorld' matrices are applied later, in createViewModelInstance, because they're different per-instance.
-    const auto perspectiveCorrection = camera.getViewToWorld(false) * (camera.getProjectionToView() * viewModelProjectionMatrix * scaleMatrix) * viewModelCamera.getWorldToView(false);
-    const auto prevPerspectiveCorrection = camera.getPreviousViewToWorld(false) * (camera.getPreviousProjectionToView() * previousViewModelProjectionMatrix * scaleMatrix) * viewModelCamera.getPreviousWorldToView(false);
+    const auto perspectiveCorrection = camera.getViewToWorld(false) * (camera.getProjectionToView(false) * viewModelProjectionMatrix * scaleMatrix) * viewModelCamera.getWorldToView(false);
+    const auto prevPerspectiveCorrection = camera.getPreviousViewToWorld(false) * (camera.getPreviousProjectionToView(false) * previousViewModelProjectionMatrix * scaleMatrix) * viewModelCamera.getPreviousWorldToView(false);
+
+    if (RtxOptions::ViewModel::perspectiveCorrection()) {
+      // The correction scales view-model geometry by the view-model scale and the FOV ratio, which can differ per axis.
+      // The cube root of its determinant is the mean linear scale.
+      m_viewModelDistanceScale = static_cast<float>(std::cbrt(std::abs(determinant(perspectiveCorrection))));
+    }
 
     // Create any valid view model instances from the list of candidates
     std::vector<RtInstance*> viewModelInstances;
@@ -2091,6 +2127,47 @@ namespace dxvk {
   void InstanceManager::refreshBillboardsForCurrentFrame(RtInstance& currentInstance,
                                                          CameraType::Enum cameraType,
                                                          const Vector3& cameraViewDirection) {
+    refreshBillboardsAndBeams(currentInstance, cameraType, cameraViewDirection);
+    // Every path that settles an instance's mask for the frame (update, preserve, retained) ends here, after the
+    // billboard step has picked between billboards and triangles.
+    if (currentInstance.m_secondaryRaysOnly) {
+      applySecondaryRaysOnly(currentInstance, cameraType);
+    }
+  }
+
+  void InstanceManager::applySecondaryRaysOnly(RtInstance& instance, CameraType::Enum cameraType) {
+    secondary_rays::Options options;
+    options.separateUnordered = RtxOptions::enableSeparateUnorderedApproximations();
+    options.billboardOrientationCorrection = RtxOptions::enableBillboardOrientationCorrection();
+    options.billboardsOnPrimaryRays = RtxOptions::useIntersectionBillboardsOnPrimaryRays();
+    secondary_rays::HiddenReason reason = secondary_rays::HiddenReason::None;
+    const secondary_rays::Mode mode = secondary_rays::chooseMode(
+      true, instance.m_isUnordered, instance.m_isPlayerModel || cameraType == CameraType::ViewModel, options, &reason);
+    instance.getVkInstance().mask = secondary_rays::applyMask(instance.getVkInstance().mask, mode);
+    if (mode != secondary_rays::Mode::Hidden) {
+      static std::atomic<bool> s_loggedFirst { false };
+      if (!s_loggedFirst.exchange(true, std::memory_order_relaxed)) {
+        Logger::info(str::format("[RTX] Secondary-rays-only instances in use: camera rays skip them, reflection, refraction "
+                                 "and indirect rays see them (rtx.unorderedResolve.psrMaxSteps = ",
+                                 secondary_rays::psrMaxSteps(RtxOptions::psrMaxSteps()), ")."));
+      }
+      return;
+    }
+    // Billboards would still be hit by the rays that use them, camera rays included in the bad option states.
+    for (uint32_t i = 0; i < instance.m_billboardCount && instance.m_firstBillboard + i < m_billboards.size(); ++i) {
+      m_billboards[instance.m_firstBillboard + i].allowAsIntersectionPrimitive = false;
+    }
+    static std::atomic<uint32_t> s_loggedReasons { 0 };
+    const uint32_t bit = 1u << uint32_t(reason);
+    if ((s_loggedReasons.fetch_or(bit, std::memory_order_relaxed) & bit) == 0) {
+      Logger::info(str::format("[RTX] Secondary-rays-only instances are hidden (no reflections of them): ",
+                               secondary_rays::hiddenReasonName(reason), "."));
+    }
+  }
+
+  void InstanceManager::refreshBillboardsAndBeams(RtInstance& currentInstance,
+                                                  CameraType::Enum cameraType,
+                                                  const Vector3& cameraViewDirection) {
     // m_billboards is cleared every frame in onFrameEnd, so reset the per-instance
     // count and let createBeams / createBillboards re-populate m_billboards and
     // re-stamp m_firstBillboard / m_billboardCount for this frame.
@@ -2128,19 +2205,38 @@ namespace dxvk {
 
     constexpr uint32_t indicesPerQuad = 6;
 
+    // A secondary-rays-only instance (remixapi_CreateMesh makes 32-bit indices only) may read 32-bit indices that fit
+    // 16 bits; it logs once why it falls back to triangles, which PSR and indirect rays then hit instead.
+    const bool secondaryOnly = instance.m_secondaryRaysOnly;
+    const auto secondaryFallback = [secondaryOnly](uint32_t bit, const char* why) {
+      static std::atomic<uint32_t> s_logged { 0 };
+      if (secondaryOnly && (s_logged.fetch_or(bit, std::memory_order_relaxed) & bit) == 0) {
+        Logger::info(str::format("[RTX] A secondary-rays-only particle instance is traced as triangles, not billboards: ", why, "."));
+      }
+    };
+    const VkIndexType indexType = geometryData.indexBuffer.indexType();
+    const bool uint32Indices = indexType == VK_INDEX_TYPE_UINT32;
+
     // Check if this is a supported geometry first
     if (geometryData.indexCount < indicesPerQuad || 
         (geometryData.indexCount % indicesPerQuad) != 0 ||
-        geometryData.indexBuffer.indexType() != VK_INDEX_TYPE_UINT16 ||
-        geometryData.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST)
+        !secondary_rays::billboardIndicesReadable(indexType == VK_INDEX_TYPE_UINT16, uint32Indices, geometryData.vertexCount, secondaryOnly) ||
+        geometryData.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {
+      secondaryFallback(1u << 0, "not a list of quads with indices (or more than 65536 vertices)");
       return;
+    }
     
     const GeometryBufferData bufferData(geometryData);
 
     // Check if the necessary buffers exist
     // Warning: do not generate billboards for instances without indices as other code sections using billboards expect indices to be present
-    if (!bufferData.indexData || !bufferData.positionData || !bufferData.texcoordData)
+    if (!bufferData.indexData || !bufferData.positionData || !bufferData.texcoordData) {
+      secondaryFallback(1u << 1, "its buffers are not readable on the CPU (rtx.hostImport.deviceLocalStaticMeshes)");
       return;
+    }
+    // GeometryBufferData reads 16-bit elements: a 32-bit index buffer is read through its own stride.
+    const uint32_t* const indexData32 = uint32Indices ? reinterpret_cast<const uint32_t*>(bufferData.indexData) : nullptr;
+    const size_t indexStride32 = uint32Indices ? geometryData.indexBuffer.stride() / sizeof(uint32_t) : 0;
 
     const bool hasNonIdentityTextureTransform = instance.surface.textureTransform != Matrix4();
     bool bSuccess = true;
@@ -2155,8 +2251,20 @@ namespace dxvk {
     for (int indexOffset = 0; indexOffset + indicesPerQuad <= geometryData.indexCount; indexOffset += indicesPerQuad) {
       // Load indices for a quad
       uint16_t indices[indicesPerQuad];
+      bool indicesInRange = true;
       for (size_t idx = 0; idx < indicesPerQuad; ++idx) {
-        indices[idx] = bufferData.getIndex(idx + indexOffset);
+        if (indexData32 != nullptr) {
+          const uint32_t index = indexData32[(idx + indexOffset) * indexStride32];
+          indicesInRange = indicesInRange && index < geometryData.vertexCount;
+          indices[idx] = uint16_t(index);
+        } else {
+          indices[idx] = bufferData.getIndex(idx + indexOffset);
+        }
+      }
+      if (!indicesInRange) {
+        secondaryFallback(1u << 2, "an index is out of range");
+        bSuccess = false;
+        break;
       }
 
 
@@ -2164,6 +2272,7 @@ namespace dxvk {
       // If they don't, we can't process this "quad" - so, cancel the whole instance.
       if (indices[0] != indices[3] || indices[2] != indices[4]) {
         ONCE(Logger::warn("[RTX] InstanceManager: detected unsupported quad index layout for billboard creation"));
+        secondaryFallback(1u << 3, "its quads are not triangles (0, 1, 2) and (0, 2, 3)");
         // This quad is incompatible altogether. Abort processing billboards for this instance and skip billboard processing for it
         bSuccess = false;
         break;
@@ -2228,6 +2337,17 @@ namespace dxvk {
       const bool isCameraFacing = instance.m_isPlayerModel;
       if (!isSquare || !hasPerpendicularSides || !isInViewPlane && !isCameraFacing) {
         areAllBillboardsValidIntersectionCandidates = false;
+        if (secondaryOnly) {
+          if (!(xLength > 0.0f && yLength > 0.0f)) {
+            secondaryFallback(1u << 4, "a quad has zero area");
+          } else if (!isSquare) {
+            secondaryFallback(1u << 5, "a quad is more than 1.5 times longer than wide");
+          } else if (!hasPerpendicularSides) {
+            secondaryFallback(1u << 6, "a quad is not a rectangle");
+          } else {
+            secondaryFallback(1u << 7, "a quad does not face the camera's view plane");
+          }
+        }
       }
 
       const Vector2 xVectorUV { texcoords[2] - texcoords[1] };

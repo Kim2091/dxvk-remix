@@ -56,6 +56,7 @@ Useful meson options, passed with `-MesonArgs` (for example `.\scripts\build.ps1
 | `enable_d3d11`, `enable_dxgi` | false | Build DXVK's D3D11 and DXGI modules. Remix API hosts that render with D3D11 (`RegisterD3D11Device`, `RenderD3D11`) need both. |
 | `enable_d3d9_frontend` | true | False builds the API-only module: D3D9 draws are rasterized only and the Remix API is the only way into the path tracer. `-ApiOnly` builds this as a compile check. |
 | `release_build` | true | No local paths in the binary, no PDB, EXP or LIB installed, and an extra SPIR-V optimization pass. Set it false for a development build with symbols. |
+| `shader_twins` | true | False skips the `layers` shader twins (about a quarter of the shader compile work) for fast local builds; needs `release_build=false`. Layered materials then render without their layers and the log says so once. Never ship such a build. |
 | `build_tag` | `dev` | A build name printed once at startup as `Build: <tag>` in `remix-dxvk.log`. Empty prints nothing. |
 | `enable_tracy` | false | Tracy profiler support (`-EnableTracy` sets it). |
 

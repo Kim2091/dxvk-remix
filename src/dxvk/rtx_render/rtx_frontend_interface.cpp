@@ -21,6 +21,7 @@
 */
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <utility>
 
@@ -32,6 +33,7 @@
 #include "rtx_fork_camera_origin.h"
 #include "rtx_asset_replacer.h"
 #include "rtx_fork_material_derivation.h"
+#include "rtx_fork_soft_edge.h"
 #include "rtx_frontend_interface.h"
 #include "rtx_game_lights.h"
 #include "rtx_options.h"
@@ -95,6 +97,7 @@ namespace dxvk {
       transforms.objectToWorld = desc.objectToWorld;
       transforms.textureTransform = desc.textureTransform;
       transforms.texgenMode = TexGenMode(desc.texGen);
+      transforms.instanceWind = desc.instanceWind;
       if (desc.clipPlane.has_value()) {
         transforms.enableClipPlane = true;
         transforms.clipPlane = *desc.clipPlane;
@@ -102,6 +105,8 @@ namespace dxvk {
       drawCall.categories = CategoryFlags(desc.categories);
       drawCall.usesVertexShader = desc.vertexShader;
       drawCall.isUsingRaytracedRenderTarget = desc.raytracedRenderTarget;
+      drawCall.secondaryRaysOnly = desc.secondaryRaysOnly;
+      drawCall.softEdgeCode = soft_edge::encode(desc.softEdge);
 
       if (desc.objectPickingValue.has_value()) {
         drawCall.drawCallID = *desc.objectPickingValue;
@@ -117,6 +122,10 @@ namespace dxvk {
         skinning.numBonesPerVertex = desc.skinning->bonesPerVertex;
         skinning.pBoneMatrices = std::move(desc.skinning->bones);
         skinning.computeHash();
+      }
+      if (desc.wind.has_value()) {
+        drawCall.skinningData.wind = desc.wind;
+        drawCall.skinningData.computeHash();
       }
 
       if (desc.legacyMaterial != nullptr) {
@@ -152,6 +161,25 @@ namespace dxvk {
         material.blendMode.alphaDstFactor = static_cast<VkBlendFactor>(blend.dstAlphaBlendFactor);
         material.blendMode.alphaBlendOp = static_cast<VkBlendOp>(blend.alphaBlendOp);
         material.blendMode.writeMask = static_cast<VkColorComponentFlags>(blend.writeMask);
+      }
+
+      // The tint multiplies the color by the texture factor. The alpha stage multiplies the opacity by it while the
+      // stage reads only the texture.
+      if (desc.tint.has_value()) {
+        LegacyMaterialData& material = drawCall.materialData;
+        const auto toByte = [](float value) {
+          return uint32_t(std::lround(std::clamp(value, 0.f, 1.f) * 255.f));
+        };
+        const Vector4& tint = *desc.tint;
+        material.tFactor = (toByte(tint.w) << 24) | (toByte(tint.x) << 16) | (toByte(tint.y) << 8) | toByte(tint.z);
+        material.isTextureFactorBlend = true;
+        if (tint.w != 1.f &&
+            material.textureAlphaArg1Source == RtTextureArgSource::Texture &&
+            material.textureAlphaArg2Source == RtTextureArgSource::None &&
+            material.textureAlphaOperation == DxvkRtTextureOperation::SelectArg1) {
+          material.textureAlphaArg2Source = RtTextureArgSource::TFactor;
+          material.textureAlphaOperation = DxvkRtTextureOperation::Modulate;
+        }
       }
     }
 
@@ -290,6 +318,7 @@ namespace dxvk {
         return query;
       }
       query.found = true;
+      query.loading = bucket->isUnread();
       query.version = uint64_t(reinterpret_cast<uintptr_t>(bucket.get()));
       for (const AssetReplacement& replacement : bucket->replacements) {
         if (replacement.type != AssetReplacement::eGraph && replacement.includeOriginal) {
@@ -428,8 +457,14 @@ namespace dxvk {
     }
 
     void SceneInterface::drawRetainedInstances(const FrameInfo& frame) {
-      applyFog(m_ctx.getSceneManager(), frame.fog);
-      m_ctx.commitRetainedExternalGeometry(frame.sceneOrigin.value_or(m_ctx.getSceneManager().retainedScene().origin()));
+      SceneManager& sceneManager = m_ctx.getSceneManager();
+      applyFog(sceneManager, frame.fog);
+      sceneManager.applyPendingHostWorldOrigin();
+      if (frame.sceneOrigin.has_value()) {
+        sceneManager.retainedScene().setAbsoluteTransforms();
+        sceneManager.declareRenderOrigin(*frame.sceneOrigin, RenderOrigin::Source::RetainedDraw);
+      }
+      m_ctx.commitRetainedExternalGeometry();
     }
 
     void SceneInterface::beginFrame() {
@@ -445,8 +480,14 @@ namespace dxvk {
     }
 
     void SceneInterface::endFrame(const FrameInfo& frame) {
-      applyFog(m_ctx.getSceneManager(), frame.fog);
-      m_ctx.getSceneManager().retainedScene().frontendFrame(&m_ctx, frame.sceneOrigin);
+      SceneManager& sceneManager = m_ctx.getSceneManager();
+      applyFog(sceneManager, frame.fog);
+      sceneManager.applyPendingHostWorldOrigin();
+      if (frame.sceneOrigin.has_value()) {
+        sceneManager.retainedScene().setAbsoluteTransforms();
+        sceneManager.declareRenderOrigin(*frame.sceneOrigin, RenderOrigin::Source::RetainedDraw);
+      }
+      sceneManager.retainedScene().frontendFrame(&m_ctx);
     }
 
     void SceneInterface::setupCamera(const CameraSetup& camera) {
@@ -458,18 +499,18 @@ namespace dxvk {
       }
       CameraManager& cameras = sceneManager.getCameraManager();
       const CameraType::Enum type = toCameraType(camera.view);
-      const Vector3* worldOrigin = camera.worldOrigin.has_value() ? &*camera.worldOrigin : nullptr;
-      if (worldOrigin != nullptr && type == CameraType::Main) {
-        sceneManager.applyWorldOrigin(*worldOrigin);
+      // The origin is declared before the camera's update, so a shift re-expresses last frame's camera first.
+      sceneManager.applyPendingHostWorldOrigin();
+      if (camera.worldOrigin.has_value()) {
+        sceneManager.declareRenderOrigin(*camera.worldOrigin, RenderOrigin::Source::GameValue);
       }
       if (camera.events & kFrameEventOriginShift) {
-        cameras.shiftCameraHistory(type, camera.originShift);
+        sceneManager.declareRenderOriginShift(Vector3d(camera.originShift));
       }
-      // rtx.worldOrigin.preciseCamera keeps the camera's position in double. The float world-to-view translation is
-      // rounded at world magnitude differently every frame as the camera turns, which a view model at arm's length shows.
-      const bool precise = camera.preciseWorldToView.has_value() && WorldOrigin::preciseCamera();
-      cameras.processExternalCamera(type, camera.worldToView, camera.viewToProjection, worldOrigin,
-                                    precise ? &*camera.preciseWorldToView : nullptr);
+      // The camera's position is kept in double. A float world-to-view translation is rounded at world magnitude
+      // differently every frame as the camera turns, which a view model at arm's length shows.
+      cameras.processExternalCamera(type, camera.worldToView, camera.viewToProjection,
+                                    camera.preciseWorldToView.has_value() ? &*camera.preciseWorldToView : nullptr);
       if ((camera.events & (kFrameEventCameraCut | kFrameEventHistoryInvalid)) && type == CameraType::Main) {
         cameras.signalCameraCut();
       }
@@ -483,11 +524,11 @@ namespace dxvk {
       query.valid = cameras.isCameraValid(type);
       query.lastSetupFrame = rtCamera.getLastUpdateFrame();
       query.worldToView = rtCamera.getWorldToViewf(false);
-      query.viewToProjection = rtCamera.getViewToProjectionf();
+      query.viewToProjection = rtCamera.getViewToProjectionf(false);
       query.preciseWorldToView = rtCamera.getWorldToView(false);
       query.preciseViewToWorld = rtCamera.getViewToWorld(false);
-      query.preciseViewToProjection = rtCamera.getViewToProjection();
-      query.preciseProjectionToView = rtCamera.getProjectionToView();
+      query.preciseViewToProjection = rtCamera.getViewToProjection(false);
+      query.preciseProjectionToView = rtCamera.getProjectionToView(false);
       query.renderWorldToView = rtCamera.getWorldToView();
       const auto [nearPlane, farPlane] = rtCamera.calculateNearFarPlanes();
       query.nearPlane = nearPlane;
@@ -496,7 +537,7 @@ namespace dxvk {
         const SceneManager& sceneManager = m_ctx.getSceneManager();
         query.antiCullingSupported = sceneManager.isAntiCullingSupported();
         query.keptCutFrame = sceneManager.m_lastKeptCutFrame;
-        if (RtCamera::enableFreeCamera()) {
+        if (RtCamera::isFreeCameraEnabled()) {
           query.freeCameraViewTransform = rtCamera.getViewToWorldToFreeCamViewToWorld();
         }
       }
@@ -507,12 +548,12 @@ namespace dxvk {
       const RtCamera& rtCamera = m_ctx.getSceneManager().getCameraManager().getCamera(toCameraType(view));
       CameraFov fov;
       fov.lastSetupFrame = rtCamera.getLastUpdateFrame();
-      fov.fov = rtCamera.getFov();
+      fov.fov = rtCamera.getFov(false);
       return fov;
     }
 
     bool freeCameraEnabled() {
-      return RtCamera::enableFreeCamera();
+      return RtCamera::isFreeCameraEnabled();
     }
 
     void SceneInterface::applyDrawCamera(CameraView view, const Matrix4& worldToView, const Matrix4& viewToProjection) {
@@ -520,6 +561,8 @@ namespace dxvk {
         m_ctx.getSceneManager().sceneInput().add(SceneInput::Camera);
         return;
       }
+      // A host origin written with SetGameValue is declared ahead of the frame's Main camera update.
+      m_ctx.getSceneManager().applyPendingHostWorldOrigin();
       m_ctx.getSceneManager().getCameraManager().applyFrameCamera(toCameraType(view), worldToView, viewToProjection);
     }
 

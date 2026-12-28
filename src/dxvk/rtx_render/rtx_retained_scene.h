@@ -108,7 +108,7 @@ namespace dxvk {
     // frame(), and queues its result for takeFeedback (frontend::SceneInterface::buildInstance).
     void buildNow(const Rc<DxvkContext>& ctx, uint64_t handle, ExternalDrawState&& state);
     // The feedback queue of frontend-resolved entries: buildNow's results, and Released for an entry a later build
-    // rejected.
+    // rejected or whose mesh replacement has been read since.
     void takeFeedback(std::vector<frontend::InstanceFeedback>& out);
     // Queues feedback for a description the scene did not build, such as one the input checks rejected.
     void pushFeedback(const frontend::InstanceFeedback& feedback) { m_feedback.push_back(feedback); }
@@ -139,13 +139,31 @@ namespace dxvk {
     // graph manager dropped them.
     void markDrawn(const Rc<DxvkContext>& ctx, uint64_t handle);
     // Runs frame() unless it already ran this frame (a host's DrawRetainedInstances), so a frontend's descriptions are
-    // built in frames without one. An unset origin keeps the current one.
-    void frontendFrame(const Rc<DxvkContext>& ctx, const std::optional<Vector3>& origin);
-    const Vector3& origin() const { return m_origin; }
+    // built in frames without one.
+    void frontendFrame(const Rc<DxvkContext>& ctx);
+    // The render origin the entries are expressed around (SceneManager::renderOrigin once applyOrigin ran).
+    const Vector3d& origin() const { return m_origin; }
+    // A host that passes an origin to DrawRetainedInstances sends absolute retained transforms. Otherwise each
+    // transform is relative to the render origin of the frame it was sent in.
+    void setAbsoluteTransforms() {
+      // Entries built before were rebased as relative transforms, so the next applyOrigin sets them all again.
+      m_reapplyOrigin = m_reapplyOrigin || !m_absoluteTransforms;
+      m_absoluteTransforms = true;
+    }
+    bool absoluteTransforms() const { return m_absoluteTransforms; }
+    // Returns the origin a transform sent now is relative to: zero for absolute transforms.
+    Vector3d sendBase() const;
+    // Re-expresses every built entry around the current render origin. With sceneShifted the caller already moved every
+    // instance by the shift (SceneManager::applyRenderOriginShift), so this sets the exact transforms and moves the
+    // replacements. Without it the instances are moved like a host move, with their BLASes.
+    void applyOrigin(bool sceneShifted);
+    // The host declared its first origin, which starts no shift. Transforms sent relative to the render origin so far
+    // were relative to it.
+    void adoptFirstOrigin();
 
     // DrawRetainedInstances: origin, invalidations, pending builds and the settle / OMM-pending lists. The first
     // implementation replays the legacy entries afterwards.
-    void frame(const Rc<DxvkContext>& ctx, const Vector3& origin, FrameStats& stats);
+    void frame(const Rc<DxvkContext>& ctx, FrameStats& stats);
 
     // Lock-free transport of host commands, drained by RtxContext::drainSceneCommands.
     scene::SceneCommandQueue& queue() { return m_queue; }
@@ -176,8 +194,8 @@ namespace dxvk {
     struct GeomKey {
       uintptr_t mesh = 0;
       uint32_t submesh = 0;
-      XXH64_hash_t material = 0;  // share key for material-override instances, else the material hash
-      uint64_t owner = 0;         // skinned: the entry's handle (its pose is its own geometry), else 0
+      XXH64_hash_t material = 0;  // share key for material-override instances, else the material hash. 0 with an owner.
+      uint64_t owner = 0;         // skinned or deforming: the entry's handle (its pose is its own geometry), else 0
       bool operator==(const GeomKey& o) const {
         return mesh == o.mesh && submesh == o.submesh && material == o.material && owner == o.owner;
       }
@@ -197,9 +215,9 @@ namespace dxvk {
       // (settle, the transient lane's keep) set it too, before a draw of the same frame may update the geometry.
       uint32_t frameUpdated = kInvalidFrameIndex;
       GeomKey key;
-      // Owned geometry: where its last draw lay (placedBounds in the .cpp), and the scene origin of that draw.
+      // Owned geometry: where its last draw lay (placedBounds in the .cpp), and the render origin of that draw.
       AxisAlignedBoundingBox placed;
-      Vector3 placedOrigin { 0.f, 0.f, 0.f };
+      Vector3d placedOrigin { 0.0, 0.0, 0.0 };
     };
 
     struct Submesh {
@@ -217,7 +235,8 @@ namespace dxvk {
       bool hiddenApplied = false;  // direct: instances hidden from the TLAS (rtx.retainedHiddenPolicy 2)
       bool queued = false;         // in m_pending
       bool frontend = false;       // described with ExternalDrawState::frontendResolved (frontendEntryCount)
-      ExternalDrawState desc;      // host description; desc.drawCall's objectToWorld is the absolute transform
+      ExternalDrawState desc;      // host description; desc.drawCall's objectToWorld is the host's transform
+      Vector3d base { 0.0, 0.0, 0.0 };     // the render origin the host's transform was sent relative to
       std::vector<Submesh> subs;
       const char* legacyReason = nullptr;  // why it is on the legacy lane ([SceneRetained] breakdown)
       bool stamped = false;                // stamped per frame; moves rebuild
@@ -266,6 +285,9 @@ namespace dxvk {
     uint32_t m_rejected = 0;                      // frontend-resolved entries rejected (total)
     size_t m_frontendEntries = 0;
     std::vector<frontend::InstanceFeedback> m_feedback;
+    // Entries buildNow expanded from a bucket that was not read yet, which holds only the original mesh.
+    std::vector<std::pair<uint64_t, std::shared_ptr<const ReplacementBucket>>> m_unreadExpansions;
+    void releaseReadExpansions();
     bool m_buildingNow = false;                   // buildNow's build: its result is queued by buildNow
     uint64_t m_eventsClearEpoch = ~0ull;          // takeSceneEvents
     uint64_t m_eventsAssetEpoch = ~0ull;
@@ -297,7 +319,9 @@ namespace dxvk {
     };
     void resolveParticleSource(const Entry& entry, const RtInstance& instance, uint32_t submesh, ParticleSource& source) const;
     std::vector<uint64_t> m_changedAssets;
-    Vector3 m_origin { 0.f, 0.f, 0.f };
+    Vector3d m_origin { 0.0, 0.0, 0.0 };
+    bool m_absoluteTransforms = false;
+    bool m_reapplyOrigin = false;
     uint32_t m_hiddenPolicy = ~0u;
     uint64_t m_assetGlobalEpoch = ~0ull;
     uint64_t m_optionGeneration = 0;      // g_rtxOptionResolveGeneration last seen
@@ -308,10 +332,15 @@ namespace dxvk {
     uint32_t m_jumpLogs = 0;
     uint32_t m_directCount = 0;
     uint32_t m_legacyCount = 0;
+    // Direct instances made new and rebuilt in place since the scene began, for the [SceneRetained] line. A new
+    // instance starts without motion history, and a rebuilt one keeps it.
+    uint64_t m_instancesMade = 0;
+    uint64_t m_instancesRebuilt = 0;
     uint32_t m_checkMismatches = 0;
     std::unordered_multimap<uint64_t, uint64_t> m_assetUsers;   // API mesh / material handle -> direct entry handle
 
-    Matrix4 rebase(const Matrix4& absolute) const;
+    // Returns the entry's render-space transform: the host's transform re-expressed around the current origin.
+    Matrix4 rebase(const Entry& entry) const;
     Entry& entryFor(uint64_t handle);
     void queueBuild(Entry& entry);
     void build(const Rc<DxvkContext>& ctx, Entry& entry, FrameStats& stats);
@@ -341,16 +370,35 @@ namespace dxvk {
     // continue its last draw (the jump test) is rebuilt without previous positions, and jumped is set, so the caller
     // drops the instance's previous transform as well.
     Geometry* acquireGeometry(const Rc<DxvkContext>& ctx, const GeomKey& key, const SceneDraw& drawCall, bool* jumped = nullptr);
+    // A BLAS holds whether its triangles are opaque, so geometry that outlives a change of its material is built again
+    // when the instance's new material differs in that.
+    void rebuildForOpacity(BlasEntry& blas, const RtInstance& instance);
     void releaseGeometry(Geometry* geometry);
+    // rtx.wind.retainedUpdate: whether the wind-only path can move this geometry (updateWindInPlace): geometry an
+    // entry owns, with wind and no bones, updated before (two buffers of its own, so it keeps both and no copy of the
+    // rest pose is needed), whose mesh holds addressable 32-bit float positions and supported attribute formats.
+    bool windInPlaceReady(const Geometry& geometry, uint32_t frame) const;
+    // Moves the geometry to this wind without a geometry update: the batched deform reads the rest pose from the mesh
+    // and moves the current positions to the previous buffer first (no buffer swap, so the instance's buffers and
+    // bindless slots stay), and the BLAS is refit on the unchanged-scene path (AccelManager::queueWindRefit).
+    // False: nothing was queued (windInPlaceReady was not checked first).
+    bool updateWindInPlace(Geometry& geometry, const WindDeformState& wind);
+    // rtx.hostImport.keepBlasOnContentRefresh: whether geometry shared by API draws can take this version of its mesh with
+    // a copy of the vertices alone: the same shape, with other colors or texture coordinates at most.
+    bool contentInPlaceReady(const Geometry& geometry, const RasterGeometry& submesh, uint32_t frame) const;
+    // Gives the geometry this version of its mesh. Another draw of the frame may have done it already.
+    void updateContentInPlace(const Rc<DxvkContext>& ctx, Geometry& geometry,
+                              const std::shared_ptr<const std::vector<RasterGeometry>>& submeshes, size_t index);
+    // An in-place update changed what an instance uploads (its surface): the frame takes the full path, which uploads it.
+    void notifySceneChanged();
     // Smooth normals and skinning after the geometry was built or its vertices / pose updated (result: build/update).
     void finishGeometry(const Rc<DxvkContext>& ctx, const SceneDraw& drawCall, BlasEntry& blas, bool rebuilt);
     void settleLinked(const BlasEntry& blas);
     void applyVisibility(Entry& entry);
-    void applyOrigin(const Vector3& origin);
     void consumeInvalidations();
     void recheckCategories(uint32_t frame);
     void settle(uint32_t frame, FrameStats& stats);
-    void freeUnusedGeometry(uint32_t frame);
+    void freeUnusedGeometry(const Rc<DxvkContext>& ctx, uint32_t frame);
     void selfCheck(const Rc<DxvkContext>& ctx);
     void logLanes(uint32_t frame);
     uint32_t m_lastLaneLog = 0;

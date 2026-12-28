@@ -49,6 +49,14 @@ PolymorphicSurfaceMaterialInteraction polymorphicSurfaceMaterialInteractionCreat
   polymorphicSurfaceMaterialInteraction.i32data1 = opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction.packedSingleScatteringAlbedo;
   polymorphicSurfaceMaterialInteraction.dlssControlMask = opaqueSurfaceMaterialInteraction.dlssControlMask;
   polymorphicSurfaceMaterialInteraction.bdata0 = opaqueSurfaceMaterialInteraction.flags;
+  polymorphicSurfaceMaterialInteraction.idata1 = uint16_t(round(saturate(opaqueSurfaceMaterialInteraction.diffuseRoughness) * 255.0f));
+#if OPAQUE_MATERIAL_LAYERS
+  polymorphicSurfaceMaterialInteraction.idata0 = opaqueSurfaceMaterialInteraction.coatData0;
+  polymorphicSurfaceMaterialInteraction.i32data2 = opaqueSurfaceMaterialInteraction.coatData1;
+  polymorphicSurfaceMaterialInteraction.i32data3 = opaqueSurfaceMaterialInteraction.fuzzData;
+  polymorphicSurfaceMaterialInteraction.i32data4 = opaqueSurfaceMaterialInteraction.metalTintData;
+  polymorphicSurfaceMaterialInteraction.bdata3 = uint8_t(round(saturate(opaqueSurfaceMaterialInteraction.metalness) * 255.0f));
+#endif
   polymorphicSurfaceMaterialInteraction.bdata1 = opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction.volumetricAnisotropy;
   polymorphicSurfaceMaterialInteraction.bdata2 = opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction.maxSampleRadius;
 
@@ -73,6 +81,7 @@ PolymorphicSurfaceMaterialInteraction polymorphicSurfaceMaterialInteractionCreat
   polymorphicSurfaceMaterialInteraction.fdata2 = translucentSurfaceMaterialInteraction.thicknessOrMeasurementDistance;
   polymorphicSurfaceMaterialInteraction.fdata3 = translucentSurfaceMaterialInteraction.diffuseOpacity;
   polymorphicSurfaceMaterialInteraction.fdata4 = translucentSurfaceMaterialInteraction.normalDetail;
+  polymorphicSurfaceMaterialInteraction.fdata5 = translucentSurfaceMaterialInteraction.reflectionScale;
   polymorphicSurfaceMaterialInteraction.idata0 = translucentSurfaceMaterialInteraction.sourceSurfaceMaterialIndex;
   polymorphicSurfaceMaterialInteraction.idata1 = translucentSurfaceMaterialInteraction.sourcePackedGammaEmissiveColor;
   polymorphicSurfaceMaterialInteraction.dlssControlMask = float4x32ToUnorm4x8(1.0f.rrrr);

@@ -49,6 +49,7 @@ class AssetReplacements;
 // Defined in rtx_asset_replacer.h, which includes this header. Only passed by reference
 // here, so the declaration is enough.
 struct AssetChanges;
+struct ReplacementBucket;
 
 // The kinds of game asset a mod replaces, in the order of lss::ModAssetHashes (mod_asset_keys.h).
 enum class ModAssetKind : uint8_t {
@@ -138,6 +139,9 @@ public:
   virtual bool checkForChanges(const Rc<DxvkContext>& context) = 0;
   // Render-thread apply step. Returns true iff a pending rebuild was applied.
   virtual bool applyPendingRebuild(const Rc<DxvkContext>& context, AssetChanges& changes) { return false; }
+  // Asks for the geometry of a mesh replacement a draw needs, given the unread bucket the lookup found.
+  // applyPendingRebuild exchanges the bucket once the geometry is there. Render thread only.
+  virtual void requestMesh(XXH64_hash_t hash, const std::shared_ptr<const ReplacementBucket>& bucket) {}
   // Teardown hook: joins any background worker while what it reads is still alive.
   virtual void onDestroy() {}
 

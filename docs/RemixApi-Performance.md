@@ -113,7 +113,7 @@ An unchanged instance costs almost nothing, so the guide to retained performance
 | `UpdateRetainedInstances` with a visibility change | Sets the TLAS state, under the hidden policy (below) | The first toggle rebuilds a merged bucket |
 | `UpdateRetainedInstance` (whole description) | Queues a rebuild, reusing its instances where it can | One full entry rebuild |
 | A mesh refresh, `DestroyMaterial`, or `CreateMaterial` with changed data for a material it uses | Rebuilds every entry that uses the asset | One rebuild per user |
-| `DrawRetainedInstances` with another origin | Moves every instance | Scene-wide (see [Origin shifts](#origin-shifts)) |
+| A new render origin | Re-expresses every instance, no BLAS build | Scene-wide (see [Origin shifts](#origin-shifts)) |
 | A cleared texture cache, including `RequestTextureVramFree` | Every retained entry takes its full path | Scene-wide, for one frame |
 | `SetConfigVariable` changing an option that invalidates draw translation, such as `rtx.enableAlphaTest` | Every retained entry takes its full path | Scene-wide, for one frame |
 
@@ -216,13 +216,48 @@ The automatic size is only as good as `rtx.sceneScale`, so set that correctly.
 
 ### Origin shifts
 
-`DrawRetainedInstances(origin)` subtracts the origin from every retained transform. A new origin moves every instance
-and dirties merged BLASes. Move it rarely, in large steps, and rebase your camera and lights to match. Do not send a
-new origin every frame.
+Far from the world origin, float positions lose the precision a path tracer needs: vertices jitter, normals of small
+triangles wobble and motion vectors of nearby moving objects are noisy. A host whose world is large keeps a render
+origin near the camera and sends positions relative to it.
 
-On a test host, `rtx.scene.originShiftEvent` with `rtx.accel.originTranslation` rebuilt 1 bucket at a shift instead of
-42 plus 13 refits. Both are off by default because the translation still has an unexplained image mismatch, so test
-before relying on them.
+The contract:
+
+- There is one render origin per frame, in render units and double precision. Render position + origin = absolute
+  position.
+- Everything a host sends in a frame is relative to that frame's origin: cameras, per-frame draws, lights, and retained
+  transforms. The one exception: when the host passes an origin to `DrawRetainedInstances`, its retained transforms are
+  absolute and the runtime subtracts the origin.
+- When the origin moves, the runtime re-expresses everything it keeps: every camera's history, every instance's current
+  and previous transform, every light (with its identity, buffer slot and gobo), last frame's light buffer, and the
+  screen-space history. No BLAS is built, merged BLASes follow through their TLAS instance, and the world caches (SHaRC,
+  the NEE cache, NRC) are keyed in a space that does not move.
+- A host that declares nothing has origin zero and sees no change. The first origin a host declares is where its
+  coordinates were relative to all along, so it moves nothing.
+
+There are four doors, and they all lead to the same origin:
+
+| Door | Gate | Carries |
+| :-- | :-- | :-- |
+| The game values `__mcrtx.world_origin.x/y/z`, read at `SetupCamera` | `rtx.worldOrigin.enable` | The absolute origin |
+| `DrawRetainedInstances(origin)` with a non-null origin | none | The absolute origin, and "retained transforms are absolute" |
+| `REMIXAPI_CAMERA_FRAME_EVENT_ORIGIN_SHIFT` on `SetupCamera` | none | A delta: new origin = old origin - `originShift` |
+| The game values written with `SetGameValue`, for a host whose camera arrives as D3D9 transforms | `rtx.worldOrigin.enable` | The absolute origin |
+
+Rules:
+
+1. The first declaration in a frame that differs from the current origin starts a shift. Declare it before the frame's
+   Main camera. Game values that arrive after the Main camera's update are held for the next frame. An origin passed
+   to `DrawRetainedInstances` or a shift event applies to the frame it arrives in, so send everything else of that
+   frame after it, or declare the same origin earlier through another door.
+2. Later declarations in the same frame with the same value do nothing. A different value in the same frame is logged
+   once as `[RenderOrigin] conflicting origin` and ignored.
+3. A null origin on `DrawRetainedInstances` declares nothing.
+4. With `rtx.worldOrigin.enable` off the game values are ignored. The other two doors still work.
+
+Choose the origin on a grid near the camera, for example the nearest multiple of 4096 units, and move it when the camera
+is more than one grid step away. Origins on a power-of-two grid make every shift an exact float delta, but any origin
+works: the runtime computes in double and rounds once. Each shift logs one `[RenderOrigin]` line (up to 32). A shift
+costs one pass over the scene on the CPU and one history pass on the GPU, so do not move the origin every frame.
 
 ## 3. Meshes
 
@@ -246,6 +281,38 @@ these as `liveMesh`.
 is refit rather than rebuilt, and motion vectors stay correct. Keep the surface count and topology the same, or the
 refresh is ignored. A new hash per update gives the scene a new object each time, with no motion vectors and no
 denoiser history, which shows as ghosting.
+
+A refresh with other vertex or index counts is rebuilt as new geometry for that frame (a full BLAS build, no motion
+vectors for that frame). A host whose element count varies, such as a particle system, can round the count up to a
+few size steps and pad with zero-area triangles, so the counts change rarely.
+
+**Refresh every frame without allocating.** With `rtx.hostImport.refreshGeometryInPlace` (off by default), a refresh
+with the same vertex and index sizes as the surface's last refresh is written into that surface's own host-visible
+buffers. Each buffer keeps a few physical copies in rotation, and a copy is reused only once no GPU work reads it, as
+D3D9 does for a discarded dynamic buffer. Without it, every refresh allocates new buffers. The `[MeshRefresh]` line
+counts surfaces written in place and surfaces that allocated. Skinned surfaces, and indexed surfaces while
+`rtx.hostImport.deviceLocalStaticMeshes` is on, keep the usual path. One behaviour differs: the previous refresh's
+buffers are reused, so code that kept the previous geometry and reads its vertices on the CPU after the next refresh
+sees the new vertices. The runtime's own readers take the current geometry, but the option stays off by default
+because of this difference.
+
+**Refresh colors and texture coordinates without a BLAS update.** With `rtx.hostImport.keepBlasOnContentRefresh` (off by
+default), the runtime hashes the positions, normals and indices of each refreshed surface. When they equal those of the
+last refresh, it copies the new vertices over the old ones and keeps the BLAS. Per-frame draws of such a mesh keep their
+instances too, so they cost as much as draws that did not change. The host needs no change: it refreshes the mesh as
+before. Skinned surfaces, meshes with wind, generated smooth normals and view models keep the usual path. The
+`transientPerFrame=...content:` field of `[PerfCpu]` counts these draws, which are also counted in `kept` or `moved`.
+
+**Particle BLASes.** With `rtx.rebuildParticleBlas` (off by default), the BLAS of geometry with the particle category
+is rebuilt on every frame its vertices change instead of refit. Particles respawn in new places all the time, so a
+refit keeps the tree of the frame the BLAS was built and rays through the cloud test large, overlapping boxes. The
+rebuild alternates between the geometry's BLAS and a spare one, so it allocates nothing per frame.
+
+**Moving geometry with cutouts.** A BLAS with an opacity micromap must not be refit, so skinned or refreshed geometry with
+one (hair, clothes with holes) is built in full on every frame it changes. Like particles, it alternates between its BLAS
+and a spare one. The memory of the spare is released 60 frames after the last such build, also when the geometry is
+hidden, and after 2 to 3 frames when little video memory is left. The `[AccelMem]` line counts `micromap rebuilds` and
+`particle rebuilds`, and how many of both went into a spare. Its pool numbers include the spares.
 
 **Keep surfaces few.** Each surface of a mesh becomes its own instance in the scene. The legacy lane's preserve path
 applies only to single-surface draws. Merge surfaces that share a material before you send them.
@@ -317,6 +384,10 @@ same, as long as the draw matches its entry (see [Per-frame draws](#per-frame-dr
 - A BLAS refit every frame slowly loses trace quality. `rtx.maxBlasRefitsBeforeRebuild` (0 = never) rebuilds it every
   N refits, at the cost of one full build per N frames per skinned BLAS. Try it if long-lived characters get slower.
 - Small skinned meshes do not sit with static geometry, so they do not rebuild a merged bucket of static clutter.
+  They share merged buckets with other small skinned meshes, and each new pose dirties that bucket. With
+  `rtx.refitMergedBucketsInPlace` such a bucket refits its own BLAS instead of rebuilding one from the pool. Set
+  `rtx.maxBlasRefitsBeforeRebuild` with it. The `[AccelSkinned]` log line (with `rtx.accelMemoryLogIntervalFrames`)
+  counts this work.
 
 **CPU deformation:** Use the refresh extension in [Meshes](#3-meshes), for facial morphs and similar. Throttle it per
 object: a refresh rebuilds the entries that use the mesh.
@@ -433,6 +504,8 @@ work of p50 5.2 / p95 6.3 ms fit fully inside a 6-8 ms present wait and added no
 - `rtx.present.presentWaitPacing` = 1 waits for the previous present before submitting the frame's ray tracing work. A
   GPU-bound host with repeating 80-160 ms stalls in its flip queue had them fixed by these two together, at a cost of
   about 3 fps. Adding `rtx.present.presentWaitPreGateFlush` then took that frame from 21.4 ms to 20.6 ms with no judder.
+  Under Wine and Proton 1 does nothing, because the wait would lock the frame rate to whole fractions of the screen's
+  refresh rate; 2 turns it on there too.
 
 Use these only if you see uneven frame delivery. The `[Perf]` line prints present intervals, which is where it shows.
 
@@ -455,8 +528,10 @@ is off (it is on by default).
 **Never gate your loading on driver usage.** Allocated and usage figures include free space inside the allocator's
 chunks, which does not shrink when you free things. One host paused its resolves above 90% of allocated memory. With
 3.6 GiB free inside chunks and none empty, the figure never fell, loading stopped for good, and the game's own
-renderer showed through. `usageBytes` already subtracts that free space. `level` runs from 0 to 3, and
-`requestHostRelease` is set from `rtx.vramBudget.hostSignalLevel` (level 2).
+renderer showed through. `usageBytes` already subtracts the free space new allocations can fill, and `level`
+follows it. `level` runs from 0 to 3, and
+`requestHostRelease` is set from `rtx.vramBudget.hostSignalLevel` (level 2) while `bytesToRelease` is above 0. The level
+itself holds for a while after usage falls, so do not release on `level` alone.
 
 **Release whole areas.** A resource can only go back to the driver when its chunk empties. In one test a host parked
 about 4000 scattered objects, which only added free space: 5.2 GB sat in 147 chunks, none empty. The runtime now
@@ -479,9 +554,10 @@ memory the old scene held.
 | `[PerfSlow]`, `[PerfSummary]` | Always, on slow stretches and every 10 minutes | Whether a slowdown is local |
 | `[AccelMem]` | `rtx.accelMemoryLogIntervalFrames` (300; 0 = off) | BLAS memory, what dirtied merged buckets, and the heap |
 | `[VramBudget]` | `rtx.vramBudget.logIntervalFrames` (300) and on level change | Demand against budget, what was freed, allocation time |
+| `[VramBlocks]` | With every `[VramBudget]` line | Blocks opened and freed, own allocations, free and usable free space per block kind |
 | `[SceneRetained]` | Every 600 frames | Direct and legacy counts, why entries are legacy |
 | `[SceneInput]` | Every 300 frames, when anything was counted | Rejected and fixed input, and `liveMesh` repeats |
-| `[PerfFrame]`, `[PerfGpu]`, `[PerfCpu]`, `[PerfApi]`, `[SceneStats]`, `[Spike]` | `rtx.profile.detailedLogging` | The detail below |
+| `[PerfFrame]`, `[PerfGpu]`, `[PerfCpu]`, `[PerfApi]`, `[SceneStats]`, `[Spike]`, `[SpikeRest]` | `rtx.profile.detailedLogging` | The detail below |
 
 Logs are in the game's `rtx-remix/logs/remix-dxvk.log`.
 
@@ -497,6 +573,8 @@ compare whole-frame times with it either on in both runs or off in both.
 - **`[PerfApi]`** gives `calls/frame, µs/frame, max µs` per API call as seen on your thread, plus `totalUsPerFrame`.
   Look for calls you did not expect to be per-frame, such as `CreateMaterial`.
 - **`[Spike]`** breaks down one slow frame: CPU phases, GPU stages, BLAS and surface changes, and API calls that frame.
+- **`[SpikeRest]`** follows it and says where the rest of that frame went: shaders, waits, or your own code
+  (`outsideRuntime`). See [slow frames](../documentation/PerformanceTools.md#slow-frames).
 
 In **`[PerfCpu]`**, look at:
 
@@ -507,7 +585,7 @@ In **`[PerfCpu]`**, look at:
 | `retainedPerFrame=...moved:` | Matches objects that really move | Float noise in transforms |
 | `retainedPerFrame=...legacy:` | Low, except instancers | See `[SceneRetained]` for reasons |
 | `retainedPerFrame=...full:` | Near 0 | Legacy entries miss the fast paths. `steady:` and `pinned:` should carry them. |
-| `transientPerFrame=...built:` | Near 0 | Unstable per-frame draws. The `builtNew`, `builtDesc` and `builtAssets` fields say why. |
+| `transientPerFrame=...built:` | Near 0 | Unstable per-frame draws. The `builtNew`, `builtDesc` and `builtAssets` fields say why. `builtAssets` counts refreshed meshes. If only their colors or texture coordinates change, set `rtx.hostImport.keepBlasOnContentRefresh`. |
 | `lightSlotsUploadedPerFrame` | Near 0 when lights hold still | Lights re-sent with changes, or light churn |
 | `appWaitOnCs` | Small | Your thread waits for the render thread |
 

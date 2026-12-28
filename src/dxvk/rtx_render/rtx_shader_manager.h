@@ -21,6 +21,7 @@
 */
 #pragma once
 
+#include <atomic>
 #include <vector>
 #include <windows.h>
 
@@ -57,6 +58,9 @@ public: \
 
 
 #define BINDLESS_ENABLED() static const bool requiresGlobalExtraLayout() { return true; }
+
+// For shaders that nothing waits for, see DxvkShader::markBackgroundCompile.
+#define BACKGROUND_COMPILE() static const bool compilesInBackground() { return true; }
 
 #define BEGIN_PARAMETER() \
 private: \
@@ -160,6 +164,7 @@ namespace dxvk {
   class ManagedShader {
   public:
     static const bool requiresGlobalExtraLayout() { return false; }
+    static const bool compilesInBackground() { return false; }
     static const uint32_t getPushBufferSize() { return 0; }
     static const uint32_t getInterfaceInputSlots() { return 0; }
     static const uint32_t getInterfaceOutputSlots() { return 0; }
@@ -202,8 +207,17 @@ namespace dxvk {
         }
       }
 
-      s_shaderGetters.clear();
       s_prewarmed = true;
+    }
+
+    // Calls the registered getters again, so a ShaderManager::ScopedThreadTwins around the call registers their
+    // twins. Getters of shaders that exist only look them up.
+    static void registerComputePipelinesAgain() {
+      std::lock_guard lock(s_listMutex);
+
+      for (auto& shaderGetter : s_shaderGetters) {
+        shaderGetter();
+      }
     }
   };
 
@@ -242,8 +256,43 @@ namespace dxvk {
       return getShaderVariant<T>(T::getStage(), T::getStaticCodeSize(), T::getStaticCodeData(), T::getName());
     }
 
+    // The kinds of shader twins (//!twin lines, shader_twins.h), in the order getShaderVariant looks them up.
+    enum class TwinKind : uint32_t {
+      Relief = 0, // `<name>_relief`, from RtFrameFeatures::reliefExtras
+      Unordered,  // `<name>_unordered`, from RtFrameFeatures::indirectUnordered
+      Layers,     // `<name>_layers`, from RtFrameFeatures::layers
+      Count
+    };
+
+    // While on, getShaderVariant returns the twin of this kind for every variant that has one. Each kind is looked up on
+    // the result of the kinds before it, so a twin can have twins of the later kinds (`<name>_unordered_layers`).
+    // RtxContext sets them once per frame, before the first pass.
+    void setTwinsEnabled(TwinKind kind, bool enabled);
+    // True when the build has at least one twin with this suffix. A development build with -Dshader_twins=false has
+    // none; callers then turn off what needs the layers twins, whose variants leave the code out.
+    static bool hasTwins(const char* suffix);
+
+    // Turns a kind of twins on for getShaderVariant calls on the calling thread while it lives. The prewarm registers
+    // the twins with it, so no frame binds a twin through it.
+    class ScopedThreadTwins {
+    public:
+      explicit ScopedThreadTwins(TwinKind kind) : m_previous(s_threadTwins) { s_threadTwins |= 1u << uint32_t(kind); }
+      ~ScopedThreadTwins() { s_threadTwins = m_previous; }
+      ScopedThreadTwins(const ScopedThreadTwins&) = delete;
+      ScopedThreadTwins& operator=(const ScopedThreadTwins&) = delete;
+
+    private:
+      uint32_t m_previous;
+    };
+
     template<typename T>
     Rc<DxvkShader> getShaderVariant(VkShaderStageFlagBits stage, size_t codeSize, const uint32_t* staticCode, const char* name) {
+      for (uint32_t kind = 0; kind < uint32_t(TwinKind::Count); kind++) {
+        if (m_twinsEnabled[kind].load(std::memory_order_relaxed) || (s_threadTwins & (1u << kind)) != 0) {
+          findTwin(TwinKind(kind), name, codeSize, staticCode);
+        }
+      }
+
       std::string shaderName = name;
       
       m_shaderMapLock.lock();
@@ -258,6 +307,7 @@ namespace dxvk {
         info.m_shaderType = stage;
         info.m_pushBufferSize = T::getPushBufferSize();
         info.m_requiresExtraLayout = T::requiresGlobalExtraLayout();
+        info.m_compilesInBackground = T::compilesInBackground();
         info.m_slots = T::getResourceSlots();
         info.m_staticCode = SpirvCodeBuffer(uint32_t(codeSize / sizeof(uint32_t)), staticCode);
         info.m_interfaceInputs = T::getInterfaceInputSlots();
@@ -266,14 +316,18 @@ namespace dxvk {
         Rc<DxvkShader> shader = createShader(info);
         info.m_shader.push_back(shader);
 
+        // A thread that lost the race to create this shader returns the winner's object. Pipelines are keyed on the
+        // shader objects, so a second object would never match the pipelines registered for the first.
         m_shaderMapLock.lock();
         pShaderPair = m_shaderMap.find(shaderName);
         if (pShaderPair == m_shaderMap.end()) {
           m_shaderMap[shaderName] = info;
+        } else {
+          shader = pShaderPair->second.m_shader.back();
         }
 
         m_shaderMapLock.unlock();
-        return info.m_shader.back();
+        return shader;
       } else {
         m_shaderMapLock.unlock();
         return pShaderPair->second.m_shader.back();
@@ -306,6 +360,7 @@ namespace dxvk {
       const char* m_name;
       uint32_t m_pushBufferSize;
       bool m_requiresExtraLayout;
+      bool m_compilesInBackground;
       VkShaderStageFlagBits m_shaderType;
       uint32_t m_interfaceInputs;
       uint32_t m_interfaceOutputs;
@@ -327,6 +382,9 @@ namespace dxvk {
 
       shader->setDebugName(info.m_name);
       shader->generateShaderKey();
+      if (info.m_compilesInBackground) {
+        shader->markBackgroundCompile();
+      }
       m_device->registerShader(shader, true);
 
       return shader;
@@ -380,6 +438,13 @@ namespace dxvk {
 
     std::unordered_map<std::string, ShaderInfo> m_shaderMap;
     dxvk::mutex m_shaderMapLock;
+
+    // See setTwinsEnabled. Read by the threads that prewarm pipelines too.
+    std::atomic<bool> m_twinsEnabled[uint32_t(TwinKind::Count)] { };
+    // The kinds that ScopedThreadTwins turned on for this thread, one bit each.
+    inline static thread_local uint32_t s_threadTwins = 0;
+    // Replaces name, codeSize and staticCode with those of the variant's twin of this kind, if it has one.
+    static void findTwin(TwinKind kind, const char*& name, size_t& codeSize, const uint32_t*& staticCode);
 
     // Runtime Shader Recompilation State
 

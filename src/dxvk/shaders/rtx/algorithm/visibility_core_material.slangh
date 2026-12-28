@@ -35,8 +35,12 @@
 //   dword and the texture-stage words. Those are the TextureOps part of the legacy record (bytes 48-55) for surfaces with
 //   hasTextureOps, and the identity defaults otherwise.
 //
-// The host binds these variants only when the frame has no POM, eye, ray portal material or raytraced render target and
-// no debug view, and for _core no LegacySurface bit (rtx_pathtracer_integrate_direct.cpp).
+// - POM: a candidate is read at the mesh's own texture coordinates, as handleVisibilityVertex reads it without tangents.
+//   The parallax frame has no tangents there, so the march yields NaN and the coordinates stay as they were.
+//   Only the self-shadow of the shaded surface needs POM code, which the VISIBILITY_CORE_POM variants compile in.
+//
+// The host binds these variants only when the frame has no eye, ray portal material or raytraced render target and no
+// debug view, for _core no LegacySurface bit, and without VISIBILITY_CORE_POM no POM (rtx_pathtracer_integrate_direct.cpp).
 
 #include "rtx/concept/surface_material/core_surface_material_binding.slangh"
 #include "rtx/concept/surface/legacy_surface.slangh"

@@ -25,11 +25,13 @@
 #if defined (__cplusplus)
 namespace dxvk {
   // This is a C++ port of the two functions calculatePositionError(...) and calculateRayOffset(...) below, combined.
-  inline Vector3 rayOffsetSurfaceHelper(const Vector3& p, const Vector3& n) {
+  // positionErrorFloor is RaytraceArgs::blasPositionErrorFloor.
+  inline Vector3 rayOffsetSurfaceHelper(const Vector3& p, const Vector3& n, float positionErrorFloor = 0.0f) {
     const float kFloatULP = 0.00000011920928955078125f;
     const float kOrigin = 1.0f / 1024.0f;
     const float kOffsetScale = 4.0f;
-    const float maxAbsComponent = std::max(std::max(kOrigin, std::abs(p.x)), std::max(std::abs(p.y), std::abs(p.z)));
+    const float maxAbsComponent = std::max(std::max(std::max(kOrigin, positionErrorFloor), std::abs(p.x)),
+                                           std::max(std::abs(p.y), std::abs(p.z)));
     return p + (maxAbsComponent * kFloatULP * kOffsetScale) * n;
   }
 } // namespace dxvk

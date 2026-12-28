@@ -25,11 +25,12 @@
 #include "rtx.h"
 #include "rtx_options.h"
 #include "rtx_pre_exposure.h"
+#include "rtx_pt_performance.h"
 #include "rtx/pass/nrd_args.h"
 #include "../../util/util_string.h"
 #include "../../util/util_global_time.h"
 #include "../../util/util_aftermath.h"
-#include <Shlwapi.h>
+#include <shlwapi.h>
 #include <chrono>
 #include <filesystem>
 #include "rtx_pipeline_stats.h"
@@ -1023,12 +1024,25 @@ namespace dxvk {
     {
       const void* denoiserSettings = nullptr;
 
+      // Performance mode's reduced denoiser changes copies, so the settings the menu edits stay as they are.
+      nrd::ReblurSettings reblurSettings = m_settings.m_reblurSettings;
+      nrd::RelaxSettings relaxSettings = m_settings.m_relaxSettings;
+      if (PtPerformance::reducesDenoiser()) {
+        reblurSettings.diffusePrepassBlurRadius = 0.0f;
+        reblurSettings.specularPrepassBlurRadius = 0.0f;
+        reblurSettings.maxStabilizedFrameNum = 0;
+
+        relaxSettings.diffusePrepassBlurRadius = 0.0f;
+        relaxSettings.specularPrepassBlurRadius = 0.0f;
+        relaxSettings.atrousIterationNum = std::min(relaxSettings.atrousIterationNum, 3u);
+      }
+
       switch (m_settings.m_denoiserDesc.denoiser) {
       case nrd::Denoiser::REBLUR_DIFFUSE_SPECULAR:
-        denoiserSettings = static_cast<void*>(&m_settings.m_reblurSettings);
+        denoiserSettings = static_cast<const void*>(&reblurSettings);
         break;
       case nrd::Denoiser::RELAX_DIFFUSE_SPECULAR:
-        denoiserSettings = static_cast<void*>(&m_settings.m_relaxSettings);
+        denoiserSettings = static_cast<const void*>(&relaxSettings);
         break;
       case nrd::Denoiser::REFERENCE:
         denoiserSettings = static_cast<void*>(&m_settings.m_referenceSettings);
@@ -1092,7 +1106,7 @@ namespace dxvk {
     static_assert(nrd::CommonSettings{}.denoisingRange == 500000.0f, "NRD's default settings has changed, denoisingRange must be re-evaluated");
     constexpr float denoisingRangeLimit = nrd::CommonSettings{}.denoisingRange;
 
-    const float missLinearViewZ = denoisingRangeLimit + 1.0f;
+    constexpr float missLinearViewZ = denoisingRangeLimit + 1.0f;
     static_assert(missLinearViewZ > denoisingRangeLimit && missLinearViewZ - denoisingRangeLimit > 0.01f);
 
     // Note: Ensure the denoising range is at least 1 ulp less than the miss linear view Z value, otherwise it will not
@@ -1128,6 +1142,12 @@ namespace dxvk {
   }
 
   void NRDContext::release() {
+    // The pipelines are destroyed directly rather than through DXVK's lifetime tracking,
+    // so submitted work that uses them must finish first.
+    if (!m_computePipelines.empty()) {
+      device()->waitForIdle();
+    }
+
     destroyResources();
     destroyPipelines();
     m_cbData = nullptr;

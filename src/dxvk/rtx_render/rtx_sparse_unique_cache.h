@@ -86,6 +86,20 @@ public:
     return idx;
   }
 
+  // Tracks obj and, the first time, appends successor right after it, so the successor's index is always obj's + 1.
+  // Only obj goes into the map, so obj's hash and equality must cover the successor's content. For a cache that is
+  // never freed per entry (cleared only): a free slot would break the pair, so it is not reused here.
+  uint32_t trackWithSuccessor(const T& obj, const T& successor) {
+    uint32_t idx;
+    if (!find(obj, idx)) {
+      idx = uint32_t(m_objects.size());
+      m_objects.push_back(obj);
+      m_objects.push_back(successor);
+      m_bufferMap.insert({ obj, idx });
+    }
+    return idx;
+  }
+
   bool find(const T& buf, uint32_t& outIdx) const {
     const auto& vtxBuffer = m_bufferMap.find(buf);
     if (vtxBuffer != m_bufferMap.end()) {

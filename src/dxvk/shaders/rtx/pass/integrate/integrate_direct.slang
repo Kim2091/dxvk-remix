@@ -47,8 +47,8 @@
 //!variant integrate_direct_sun_nosss_rayquery.comp
 //!>       LIGHT_BVH_DEDICATED_SUN=1 INTEGRATE_DIRECT_SSS_PROFILE=0
 
-// The Lean levels, which also drop the translucent / thin-opaque shadow-ray handling, as two kernels (integrator_direct.slangh,
-// INTEGRATE_DIRECT_SPLIT).
+// The Lean levels, which also drop the tinted light through translucent and thin-opaque shadow-ray hits, as two kernels
+// (integrator_direct.slangh, INTEGRATE_DIRECT_SPLIT).
 // The shade kernel does everything up to the NEE visibility rays and writes the per-pixel record. It traces nothing, so one
 // per dedicated-sun mode serves Lean, LeanCore and LeanLegacy.
 // The trace kernel traces the visibility rays, accumulates and writes the outputs. There is one per visibility form, and any
@@ -56,6 +56,7 @@
 // The _core and _legacy trace forms read the NEE cutout candidates from the core material record (rtx.integrateDirect.coreMaterial,
 // visibility_core_material.slangh). _core applies the TextureOps part of the legacy record per surface, and _legacy the whole
 // LegacySurface record.
+// The _core_pom and _legacy_pom forms add the POM self-shadow of the shaded surface (VISIBILITY_CORE_POM, visibility.slangh).
 //!variant integrate_direct_split_shade_lean_rayquery.comp
 //!>       INTEGRATE_DIRECT_SSS_PROFILE=0 INTEGRATE_DIRECT_LEAN_VISIBILITY=1 INTEGRATE_DIRECT_SPLIT=1
 
@@ -71,6 +72,12 @@
 //!variant integrate_direct_split_trace_lean_legacy_rayquery.comp
 //!>       INTEGRATE_DIRECT_SSS_PROFILE=0 INTEGRATE_DIRECT_LEAN_VISIBILITY=1 VISIBILITY_CORE_MATERIAL=1 SURFACE_LEGACY_MODULE=1 INTEGRATE_DIRECT_SPLIT=2
 
+//!variant integrate_direct_split_trace_lean_core_pom_rayquery.comp
+//!>       INTEGRATE_DIRECT_SSS_PROFILE=0 INTEGRATE_DIRECT_LEAN_VISIBILITY=1 VISIBILITY_CORE_MATERIAL=1 VISIBILITY_CORE_POM=1 SURFACE_LEGACY_MODULE=0 INTEGRATE_DIRECT_SPLIT=2
+
+//!variant integrate_direct_split_trace_lean_legacy_pom_rayquery.comp
+//!>       INTEGRATE_DIRECT_SSS_PROFILE=0 INTEGRATE_DIRECT_LEAN_VISIBILITY=1 VISIBILITY_CORE_MATERIAL=1 VISIBILITY_CORE_POM=1 SURFACE_LEGACY_MODULE=1 INTEGRATE_DIRECT_SPLIT=2
+
 // rtx.frameFeatures.validate. The Full kernels with the light-type seen bits (FRAME_FEATURES_VALIDATE),
 // bound only while the option is on, so the variants above do not carry them.
 //!variant integrate_direct_validate_rayquery.comp
@@ -79,6 +86,11 @@
 //!variant integrate_direct_sun_validate_rayquery.comp
 //!>       LIGHT_BVH_DEDICATED_SUN=1 FRAME_FEATURES_VALIDATE=1
 
+// The kernels the default settings bind get a `layers` twin: the variant itself compiles out the OpenPBR layer code
+// (OPAQUE_MATERIAL_LAYERS=0) and is bound until a layered material exists (RtFrameFeatures::layers). The other
+// kernels carry the layer code always.
+//!twin layers OPAQUE_MATERIAL_LAYERS=0 integrate_direct_rayquery integrate_direct_sun_rayquery integrate_direct_nosss_rayquery integrate_direct_sun_nosss_rayquery
+//!twin layers OPAQUE_MATERIAL_LAYERS=0 integrate_direct_split_shade_lean_rayquery integrate_direct_split_shade_sun_lean_rayquery
 //!end-variants
 #define ATMOSPHERE_AVAILABLE
 // The [LightSamplingStats] counters, gated at runtime by cb.lightSamplingStatsEnabled.
@@ -88,7 +100,7 @@
 // Note: Use thin film in the direct integration pass for its usage in direct lighting (as this is where
 // the effect is most prominent outside of PSR).
 #define OPAQUE_MATERIAL_USE_THIN_FILM 1
-#ifndef VISIBILITY_CORE_MATERIAL
+#if !defined(VISIBILITY_CORE_MATERIAL) || defined(VISIBILITY_CORE_POM)
 #define OPAQUE_MATERIAL_USE_POM 1
 #endif
 #define RAB_HAS_RTXDI_RESERVOIRS 1

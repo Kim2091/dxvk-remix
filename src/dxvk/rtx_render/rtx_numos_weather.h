@@ -11,7 +11,9 @@
 //     on the user's own setting, so the preset follows the user's tuning;
 //   - weather.bindings = id, id, ...: the game weathers it stands for (any strings the game reports);
 //   - weather.transitionSeconds = s: how long the sky takes to blend into it (optional);
-//   - weather.enabled = false: the preset no longer answers to its bindings (optional).
+//   - weather.enabled = false: the preset no longer answers to its bindings (optional);
+//   - weather.rain = 0..1, weather.snow = 0..1: how much rain and snow the raster particles show while the
+//     preset shows (optional, default 0), blended like the sky (documentation/RasterParticles.md).
 // NUMOS's own presets (Clear ... Altostratus) are written to the folder as ordinary files once per
 // folder (.numos-presets-written records which); from then on they are edited, renamed and deleted
 // like any other, and a deleted one stays deleted.
@@ -77,15 +79,28 @@ namespace dxvk {
       "to convert into preset files in rtx.weather.presetDirectory. Each section is converted once; a preset of the same "
       "name is replaced and backed up as <name>.conf.bak. Usually set by the game integration. Empty: nothing is imported.");
 
+    RTX_OPTION("rtx.weather", bool, gameSky, false,
+      "Apply the sky settings the game integration reports each frame (the __sky.settings game value: NUMOS settings "
+      "such as the fog's visibility and color or the sunlight, taken from the game's own live weather) over the weather "
+      "presets. The presets then fill in only what the game does not report. Ignored while a preset is previewed or "
+      "tuned.");
+
     struct Preset {
       std::string name;                  // the file name without .conf
       std::vector<std::string> bindings; // game weather ids
       float transitionSeconds = -1.0f;   // < 0: rtx.weather.transitionSeconds
       bool enabled = true;               // false: the bindings are ignored
+      float rain = 0.0f;                 // weather.rain, 0..1: the rain amount raster particles show
+      float snow = 0.0f;                 // weather.snow, 0..1
       std::unique_ptr<numos::Settings> values;  // only the keys in `set` mean anything
       std::vector<bool> set;             // indexed like numos::settingInfos()
       std::vector<bool> relative;        // indexed like `set`: the value multiplies the user's setting
-      bool dirty = false;                // edited since the last load or save
+      // Lines written `v3.<key> = <value>`: applied over the preset only while rtx.atmosphere.hazeMode is not
+      // Legacy, so a preset can move its fog to the v3 haze (cloud layer 2 off, height or rolling fog on)
+      // without changing the legacy look.
+      std::unique_ptr<numos::Settings> v3Values;  // only the keys in `v3Set` mean anything
+      std::vector<bool> v3Set;           // indexed like numos::settingInfos()
+      bool dirty = false;              // edited since the last load or save
       bool numosBuiltIn = false;         // the name of one of NUMOS's presets (it can be reset)
 
       Preset();
@@ -100,6 +115,10 @@ namespace dxvk {
     // Once per rendered frame, render thread: the settings NUMOS renders this frame, the presets
     // (and any held seed weather) applied and blended over `base`.
     const numos::Settings& update(const numos::Settings& base, float deltaSeconds);
+
+    // The rain and snow amounts (weather.rain, weather.snow) of what update() last returned, blended like the sky.
+    // Returns false before the first update.
+    bool precipitation(float& rain, float& snow) const;
 
     // The weather fields of what update() last returned (for seeds).
     const numos::WeatherSnapshot* currentSnapshot() const;
@@ -163,8 +182,12 @@ namespace dxvk {
     float transitionProgress() const;
     const numos::Settings& lastBase() const;
     const numos::Settings& current() const;
+    // The settings the game's __sky.settings value set this frame (rtx.atmosphere. keys), for the dev menu.
+    // Empty when rtx.weather.gameSky is off or the game reports none.
+    const std::vector<std::string>& gameSkyKeys() const;
 
   private:
+    const numos::Settings& updatePresets(const numos::Settings& base, float deltaSeconds);
     void ensureLoaded();
     void writeMissingNumosPresets();
     void applyPreset(const Preset* preset, numos::Settings& settings) const;

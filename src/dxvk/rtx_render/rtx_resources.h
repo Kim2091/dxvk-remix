@@ -296,6 +296,18 @@ namespace dxvk
       Resource m_primaryDisocclusionThresholdMix;
       AliasedResource m_primaryDisocclusionMaskForRR;
       Resource m_primaryObjectPicking;
+      // The layer images (RGBA8: the pixel's OpenPBR coat weight, coat roughness and metalness for the metal tint; A is
+      // spare) of the primary and secondary surfaces, and the secondary surface of a split coat PSR pixel (its material
+      // data 0 and surface index). Allocated once a layered material is loaded (RtFrameFeatures::layers, sticky), null
+      // before.
+      Resource m_primaryLayers;
+      Resource m_secondaryLayers;
+      Resource m_secondaryLayerSurface;
+      void createLayerImages(Rc<DxvkContext>& ctx, const VkExtent3D& extent) {
+        m_primaryLayers = Resources::createImageResource(ctx, "primary layers", extent, VK_FORMAT_R8G8B8A8_UNORM);
+        m_secondaryLayers = Resources::createImageResource(ctx, "secondary layers", extent, VK_FORMAT_R8G8B8A8_UNORM);
+        m_secondaryLayerSurface = Resources::createImageResource(ctx, "secondary layer surface", extent, VK_FORMAT_R32G32_UINT);
+      }
 
       Resource m_secondaryAttenuation;
       Resource m_secondaryWorldShadingNormal;

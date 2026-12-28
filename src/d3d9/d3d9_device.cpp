@@ -6135,6 +6135,7 @@ namespace dxvk {
       cAttachments = std::move(attachments)
     ] (DxvkContext* ctx) {
       ctx->bindRenderTargets(cAttachments);
+      ctx->setGpuWorkFromTargets();
     });
   }
 

@@ -31,6 +31,7 @@
 #include "rtx_replacement_material_texture_type.h"
 #include "rtx_texture.h"
 #include "rtx_texture_manager.h"
+#include "rtx_matrix_helpers.h"
 
 
 namespace {
@@ -164,6 +165,11 @@ namespace dxvk {
     // Track the source albedo opacity texture to keep it in VidMem as it's needed for baking
     trackAndFinalizeTexture(replacementMaterial->getAlbedoOpacityTexture());
 
+    // A texture that is not loaded (for example out of video memory) has no view to bake from.
+    if (!replacementMaterial->getAlbedoOpacityTexture().getImageView()) {
+      return false;
+    }
+
     const DxvkImageCreateInfo& aoImageInfo = replacementMaterial->getAlbedoOpacityTexture().getImageView()->imageInfo();
 
     // Returns a scaled down the extent that fits within the max resolution constraint preserving the aspect ratio (barring float to integer conversion errors)
@@ -196,9 +202,11 @@ namespace dxvk {
         return;
       }
 
+      TextureRef& source = textureType == ReplacementMaterialTextureType::Emissive ? encodedTexture(ctx, texture) : texture;
+
       RtxGeometryUtils::TextureConversionInfo& conversionInfo = replacementTextures.emplace_back();
       conversionInfo.type = textureType;
-      conversionInfo.sourceTexture = &texture;
+      conversionInfo.sourceTexture = &source;
       
       if (textureType == ReplacementMaterialTextureType::Height) {
         // Normalize the displaceIn and displaceOut to the previous frame's displacement range.
@@ -213,7 +221,7 @@ namespace dxvk {
       }
 
       if (isPSReplacementSupportEnabled(info)) {
-        conversionInfo.targetTexture = TextureRef(texture.getImageView());
+        conversionInfo.targetTexture = TextureRef(source.getImageView());
       } else {
         const DxvkImageCreateInfo& imageInfo = texture.getImageView()->imageInfo();
         const VkExtent3D& extent = imageInfo.extent;
@@ -274,7 +282,7 @@ namespace dxvk {
     RtxGeometryUtils::TextureConversionInfo& conversionInfo = replacementTextures.emplace_back();
     conversionInfo.type = ReplacementMaterialTextureType::AlbedoOpacity;
     conversionInfo.sourceTexture = nullptr;
-    conversionInfo.targetTexture = replacementMaterial->getAlbedoOpacityTexture();
+    conversionInfo.targetTexture = encodedTexture(ctx, replacementMaterial->getAlbedoOpacityTexture());
 
     // Move albedo opacity to the front of the baking queue as the baking aborts if baking of albedo opacity texture fails
     if (replacementTextures.size() > 1) {
@@ -282,6 +290,22 @@ namespace dxvk {
     }
 
     return true;
+  }
+
+  TextureRef& TerrainBaker::encodedTexture(const Rc<RtxContext>& ctx, TextureRef& texture) {
+    const DxvkImageView* view = texture.getImageView();
+    if (!RtxOptions::linearizeSrgbTextures() || view == nullptr || !TextureUtils::isSRGB(view->info().format) ||
+        (view->imageInfo().flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) == 0) {
+      return texture;
+    }
+    EncodedTexture& encoded = m_encodedTextures[view->cookie()];
+    if (!encoded.texture.isValid()) {
+      DxvkImageViewCreateInfo viewInfo = view->info();
+      viewInfo.format = TextureUtils::toUNORM(viewInfo.format);
+      encoded.texture = TextureRef(ctx->getDevice()->createImageView(view->image(), viewInfo));
+    }
+    encoded.lastFrame = ctx->getDevice()->getCurrentFrameId();
+    return encoded.texture;
   }
 
   bool TerrainBaker::bakeDrawCall(Rc<RtxContext> ctx,
@@ -516,6 +540,7 @@ namespace dxvk {
       createTextureRef(ReplacementMaterialTextureType::Metallic),
       createTextureRef(ReplacementMaterialTextureType::Emissive),
       TextureRef(), TextureRef(), TextureRef(), TextureRef(), TextureRef(), // SSS textures
+      TextureRef(), // CoatWeightTexture
       Material::Properties::roughnessAnisotropy(),
       Material::Properties::emissiveIntensity(),
       Vector3(1, 1, 1), // AlbedoConstant - unused since the AlbedoOpacity texture must be always present for baking
@@ -524,6 +549,7 @@ namespace dxvk {
       Material::Properties::metallicConstant(),
       Material::Properties::emissiveColorConstant(),
       Material::Properties::enableEmission(),
+      false, // OpaqueMaterial::EnableEmissionAnimatedOnly - baked terrain has no spritesheet
       false, // OpaqueMaterial::SkyLitParticle - terrain is not a particle
       // Setting expected constant values. Baked terrain should not need to have other values for the below material parameters set
       1, 1, 0, /* spriteSheet* */
@@ -559,7 +585,29 @@ namespace dxvk {
       0.f, // SpecularMetalStrength - off
       Vector3(0.35f, 0.65f, 1.f), // SpecularMetalParams (unused while off)
       Vector3(0.f), // SpecularMetalTint
-      Vector3(1.f) // AlbedoTint - none
+      Vector3(1.f), // AlbedoTint - none
+      Vector3(0.f), // DielectricSpecular - the standard F0
+      false, // DielectricSpecularDirectOnly
+      false, // DielectricSpecularInNormalAlpha
+      1.f, // SpecularOcclusionConstant - none
+      1.f, // SpecularOcclusionStrength
+      0, // BsdfModel - the global mode decides
+      1.f, // SpecularWeight
+      Vector3(1.f), // SpecularColor
+      1.5f, // SpecularIor - F0 0.04
+      0.f, // DiffuseRoughness - Lambert
+      0.f, // CoatWeight - no coat
+      Vector3(1.f), // CoatColor
+      0.f, // CoatRoughness
+      1.6f, // CoatIor
+      1.f, // CoatDarkening
+      0.f, // FuzzWeight - no fuzz
+      Vector3(1.f), // FuzzColor
+      0.5f, // FuzzRoughness
+      uint8_t(0), // CoatWeightTextureChannel
+      0.f, // CoatRoughnessRampMin - no ramp
+      0.f, // CoatRoughnessRampMax
+      1.5f // ThinFilmIor
     ));
 
     m_hasInitializedMaterialDataThisFrame = true;
@@ -744,6 +792,11 @@ namespace dxvk {
 
     for (BakedTexture& texture : m_materialTextures) {
       texture.onFrameEnd(ctx);
+    }
+    // A view keeps its image alive, even after the texture streamer replaced the image.
+    constexpr uint32_t kFramesToKeepEncodedTexture = 60;
+    for (auto it = m_encodedTextures.begin(); it != m_encodedTextures.end();) {
+      it = currentFrameIndex - it->second.lastFrame > kFramesToKeepEncodedTexture ? m_encodedTextures.erase(it) : std::next(it);
     }
 
     if (m_calculatingDisplaceInFactor) {
@@ -1053,8 +1106,9 @@ namespace dxvk {
       }
 
       // Setup orthographic projection top-down that maps <-halfWidth, halfWidth> around camera to <0, 1> in clip space
-      float4x4& newProjection = *reinterpret_cast<float4x4*>(&m_bakingParams.bakingCameraOrthoProjection[iCascade]);
+      float4x4 newProjection;
       newProjection.SetupByOrthoProjection(-halfWidth, halfWidth, -halfWidth, halfWidth, zNear, zFar);
+      m_bakingParams.bakingCameraOrthoProjection[iCascade] = toMatrix4(newProjection);
 
       if (iCascade == 0) {
         // Convert from clip space <-1, 1> to <0, 1> and flip y coordinate for Vulkan

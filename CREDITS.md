@@ -121,6 +121,21 @@ No code from these projects is copied. The ideas are reimplemented here.
   Inc. Its license is in `ThirdPartyLicenses.txt`. This project does not reverse engineer,
   decompile or disassemble them.
 
+### OpenRemix particle emitters
+
+- **Raster particles** (`rtx_raster_particles.*`, `shaders/rtx/pass/particles/raster_particles_*`): the
+  emitter model, the range allocator, the rain and snow presets, the GPU simulate and spawn passes and the
+  billboard shapes are ported from OpenRemix's particle emitters
+  (https://github.com/OpenRenderCollective/OpenRemix, PR #21, by Kim2091), Apache License 2.0.
+  The port is rewritten in Slang on this runtime's resources and lighting.
+
+### MaterialX
+
+- **Fits for the fuzz lobe and thin films** (`bsdf_fuzz.slangh`, `bsdf_thin_film.h`): the rational fits of the sheen lobe's
+  directional albedo and the four lobes of the color matching functions are the numbers MaterialX uses
+  (https://github.com/AcademySoftwareFoundation/MaterialX, `mx_microfacet_sheen.glsl` and `mx_microfacet_specular.glsl`),
+  Copyright Contributors to the MaterialX Project, Apache License 2.0. That license's text is in `ThirdPartyLicenses.txt`.
+
 ### NUMOS
 
 - **The sky, atmosphere, volumetric clouds and weather** come from NUMOS, a separate project by

@@ -9,14 +9,18 @@
 #include "rtx_neural_radiance_cache.h"
 #include "rtx_sparse_rendering.h"
 #include "rtx_fork_light_bvh.h"
+#include "rtx_fork_sccr_shell.h"
 #include "rtx_pathtracer_gbuffer.h"
 #include "rtx_pathtracer_integrate_direct.h"
 #include "rtx_pathtracer_integrate_indirect.h"
 #include "rtx/pass/raytrace_args.h"
+#include "rtx/utility/debug_view_indices.h"
 #include "rtx/pass/frame_features_validate.h"
 #include "rtx_fork_light_bvh_pass.h"
+#include "rtx_wetness.h"
 #include "rtx/pass/instance_definitions.h"
 #include "../dxvk_device.h"
+#include "rtx_shader_manager.h"
 
 namespace dxvk {
 
@@ -53,6 +57,8 @@ namespace dxvk {
       { RtFrameFeatures::kScenePom, "pom" },
       { RtFrameFeatures::kSceneTranslucentDynamic, "translucentDynamic" },
       { RtFrameFeatures::kSceneUnorderedEmpty, "unorderedEmpty" },
+      { RtFrameFeatures::kSceneLayers, "layers" },
+      { RtFrameFeatures::kSceneThinOpaqueSeeThrough, "thinOpaqueSeeThrough" },
       { RtFrameFeatures::kSceneTranslucentInstance, "translucentInstance" },
       { RtFrameFeatures::kSceneRaytracedRenderTarget, "raytracedRenderTarget" },
       { RtFrameFeatures::kSceneLegacySurface, "legacySurface" },
@@ -80,7 +86,9 @@ namespace dxvk {
       { RtFrameFeatures::kModeSamplerBvh, "samplerBvh" },
       { RtFrameFeatures::kModeBvhSelectPass, "bvhSelectPass" },
       { RtFrameFeatures::kModeAtmosphereNee, "atmosphereNee" },
+      { RtFrameFeatures::kModeReliefExtras, "reliefExtras" },
       { RtFrameFeatures::kModeDebugView, "debugView" },
+      { RtFrameFeatures::kModeIndirectUnordered, "indirectUnordered" },
     };
 
     template<typename Bit, size_t N>
@@ -106,6 +114,14 @@ namespace dxvk {
     uint32_t stickyBits(const RtFrameFeatures& f) {
       return (f.counts.stickyThinOpaque ? 1u : 0u) | (f.counts.stickyThinFilm ? 2u : 0u) | (f.counts.stickyRayPortal ? 4u : 0u);
     }
+  }
+
+  bool reliefExtrasConfigured() {
+    return SccrShellManager::active();
+  }
+
+  bool indirectUnorderedConfigured() {
+    return RtxOptions::enableSeparateUnorderedApproximations() && RtxOptions::enableUnorderedResolveInIndirectRays();
   }
 
   RtFrameFeatures computeFrameFeatures(RtxContext& ctx, const RaytraceArgs& args) {
@@ -147,10 +163,23 @@ namespace dxvk {
       }
     }
     scene |= thinOpaque ? RtFrameFeatures::kSceneThinOpaque : 0u;
+    // Thin-walled transmission (opaqueSurfaceMaterialInteractionUsesThinWalledTransmission) needs the energy-conserving
+    // BSDF. Opt-in mode decides it per material, so there every thin-opaque material counts as see-through.
+    scene |= thinOpaque && (sceneManager.hasCreatedSeeThroughThinOpaqueMaterial() ||
+                            args.opaqueMaterialArgs.energyConservingBsdfMode != ENERGY_CONSERVING_BSDF_MODE_ALL)
+      ? RtFrameFeatures::kSceneThinOpaqueSeeThrough : 0u;
     scene |= sceneManager.getAccelManager().isSssTlasActive() ? RtFrameFeatures::kSceneSssTlas : 0u;
     scene |= args.pomMode != DisplacementMode::Off ? RtFrameFeatures::kScenePom : 0u;
     scene |= sceneManager.getInstanceManager().hasTranslucentDynamicInstance(frameId) ? RtFrameFeatures::kSceneTranslucentDynamic : 0u;
     scene |= sceneManager.getAccelManager().isUnorderedTlasEmpty() ? RtFrameFeatures::kSceneUnorderedEmpty : 0u;
+    // Materials carry their layers only while the energy-conserving BSDF can shade them, and a mode change rebuilds them.
+    // A thin-film material (sticky, or the thickness override) also selects the layers kernels outside Legacy: the
+    // OpenPBR thin film is compiled there only, so its look never depends on an unrelated layered material. So does
+    // the water coat of rtx.wetness.asCoat, sticky from its first active frame.
+    scene |= (sceneManager.hasCreatedLayeredMaterial() || f.counts.stickyThinFilm || args.opaqueMaterialArgs.enableThinFilmOverride ||
+              ctx.getCommonObjects()->metaWetness().coatSeen()) &&
+             args.opaqueMaterialArgs.energyConservingBsdfMode != ENERGY_CONSERVING_BSDF_MODE_LEGACY
+      ? RtFrameFeatures::kSceneLayers : 0u;
     // Material bits. The direct integrator's variant table reads kSceneRaytracedRenderTarget.
     scene |= f.counts.translucent > 0 ? RtFrameFeatures::kSceneTranslucentInstance : 0u;
     scene |= f.counts.raytracedRenderTarget > 0 ? RtFrameFeatures::kSceneRaytracedRenderTarget : 0u;
@@ -203,8 +232,30 @@ namespace dxvk {
     // The sky provider folds its cloud shadow whenever skyMode is NUMOS (sky_provider.slangh skyProviderActive, and
     // NUMOS decides where the shadow applies). The option, not args.skyMode, so a frame NUMOS forces off still counts.
     mode |= RtxOptions::skyMode() == SkyMode::Numos ? RtFrameFeatures::kModeAtmosphereNee : 0u;
+    mode |= args.pomMode == DisplacementMode::SCCR && args.pomSccrShellMaxDistance > 0.0f ? RtFrameFeatures::kModeReliefExtras : 0u;
     mode |= args.debugView != 0 ? RtFrameFeatures::kModeDebugView : 0u;
+    // The options, not args.enableSeparateUnorderedApproximations, which is also off while the scene has no unordered
+    // geometry. The kernels then stay the same from frame to frame.
+    mode |= indirectUnorderedConfigured() ? RtFrameFeatures::kModeIndirectUnordered : 0u;
+    f.layersDebugView = args.debugView == DEBUG_VIEW_BSDF_FURNACE_COAT || args.debugView == DEBUG_VIEW_BSDF_FURNACE_FUZZ ||
+                        args.debugView == DEBUG_VIEW_BSDF_FURNACE_COAT_FUZZ || args.debugView == DEBUG_VIEW_BSDF_FURNACE_THIN_FILM ||
+                        args.debugView == DEBUG_VIEW_BSDF_FURNACE_METAL_TINT || args.debugView == DEBUG_VIEW_BSDF_FURNACE_THIN_WALLED ||
+                        args.debugView == DEBUG_VIEW_PRIMARY_DEMODULATION_ALBEDO;
     f.mode = mode;
+
+    // A development build without the layers twins (-Dshader_twins=false) has only the variants without the layer code,
+    // so the frame runs as one without layered materials: no layer images, the plain demodulate, no split coat PSR.
+    // Layered materials render without their layers. Logged once, at error level so it is not missed.
+    if ((f.has(RtFrameFeatures::kSceneLayers) || f.layersDebugView) && !ShaderManager::hasTwins("layers")) {
+      f.scene &= ~RtFrameFeatures::kSceneLayers;
+      f.layersDebugView = false;
+      static bool s_noTwinsLogged = false;
+      if (!s_noTwinsLogged) {
+        Logger::err("[FrameFeatures] This build has no layers shader twins (-Dshader_twins=false, a development build): "
+                    "layered materials (coat, fuzz, thin film, metal tint) render without their layers.");
+        s_noTwinsLogged = true;
+      }
+    }
 
     // With diffusion profiles on, the SSS extension (and so class 2) exists exactly when the SSS TLAS is built.
     // Logged when the agreement changes, at most once per 300 frames.

@@ -153,8 +153,49 @@ namespace dxvk {
     }
     RemixGui::DragFloat("Host lights (stops)", &HostCalibration::lightsEvObject(), 0.05f, -24.0f, 24.0f, "%.2f");
     RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.lightsEv: converts the game's light units to physical.");
+    RemixGui::DragFloat("Most light next to a lamp", &HostCalibration::nearLightLimitObject(), 0.01f, 0.0f, 1000.0f, "%.2f");
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.nearLightLimit: a small light gives a surface right next to it "
+                                            "no more than this, in the game's light units, so a flame does not burn out its "
+                                            "candle or hearth. 0 = off.");
     RemixGui::DragFloat("Host emissives vs lights (stops)", &HostCalibration::emissiveOffsetEvObject(), 0.05f, -24.0f, 24.0f, "%.2f");
     RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.emissiveOffsetEv: emissives are scaled by 2^(lightsEv + this).");
+    RemixGui::Checkbox("Effects glow relative to exposure", &HostCalibration::exposureRelativeEmissiveBlendsObject());
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.exposureRelativeEmissiveBlends: additive and other emissive-blend "
+                                            "effects emit relative to the exposure, as the game drew them after its own.");
+    RemixGui::Checkbox("Alpha-blended glow follows opacity", &HostCalibration::emissiveFollowsAlphaBlendObject());
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.emissiveFollowsAlphaBlend: an alpha-blended surface emits in proportion to its "
+                                            "opacity, so transparent texels of a glowing card do not glow.");
+    RemixGui::DragFloat("Effect glow display level", &HostCalibration::emissiveBlendDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f");
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.emissiveBlendDisplayLevel: the exposed level of such an effect "
+                                            "at emissive intensity 1.");
+    RemixGui::DragFloat("Effect glow lowest level", &HostCalibration::emissiveBlendMinDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f");
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.emissiveBlendMinDisplayLevel: flames, sparks and other blended "
+                                            "effects show at least this bright in the picture, whatever the scene's light. 0 = off.");
+    RemixGui::DragFloat("Effect glow highest level", &HostCalibration::emissiveBlendMaxDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f");
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.emissiveBlendMaxDisplayLevel: foam, mist, flames and other blended "
+                                            "effects show at most this bright in the picture. Without it they get too bright where "
+                                            "only the land is dark, as at dusk. 0 = off.");
+    RemixGui::DragFloat("Glowing surfaces, highest level", &HostCalibration::glowingSurfaceMaxDisplayLevelObject(), 0.05f, 0.0f, 64.0f, "%.2f");
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.glowingSurfaceMaxDisplayLevel: coals, lamp glass and lit windows show at "
+                                            "most this bright and keep their colour. Their light on the room stays the same. 0 = off.");
+    RemixGui::DragFloat("Additive effects over a picture of", &HostCalibration::emissiveBlendAddedOverObject(), 0.01f, 0.0f, 1.0f, "%.2f");
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.emissiveBlendAddedOver: shafts of light and glows look as if they "
+                                            "were added to the finished picture, as in the game. The value is how bright the picture "
+                                            "behind them is taken to be. 0 = off, they add light.");
+    RemixGui::DragFloat("Light on people from the viewer's side", &HostCalibration::viewerLightObject(), 0.01f, 0.0f, 8.0f, "%.2f");
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.viewerLight: people get a faint light from where you look, as in "
+                                            "many games, so that faces are not too dark. A multiple of the picture's average "
+                                            "light. 0 = off.");
+    RemixGui::Checkbox("First-person glow relative to exposure", &HostCalibration::exposureRelativeViewModelEmissiveObject());
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.exposureRelativeViewModelEmissive: glowing parts of the view model "
+                                            "(weapon lights, a wrist screen) look the same on screen at any exposure, so auto "
+                                            "exposure in a dark place does not wash them out.");
+    RemixGui::DragFloat("First-person glow reference exposure", &HostCalibration::viewModelEmissiveReferenceExposureObject(), 0.01f, 0.01f, 64.0f, "%.2f");
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.viewModelEmissiveReferenceExposure: the exposure at which they "
+                                            "glow at their authored level. Higher = brighter.");
+    RemixGui::Checkbox("Glow maps follow the surface", &HostCalibration::glowTextureFollowsSurfaceObject());
+    RemixGui::SetTooltipToLastWidgetOnHover("rtx.hostCalibration.glowTextureFollowsSurface: a glow map is multiplied by the "
+                                            "glow colour and by the surface's own colour, as in a game's lighting shader.");
   }
 
 }

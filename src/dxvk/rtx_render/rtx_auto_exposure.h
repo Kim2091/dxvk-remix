@@ -33,6 +33,7 @@
 namespace dxvk {
 
   class DxvkDevice;
+  class RtxContext;
 
   // Auto exposure: the incident-light meter of the halocedlaart Halo CE path tracer addon (composite.hlsl's
   // Meter / MeterResolve). Each pixel's lighting (albedo divided out) is metered as its channel average, the
@@ -55,6 +56,9 @@ namespace dxvk {
     void createResources(Rc<DxvkContext> ctx);
     const Resources::Resource& getExposureTexture() const { return m_exposure; }
 
+    // Whether the composite pass has to store the haze in front of the surfaces for the meter.
+    static bool metersWithoutHaze() { return excludeHaze() && excludeGlowBeforeSurfaces(); }
+
   private:
 
     void dispatchHaloMeter(
@@ -63,6 +67,9 @@ namespace dxvk {
       const float frameTimeMilliseconds);
 
     void createHaloPartials(Rc<DxvkContext> ctx, uint32_t groupsX, uint32_t groupsY);
+
+    // Measures the light on level, open ground into m_openLight (__sky.openExposure).
+    void dispatchOpenLight(RtxContext& ctx, const Resources::RaytracingOutput& rtOutput);
 
     Rc<vk::DeviceFn> m_vkd;
 
@@ -73,11 +80,16 @@ namespace dxvk {
     // adapted exposure + "has metered" flag carried between frames (the addon's meterState).
     Resources::Resource m_haloPartials;
     Resources::Resource m_haloState;
+    // The light on level, open ground (1x1 R32F).
+    Resources::Resource m_openLight;
     uint32_t m_haloPartialsX = 0;
     uint32_t m_haloPartialsY = 0;
 
     bool m_resetState = true;
     bool m_haloResetState = true;
+    // Frames the meter has run since the last pre-exposure step, saturating. The meter holds the exposure for the
+    // first frames after a step, see dispatchHaloMeter.
+    uint32_t m_framesSincePreExposureStep = ~0u;
 
     RTX_OPTION("rtx.autoExposure", bool, enabled, true,
                "Adjusts exposure automatically, so the image is neither too bright nor too dark. The meter is the "
@@ -132,10 +144,36 @@ namespace dxvk {
                "exposure limit in scene terms. -24 = off, so rtx.autoExposure.halo.maxEv is the only limit. With a "
                "physically calibrated sky (NUMOS), values above about -20 hold every night at a fixed exposure. In a "
                "game's own units it only matters if set above log2(target) - maxEv.");
+    RTX_OPTION_ARGS("rtx.autoExposure.halo", float, pixelFloor, 1e-4f,
+               "Halo Meter: the darkest light a pixel counts as, in linear scene units before exposure. A frame darker "
+               "than this is shown darker, it gets no more exposure. The light of a physically calibrated sky (NUMOS) "
+               "while the sun is 5 to 10 degrees under the horizon is far below the default, so a game plugin can lower "
+               "it for dusk and dawn. Range 1e-8 to 1.",
+               args.minValue = 1e-8f, args.maxValue = 1.0f);
     RTX_OPTION("rtx.autoExposure.halo", float, minCoverage, 0.05f,
                "Halo Meter: holds the current exposure while less than this fraction of the centre-weighted frame is "
                "scene surface (not sky or view model), for example when looking straight up at a night sky. 0 = never "
                "hold. Range 0 to 0.5.");
+    RTX_OPTION("rtx.autoExposure.halo", float, holdMaxStops, 2.0f,
+               "Halo Meter: how far, in stops, an exposure held by rtx.autoExposure.halo.minCoverage may be from the one "
+               "a bright sky in view asks for. It adapts to within this range. Without a limit, looking up while a night "
+               "turns into a day keeps the night's exposure and shows a white picture. A night sky sets no limit. "
+               "0 = no limit. Range 0 to 16.");
+    RTX_OPTION("rtx.autoExposure.halo", bool, excludeGlowBeforeSky, true,
+               "Halo Meter: leaves out the glow of effects in front of the sky, such as auroras. Needs a sky provider "
+               "(NUMOS). With rtx.hostCalibration.emissiveBlendMinDisplayLevel that glow follows the exposure, so an "
+               "effect that fills the view would otherwise drive the exposure to its floor.");
+    RTX_OPTION("rtx.autoExposure.halo", bool, excludeGlowBeforeSurfaces, false,
+               "Halo Meter: leaves out the glow of effects in front of surfaces as well, such as clouds on a mountain or a "
+               "fire. A pixel counts only for what the surface behind the effect adds. Turn it on for a game whose effects "
+               "follow the exposure (rtx.hostCalibration.emissiveBlendMinDisplayLevel): bright clouds would otherwise "
+               "darken the landscape around them. Needs a sky provider (NUMOS).");
+    RTX_OPTION("rtx.autoExposure.halo", bool, excludeHaze, false,
+               "Halo Meter: leaves out the haze and the clouds in front of surfaces, so the exposure goes by the light on the "
+               "land and not by the air before it. The meter divides each pixel by the surface's albedo, so without this, haze "
+               "in front of dark trees counts as several times the light it is, and misty views come out too dark, most of "
+               "all with a low sun. Needs rtx.autoExposure.halo.excludeGlowBeforeSurfaces, a sky provider (NUMOS) and "
+               "rtx.atmosphere.hazeMode v3.");
     RTX_OPTION("rtx.autoExposure.halo", float, compensationNightStops, 0.0f,
                "Halo Meter compensation curve: the exposure bias, in stops, for scenes at or below "
                "rtx.autoExposure.halo.compensationNightEv (the EV100 of the metered grey card). It fades linearly to 0 "
@@ -150,10 +188,21 @@ namespace dxvk {
                "Halo Meter compensation curve: the scene EV100 at and above which no compensation applies. An interior "
                "is about 5 to 7, an overcast day 12 and sunlight 15. With the night at EV 0 and the day at 12, a dim "
                "interior gets about half the night bias, so it stays darker than mid grey.");
+    RTX_OPTION("rtx.autoExposure.halo", float, saturatedLightWeight, 0.0f,
+               "Halo Meter: how much the strongest colour channel counts against the channel average when metering. "
+               "0 meters the plain average, so a scene lit by one strong hue meters like a neutral one and that hue "
+               "can be driven about 2x over the target and clip. 0.5 meters halfway towards the strongest channel, "
+               "which keeps saturated lamp light out of clipping and leaves neutral scenes unchanged. Range 0 to 1.");
+    RTX_OPTION("rtx.autoExposure.halo", float, brightLimit, 0.0f,
+               "Halo Meter: the highest mean level the exposed picture may have (scene light times exposure, before the tone "
+               "curve; a grey card sits at rtx.autoExposure.halo.target). The meter takes the mean of the stops, so from under a "
+               "dark roof, in a doorway or a cave mouth it goes by the dark and the land outside turns white; the plain mean goes "
+               "by the bright part. It only ever darkens the picture. A pixel counts up to a level of 2, and flames and other "
+               "effects not at all. About 0.3. 0 = no limit.");
     RTX_OPTION("rtx.autoExposure.halo", bool, addonFaithful, false,
                "Halo Meter: uses the addon's exact sky handling: the sky metered at albedo 1 with full weight at any "
                "brightness, no mean floor and no hold. Overrides rtx.autoExposure.halo.skyWeightMax, skyLumLow, "
-               "skyLumHigh, meanFloorEv and minCoverage. Use it with rtx.autoExposure.halo.maxEv = 8 for the addon's "
+               "skyLumHigh, meanFloorEv, minCoverage, holdMaxStops and excludeGlowBeforeSky. Use it with rtx.autoExposure.halo.maxEv = 8 for the addon's "
                "limit.");
   };
 

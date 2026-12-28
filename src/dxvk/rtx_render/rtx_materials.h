@@ -22,6 +22,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <variant>
 
@@ -32,9 +33,11 @@
 #include "../../util/util_pack.h"
 #include "../../util/util_struct_hash.h"
 #include "rtx/utility/shared_constants.h"
+#include "rtx/utility/bsdf_thin_film.h"
 #include "rtx/concept/surface/surface_shared.h"
 #include "rtx/pass/common_binding_indices.h"
 #include "rtx/pass/instance_definitions.h"
+#include "rtx/pass/instance_culling/point_instancer_culling_binding_indices.h"
 #include "rtx/concept/surface_material/core_surface_material_shared.h"
 #include "rtx_material_data.h"
 #include "../../lssusd/mdl_helpers.h"
@@ -132,6 +135,9 @@ struct RtSurface {
     uint16_t flags0 = 0;
     flags0 |= normalFormat == VK_FORMAT_R32_UINT ? 1 : 0;
     flags0 |= isVertexColorBakedLighting ? (1 << 1) : 0;
+    flags0 |= isViewerLit ? (1 << 2) : 0;
+    flags0 |= alphaState.isHardParticle ? (1 << 3) : 0;
+    flags0 |= uint16_t(softEdgeCode) << 4;
     // NOTE: Spare flags bits here
 
     writeGPUHelper(data, offset, flags0);
@@ -288,11 +294,14 @@ struct RtSurface {
     textureFlags |= ((static_cast<uint32_t>(textureAlphaOperation)  & 0x7) << 11);
 
     textureFlags |= eyeParams ? (1 << 14) : 0;
-    // textureFlags bits 15-16 unused
+    textureFlags |= spriteSheetEmissiveOnly ? (1 << 15) : 0;
+    // textureFlags bit 16 unused
 
     static_assert(static_cast<uint32_t>(TexGenMode::Count) <= 4);
     textureFlags |= ((static_cast<uint32_t>(texgenMode) & 0x3) << 17);
-    // textureFlags bits 19-30 unused
+    // textureFlags bits 19-21 reserved for upstream's alphaBlendDissolve field (not ported yet)
+    textureFlags |= isViewModel ? (1 << 22) : 0;  // Same bit as upstream
+    // textureFlags bits 23-30 unused
 
     writeGPUHelper(data, offset, textureFlags);
 
@@ -350,11 +359,15 @@ struct RtSurface {
   bool isPreservePath = false;
   bool hasMaterialChanged = false;
   bool isAnimatedWater = false;
+  bool isViewerLit = false;
   bool isClipPlaneEnabled = false;
   bool isTextureFactorBlend = false;
   bool isVertexColorBakedLighting = true;
   bool isMotionBlurMaskOut = false;
   bool skipSurfaceInteractionSpritesheetAdjustment = false;
+  bool spriteSheetEmissiveOnly = false;
+  // Set on view-model instances, which the view-model perspective correction shrinks around the camera.
+  bool isViewModel = false;
 
   RtTextureArgSource textureColorArg1Source = RtTextureArgSource::Texture;
   RtTextureArgSource textureColorArg2Source = RtTextureArgSource::None;
@@ -419,10 +432,12 @@ struct RtSurface {
       "  isPreservePath: ", isPreservePath, "\n",
       "  hasMaterialChanged: ", hasMaterialChanged, "\n",
       "  isAnimatedWater: ", isAnimatedWater, "\n",
+      "  isViewerLit: ", isViewerLit, "\n",
       "  isClipPlaneEnabled: ", isClipPlaneEnabled, "\n",
       "  isTextureFactorBlend: ", isTextureFactorBlend, "\n",
       "  isMotionBlurMaskOut: ", isMotionBlurMaskOut, "\n",
-      "  skipSurfaceInteractionSpritesheetAdjustment: ", skipSurfaceInteractionSpritesheetAdjustment));
+      "  skipSurfaceInteractionSpritesheetAdjustment: ", skipSurfaceInteractionSpritesheetAdjustment, "\n",
+      "  spriteSheetEmissiveOnly: ", spriteSheetEmissiveOnly));
     
     // Print alpha state
     Logger::warn("=== Alpha State ===");
@@ -435,6 +450,7 @@ struct RtSurface {
       "  invertedBlend: ", alphaState.invertedBlend, "\n",
       "  emissiveBlend: ", alphaState.emissiveBlend, "\n",
       "  isParticle: ", alphaState.isParticle, "\n",
+      "  isHardParticle: ", alphaState.isHardParticle, "\n",
       "  isDecal: ", alphaState.isDecal));
     
     // Print texture operations
@@ -474,6 +490,7 @@ struct RtSurface {
     bool invertedBlend = false;
     bool emissiveBlend = false;
     bool isParticle = false;
+    bool isHardParticle = false;  // no soft fade in front of the surface behind it
     bool isDecal = false;
   } alphaState;
 
@@ -481,7 +498,16 @@ struct RtSurface {
   DxvkBlendMode blendModeState;
 
   // Static validation to detect any changes that require an alignment re-check
-  static_assert(sizeof(AlphaState) == 9);
+  static_assert(sizeof(AlphaState) == 10);
+
+  // True for a surface that belongs in the unordered TLAS: a particle, a decal or another blend that adds light.
+  // Alpha blended geometry on the player model belongs there too. This is hacky as there might be suitable geometry
+  // outside of the player model, but it cannot be told from alpha blended geometry that should be alpha tested instead,
+  // like some metallic stairs in Portal, which should be resolved normally.
+  bool isUnordered(const bool isPlayerModel) const {
+    return alphaState.isDecal || alphaState.emissiveBlend ||
+      (!alphaState.isFullyOpaque && (alphaState.isParticle || (isPlayerModel && !alphaState.isBlendingDisabled)));
+  }
 
   Matrix4 objectToWorld;
   Matrix4 prevObjectToWorld;
@@ -492,6 +518,7 @@ struct RtSurface {
   uint8_t spriteSheetRows = 1;
   uint8_t spriteSheetCols = 1;
   uint8_t spriteSheetFPS = 0;
+  uint8_t softEdgeCode = 0;  // SceneDraw::softEdgeCode
 
   XXH64_hash_t associatedGeometryHash; // NOTE: This is used for the debug view
   uint32_t objectPickingValue = 0; // NOTE: a value to fill GBUFFER_BINDING_PRIMARY_OBJECT_PICKING_OUTPUT
@@ -503,6 +530,9 @@ struct RtSurface {
   std::shared_ptr<const std::vector<Matrix4>> instancesToObject;
   // instancesToObject came from the host (Remix API instancing), not a USD PointInstancer.
   bool instancesFromHost = false;
+  // rtx.windDeform.instanceShear: the wind that leans each host placement. Null: none. A pointer, since most
+  // instances have none.
+  std::shared_ptr<const PointInstancerWind> instanceWind;
   // on the GPU, multiple copies of this surface with different transforms will exist.  They will be in a continuous block, starting at surfaceIndexOfFirstInstance.
   size_t surfaceIndexOfFirstInstance = SIZE_MAX;
 };
@@ -1222,6 +1252,24 @@ private:
   uint32_t m_cachedDLSSControlMask;
 };
 
+// The per-material normal and animated-water values of a translucent material
+// (remixapi_MaterialInfoTranslucentAnimatedNormalEXT). Each value applies only while its
+// TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set. With flags 0 the material uses the global rtx.translucentMaterial settings.
+struct RtTranslucentAnimatedNormal {
+  uint32_t flags = 0;
+  float intensity = 1.f;
+  float primaryMotion[2] = { 0.f, 0.f };
+  float secondaryMotion[2] = { 0.f, 0.f };
+  float secondaryScale = 1.f;
+  // Revision 2: the thick medium's look (TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER, _REFLECTION_SCALE, _SHORE_FADE).
+  float inScatterColor[3] = { 0.f, 0.f, 0.f };
+  float reflectionScale = 1.f;
+  float shoreFadeDepth = 0.f;
+  // Revision 3: the sparkle of the rippled surface (TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE).
+  float sparkleStrength = 0.f;
+  float sparklePower = 1.f;
+};
+
 struct RtTranslucentSurfaceMaterial {
   RtTranslucentSurfaceMaterial(
     uint32_t normalTextureIndex,
@@ -1231,7 +1279,8 @@ struct RtTranslucentSurfaceMaterial {
     float transmittanceMeasurementDistance, const Vector3& transmittanceColor,
     bool enableEmission, float emissiveIntensity, const Vector3& emissiveColorConstant,
     bool isThinWalled, float thinWallThickness, bool useDiffuseLayer, uint32_t samplerIndex,
-    uint16_t samplerFeedbackStamp = SAMPLER_FEEDBACK_INVALID) :
+    uint16_t samplerFeedbackStamp = SAMPLER_FEEDBACK_INVALID,
+    const RtTranslucentAnimatedNormal& animatedNormal = {}) :
     m_normalTextureIndex(normalTextureIndex),
     m_transmittanceTextureIndex(transmittanceTextureIndex),
     m_emissiveColorTextureIndex(emissiveColorTextureIndex),
@@ -1239,8 +1288,41 @@ struct RtTranslucentSurfaceMaterial {
     m_transmittanceMeasurementDistance(transmittanceMeasurementDistance), m_transmittanceColor(transmittanceColor),
     m_enableEmission(enableEmission), m_emissiveIntensity(emissiveIntensity), m_emissiveColorConstant(emissiveColorConstant),
     m_isThinWalled(isThinWalled), m_thinWallThickness(thinWallThickness), m_useDiffuseLayer(useDiffuseLayer), m_samplerIndex(samplerIndex),
-    m_samplerFeedbackStamp(samplerFeedbackStamp)
+    m_samplerFeedbackStamp(samplerFeedbackStamp), m_animatedNormal(animatedNormal)
   {
+    // A value whose flag is clear is not used, so it is reset to its default to keep it out of the hash.
+    const RtTranslucentAnimatedNormal defaults;
+    m_animatedNormal.flags &= TRANSLUCENT_ANIMATED_NORMAL_FLAG_ALL;
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY) == 0) {
+      m_animatedNormal.intensity = defaults.intensity;
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION) == 0) {
+      std::copy_n(defaults.primaryMotion, 2, m_animatedNormal.primaryMotion);
+      std::copy_n(defaults.secondaryMotion, 2, m_animatedNormal.secondaryMotion);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE) == 0) {
+      m_animatedNormal.secondaryScale = defaults.secondaryScale;
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER) == 0) {
+      std::copy_n(defaults.inScatterColor, 3, m_animatedNormal.inScatterColor);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE) == 0) {
+      m_animatedNormal.reflectionScale = defaults.reflectionScale;
+    }
+    // A shore fade over no depth fades nothing; its flag is cleared so the shader traces no ray for it.
+    if (!(m_animatedNormal.shoreFadeDepth > 0.f)) {
+      m_animatedNormal.flags &= ~uint32_t(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE) == 0) {
+      m_animatedNormal.shoreFadeDepth = defaults.shoreFadeDepth;
+    }
+    if (!(m_animatedNormal.sparkleStrength > 0.f)) {
+      m_animatedNormal.flags &= ~uint32_t(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE) == 0) {
+      m_animatedNormal.sparkleStrength = defaults.sparkleStrength;
+      m_animatedNormal.sparklePower = defaults.sparklePower;
+    }
     updateCachedData();
     updateCachedHash();
   }
@@ -1294,8 +1376,31 @@ struct RtTranslucentSurfaceMaterial {
     // data[17]: samplerFeedbackStamp
     writeGPUHelperExplicit<2>(data, offset, m_samplerFeedbackStamp);
 
-    // data[18 - 31]
-    writeGPUPadding<28>(data, offset);
+    // data[18 - 24]: the per-material animated-normal values and their flags (TranslucentSurfaceMaterial in
+    // surface_material.h). A value whose flag is clear is written as 0, so a material without them writes only zeros.
+    const uint32_t animatedFlags = m_animatedNormal.flags;
+    const auto packIf = [animatedFlags](uint32_t flag, float value) -> uint16_t {
+      return (animatedFlags & flag) != 0 ? glm::packHalf1x16(value) : uint16_t(0);
+    };
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY, m_animatedNormal.intensity));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION, m_animatedNormal.primaryMotion[0]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION, m_animatedNormal.primaryMotion[1]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION, m_animatedNormal.secondaryMotion[0]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION, m_animatedNormal.secondaryMotion[1]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE, m_animatedNormal.secondaryScale));
+    writeGPUHelperExplicit<2>(data, offset, animatedFlags);
+
+    // data[25 - 29]: the revision 2 values (in-scatter colour, reflection scale, shore fade depth), written as 0 while
+    // their flags are clear like the ones above.
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER, m_animatedNormal.inScatterColor[0]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER, m_animatedNormal.inScatterColor[1]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER, m_animatedNormal.inScatterColor[2]));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE, m_animatedNormal.reflectionScale));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE, m_animatedNormal.shoreFadeDepth));
+
+    // data[30 - 31]: the revision 3 values (sparkle strength and power), written as 0 while their flag is clear.
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE, m_animatedNormal.sparkleStrength));
+    writeGPUHelper(data, offset, packIf(TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE, m_animatedNormal.sparklePower));
 
     assert(offset - oldOffset == kSurfaceMaterialGPUSize);
   }
@@ -1330,7 +1435,7 @@ struct RtTranslucentSurfaceMaterial {
 private:
   void updateCachedHash() {
     static_assert(
-      sizeof(*this) == 96,
+      sizeof(*this) == 152,
       "add new member for hashing if needed: add a MEMBER into the struct + add a VALUE into the list-init"
     );
     struct HashStruct {
@@ -1368,6 +1473,25 @@ private:
       m_samplerFeedbackStamp,
     };
     m_cachedHash = XXH3_64bits(&hashData, sizeof(hashData));
+    // The animated-normal values enter the hash only when a flag is set, so materials without them keep their hash.
+    // The revision 1 part (flags to secondaryScale, 28 bytes) is hashed as revision 1 did, and the revision 2 part only
+    // when one of its flags is set, so a material using revision 1 values only keeps its hash too. Revision 3 likewise.
+    static_assert(sizeof(RtTranslucentAnimatedNormal) == 56 && alignof(RtTranslucentAnimatedNormal) == 4 &&
+                  offsetof(RtTranslucentAnimatedNormal, inScatterColor) == 28 &&
+                  offsetof(RtTranslucentAnimatedNormal, sparkleStrength) == 48);
+    if (m_animatedNormal.flags != 0) {
+      m_cachedHash = XXH3_64bits_withSeed(&m_animatedNormal, offsetof(RtTranslucentAnimatedNormal, inScatterColor), m_cachedHash);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_2) != 0) {
+      m_cachedHash = XXH3_64bits_withSeed(&m_animatedNormal.inScatterColor[0],
+                                          offsetof(RtTranslucentAnimatedNormal, sparkleStrength) - offsetof(RtTranslucentAnimatedNormal, inScatterColor),
+                                          m_cachedHash);
+    }
+    if ((m_animatedNormal.flags & TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_3) != 0) {
+      m_cachedHash = XXH3_64bits_withSeed(&m_animatedNormal.sparkleStrength,
+                                          sizeof(RtTranslucentAnimatedNormal) - offsetof(RtTranslucentAnimatedNormal, sparkleStrength),
+                                          m_cachedHash);
+    }
   }
 
   void updateCachedData() {
@@ -1406,6 +1530,7 @@ private:
   float m_thinWallThickness;
   bool m_useDiffuseLayer;
   uint16_t m_samplerFeedbackStamp;
+  RtTranslucentAnimatedNormal m_animatedNormal;
 
   XXH64_hash_t m_cachedHash;
 
@@ -1603,8 +1728,210 @@ struct RtSubsurfaceMaterial {
     updateCachedHash();
   }
 
+  // The words of a layer entry, or of the layer list in bytes 32 to 63 of a layered material's entry
+  // (SURFACE_MATERIAL_EXTENSION_FLAG_LAYERS, shared_constants.h).
+  using LayerWords = std::array<uint16_t, kSurfaceMaterialGPUSize / 2>;
+
+  // An entry that holds one layer of a layered material, written as it is. Only the layered material's own entry
+  // names it, so no subsurface or tint read reaches it.
+  static RtSubsurfaceMaterial layerEntry(const LayerWords& words, uint8_t kind = kLayerKindEntry) {
+    RtSubsurfaceMaterial entry {
+      kSurfaceMaterialInvalidTextureIndex, kSurfaceMaterialInvalidTextureIndex, kSurfaceMaterialInvalidTextureIndex,
+      Vector3(0.f), 0.f, Vector3(0.f), 0.f, 0.f, 0.f, false };
+    entry.m_layerKind = kind;
+    entry.m_layerWords = words;
+    entry.updateCachedHash();
+    return entry;
+  }
+
+  // Lists a layered material's layers in this entry: words 16 to 31 of words, the rest of which must be 0.
+  void setLayerList(const LayerWords& words) {
+    m_layerKind = kLayerKindList;
+    m_layerWords = words;
+    updateCachedHash();
+  }
+
+  bool hasLayerList() const {
+    return m_layerKind == kLayerKindList;
+  }
+
+  // Sets the dielectric F0 that this entry carries for its opaque material (words 26 to 28).
+  // directOnly limits it to highlights from light sources (SURFACE_MATERIAL_EXTENSION_FLAG_DIELECTRIC_SPECULAR_DIRECT_ONLY),
+  // inNormalAlpha multiplies it by the normal texture's alpha (..._FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA).
+  void setDielectricSpecular(const Vector3& f0, bool directOnly = false, bool inNormalAlpha = false) {
+    m_dielectricSpecular = Vector3(std::clamp(f0.x, 0.f, 1.f), std::clamp(f0.y, 0.f, 1.f), std::clamp(f0.z, 0.f, 1.f));
+    m_hasDielectricSpecular = directOnly ? 2u : 1u;
+    m_dielectricSpecularInNormalAlpha = inNormalAlpha;
+    updateCachedHash();
+  }
+
+  // Sets the specular occlusion this entry carries for its opaque material (word 30): the occlusion constant
+  // (1 = open, 0 = fully occluded) and its strength, 8 bits each (SURFACE_MATERIAL_EXTENSION_FLAG_SPECULAR_OCCLUSION).
+  void setSpecularOcclusion(float occlusion, float strength) {
+    const uint32_t occlusionByte = uint32_t(std::lround(std::clamp(occlusion, 0.f, 1.f) * 255.f));
+    const uint32_t strengthByte = uint32_t(std::lround(std::clamp(strength, 0.f, 1.f) * 255.f));
+    m_specularOcclusionWord = uint16_t(occlusionByte | (strengthByte << 8));
+    m_hasSpecularOcclusion = true;
+    updateCachedHash();
+  }
+
+  // Marks the entry's opaque material as shaded by the energy-conserving BSDF with its OpenPBR inputs
+  // (SURFACE_MATERIAL_EXTENSION_FLAG_OPEN_PBR): the base diffuse roughness, 8 bits in the low byte of word 31.
+  // The OpenPBR specular inputs reach the entry as its dielectric F0 (setDielectricSpecular).
+  void setOpenPbr(float diffuseRoughness) {
+    m_openPbrDiffuseRoughness = uint8_t(std::lround(std::clamp(diffuseRoughness, 0.f, 1.f) * 255.f));
+    m_hasOpenPbr = true;
+    updateCachedHash();
+  }
+
+  // The OpenPBR layer inputs go to the entry's BSDF entry ("entry B", SURFACE_MATERIAL_EXTENSION_FLAG_BSDF_ENTRY,
+  // shared_constants.h), which the scene manager appends right after this entry (bsdfEntry, trackWithSuccessor).
+  // Layered materials (a layer list) have them too: B does not share words with the list.
+
+  // Sets the OpenPBR coat (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT, with setOpenPbr): B words 2 to 5, unorm8 each. A
+  // weight of 0 sets nothing (no coat).
+  void setOpenPbrCoat(float weight, const Vector3& color, float perceptualRoughness, float ior, float darkening) {
+    if (!(weight > 0.f)) {
+      return;
+    }
+    constexpr size_t w = SURFACE_MATERIAL_BSDF_ENTRY_COAT_WORD;
+    m_bsdfWords[w + 0] = uint16_t(unorm8(weight) | (unorm8(perceptualRoughness) << 8));
+    m_bsdfWords[w + 1] = uint16_t(unorm8(color.x) | (unorm8(color.y) << 8));
+    m_bsdfWords[w + 2] = uint16_t(unorm8(color.z) | (unorm8((ior - 1.f) / 2.f) << 8));
+    // The high byte is the fuzz roughness.
+    m_bsdfWords[w + 3] = uint16_t((m_bsdfWords[w + 3] & 0xFF00u) | unorm8(darkening));
+    m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT;
+    updateCachedHash();
+  }
+
+  // With a coat: its weight is multiplied by a channel (0-3, R G B A) of a texture (a bindless texture index), the
+  // OpenPBR coat_weight map (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT_WEIGHT_TEXTURE). An invalid index sets nothing.
+  void setOpenPbrCoatWeightTexture(uint32_t textureIndex, uint32_t channel) {
+    if (!hasOpenPbrCoat() || textureIndex == kSurfaceMaterialInvalidTextureIndex) {
+      return;
+    }
+    m_bsdfWords[SURFACE_MATERIAL_BSDF_ENTRY_WEIGHT_TEXTURE_WORD] = uint16_t(textureIndex);
+    m_bsdfWords[SURFACE_MATERIAL_BSDF_ENTRY_WEIGHT_CHANNEL_WORD] = uint16_t(std::min(channel, 3u));
+    m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT_WEIGHT_TEXTURE;
+    updateCachedHash();
+  }
+
+  // With a coat: its weight is multiplied by the base roughness ramp (bsdf_coat_ramp.h): full at and below lower, none
+  // at and above upper (perceptual roughness, unorm8 each; SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT_ROUGHNESS_RAMP). A pair
+  // with lower >= upper after quantisation is no ramp and sets nothing.
+  void setOpenPbrCoatRoughnessRamp(float lower, float upper) {
+    const uint16_t lowerByte = unorm8(lower);
+    const uint16_t upperByte = unorm8(upper);
+    if (!hasOpenPbrCoat() || lowerByte >= upperByte) {
+      return;
+    }
+    m_bsdfWords[SURFACE_MATERIAL_BSDF_ENTRY_RAMP_WORD] = uint16_t(lowerByte | (upperByte << 8));
+    m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT_ROUGHNESS_RAMP;
+    updateCachedHash();
+  }
+
+  bool hasOpenPbrCoat() const {
+    return (m_bsdfWords[0] & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT) != 0;
+  }
+
+  // Sets the OpenPBR fuzz (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_FUZZ, with setOpenPbr): the high byte of B word 5
+  // (roughness) and words 6 and 7 (weight, colour), unorm8 each. A weight of 0 sets nothing.
+  void setOpenPbrFuzz(float weight, const Vector3& color, float roughness) {
+    if (!(weight > 0.f)) {
+      return;
+    }
+    constexpr size_t w = SURFACE_MATERIAL_BSDF_ENTRY_FUZZ_WORD;
+    m_bsdfWords[w + 0] = uint16_t((m_bsdfWords[w + 0] & 0x00FFu) | (unorm8(roughness) << 8));
+    m_bsdfWords[w + 1] = uint16_t(unorm8(weight) | (unorm8(color.x) << 8));
+    m_bsdfWords[w + 2] = uint16_t(unorm8(color.y) | (unorm8(color.z) << 8));
+    m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_FUZZ;
+    updateCachedHash();
+  }
+
+  bool hasOpenPbrFuzz() const {
+    return (m_bsdfWords[0] & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_FUZZ) != 0;
+  }
+
+  // Sets the metal tint of the F82-tint metal Fresnel (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_METAL_TINT, with setOpenPbr):
+  // B word 10 and the low byte of word 11, unorm8 each. A tint that quantises to white sets nothing, since white is
+  // Schlick's Fresnel exactly.
+  void setOpenPbrMetalTint(const Vector3& tint) {
+    const uint16_t r = unorm8(tint.x);
+    const uint16_t g = unorm8(tint.y);
+    const uint16_t b = unorm8(tint.z);
+    if (r == 255 && g == 255 && b == 255) {
+      return;
+    }
+    constexpr size_t w = SURFACE_MATERIAL_BSDF_ENTRY_METAL_TINT_WORD;
+    m_bsdfWords[w + 0] = uint16_t(r | (g << 8));
+    // The high byte is the thin-film IOR.
+    m_bsdfWords[w + 1] = uint16_t((m_bsdfWords[w + 1] & 0xFF00u) | b);
+    m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_METAL_TINT;
+    updateCachedHash();
+  }
+
+  bool hasOpenPbrMetalTint() const {
+    return (m_bsdfWords[0] & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_METAL_TINT) != 0;
+  }
+
+  // Sets an authored thin-film IOR (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_THIN_FILM_IOR, with setOpenPbr): the high byte of
+  // B word 11, (ior - 1) / 2 as unorm8 with 0 raised to 1, since byte 0 is the default (bsdfThinFilmIorFromByte).
+  // The default IOR, 1.5, sets nothing.
+  void setOpenPbrThinFilmIor(float ior) {
+    if (ior == BSDF_THIN_FILM_DEFAULT_IOR) {
+      return;
+    }
+    const uint16_t iorByte = std::max<uint16_t>(unorm8((ior - 1.f) / 2.f), 1);
+    constexpr size_t w = SURFACE_MATERIAL_BSDF_ENTRY_METAL_TINT_WORD + 1;
+    m_bsdfWords[w] = uint16_t((m_bsdfWords[w] & 0x00FFu) | (iorByte << 8));
+    m_bsdfWords[0] |= SURFACE_MATERIAL_BSDF_ENTRY_FLAG_THIN_FILM_IOR;
+    updateCachedHash();
+  }
+
+  bool hasOpenPbrThinFilmIor() const {
+    return (m_bsdfWords[0] & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_THIN_FILM_IOR) != 0;
+  }
+
+  // The entry has a BSDF entry (any B flag), which must follow it at index + 1.
+  bool hasBsdfEntry() const {
+    return m_bsdfWords[0] != 0;
+  }
+
+  // The BSDF entry, written as it is (words 0 to 15; 16 to 31 are 0).
+  RtSubsurfaceMaterial bsdfEntry() const {
+    LayerWords words {};
+    std::copy(m_bsdfWords.begin(), m_bsdfWords.end(), words.begin());
+    return layerEntry(words, kLayerKindBsdfEntry);
+  }
+
+  // B's words 0 to 15 (unit tests).
+  const std::array<uint16_t, 16>& getBsdfWords() const {
+    return m_bsdfWords;
+  }
+
+  // Calls fn with the extension index of each layer entry that the layer list names.
+  template<typename Fn>
+  void forEachLayerEntry(Fn&& fn) const {
+    if (m_layerKind != kLayerKindList) {
+      return;
+    }
+    constexpr size_t kList = kSurfaceMaterialGPUSize / 4;
+    const uint32_t count = std::min<uint32_t>(m_layerWords[kList], SURFACE_MATERIAL_MAX_LAYERS);
+    for (uint32_t i = 0; i < count; ++i) {
+      fn(uint32_t(m_layerWords[kList + 2 + 2 * i]) | (uint32_t(m_layerWords[kList + 3 + 2 * i]) << 16));
+    }
+  }
+
   void writeGPUData(unsigned char* data, std::size_t& offset) const {
     [[maybe_unused]] const std::size_t oldOffset = offset;
+
+    if (m_layerKind == kLayerKindEntry || m_layerKind == kLayerKindBsdfEntry) {
+      for (uint16_t word : m_layerWords) {
+        writeGPUHelper(data, offset, word);
+      }
+      assert(offset - oldOffset == kSurfaceMaterialGPUSize);
+      return;
+    }
 
     // For decode process, see surface_material.h
     // this data is accessed from uint16_t data[32], so data[n] refers to a pair of bytes.
@@ -1617,6 +1944,27 @@ struct RtSubsurfaceMaterial {
     }
     if (!m_hasSubsurface) {
       flags |= SURFACE_MATERIAL_EXTENSION_FLAG_NO_SUBSURFACE;
+    }
+    if (m_layerKind == kLayerKindList) {
+      flags |= SURFACE_MATERIAL_EXTENSION_FLAG_LAYERS;
+    }
+    if (m_hasDielectricSpecular) {
+      flags |= SURFACE_MATERIAL_EXTENSION_FLAG_DIELECTRIC_SPECULAR;
+    }
+    if (m_hasDielectricSpecular == 2u) {
+      flags |= SURFACE_MATERIAL_EXTENSION_FLAG_DIELECTRIC_SPECULAR_DIRECT_ONLY;
+    }
+    if (m_dielectricSpecularInNormalAlpha) {
+      flags |= SURFACE_MATERIAL_EXTENSION_FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA;
+    }
+    if (m_hasSpecularOcclusion) {
+      flags |= SURFACE_MATERIAL_EXTENSION_FLAG_SPECULAR_OCCLUSION;
+    }
+    if (m_hasOpenPbr) {
+      flags |= SURFACE_MATERIAL_EXTENSION_FLAG_OPEN_PBR;
+    }
+    if (hasBsdfEntry()) {
+      flags |= SURFACE_MATERIAL_EXTENSION_FLAG_BSDF_ENTRY;
     }
     flags |= uint16_t(m_transmittanceFlags & (SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_TINT |
                                               SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_SRGB));
@@ -1666,8 +2014,29 @@ struct RtSubsurfaceMaterial {
     writeGPUHelper(data, offset, glm::packHalf1x16(m_albedoTint.y));
     writeGPUHelper(data, offset, glm::packHalf1x16(m_albedoTint.z));
 
-    // data[16-31]
-    writeGPUPadding<32>(data, offset);
+    // data[16-25]: the layer list (SURFACE_MATERIAL_EXTENSION_FLAG_LAYERS), or padding.
+    // data[26-28]: the dielectric F0 (SURFACE_MATERIAL_EXTENSION_FLAG_DIELECTRIC_SPECULAR), or padding.
+    // data[29]: reserved (specular occlusion texture). data[30]: specular occlusion constant and strength
+    // (SURFACE_MATERIAL_EXTENSION_FLAG_SPECULAR_OCCLUSION), or padding. data[31]: the OpenPBR base diffuse roughness
+    // in the low byte (SURFACE_MATERIAL_EXTENSION_FLAG_OPEN_PBR), or padding; the high byte is reserved.
+    std::array<uint16_t, kSurfaceMaterialGPUSize / 4> tailWords {};
+    if (m_layerKind == kLayerKindList) {
+      std::copy(m_layerWords.begin() + kSurfaceMaterialGPUSize / 4, m_layerWords.end(), tailWords.begin());
+    }
+    if (m_hasDielectricSpecular) {
+      tailWords[kDielectricSpecularWord - kSurfaceMaterialGPUSize / 4 + 0] = glm::packHalf1x16(m_dielectricSpecular.x);
+      tailWords[kDielectricSpecularWord - kSurfaceMaterialGPUSize / 4 + 1] = glm::packHalf1x16(m_dielectricSpecular.y);
+      tailWords[kDielectricSpecularWord - kSurfaceMaterialGPUSize / 4 + 2] = glm::packHalf1x16(m_dielectricSpecular.z);
+    }
+    if (m_hasSpecularOcclusion) {
+      tailWords[kSpecularOcclusionWord - kSurfaceMaterialGPUSize / 4] = m_specularOcclusionWord;
+    }
+    if (m_hasOpenPbr) {
+      tailWords[kOpenPbrWord - kSurfaceMaterialGPUSize / 4] = m_openPbrDiffuseRoughness;
+    }
+    for (uint16_t word : tailWords) {
+      writeGPUHelper(data, offset, word);
+    }
     assert(offset - oldOffset == kSurfaceMaterialGPUSize);
   }
 
@@ -1733,16 +2102,34 @@ struct RtSubsurfaceMaterial {
 
   template<typename Fn>
   void forEachTextureIndex(Fn&& fn) const {
+    if (m_layerKind == kLayerKindBsdfEntry) {
+      // Its texture is reported through the entry that names it.
+      return;
+    }
+    if (m_layerKind == kLayerKindEntry) {
+      // A layer entry's albedo, normal and roughness texture indices.
+      fn(uint32_t(m_layerWords[1]));
+      fn(uint32_t(m_layerWords[2]));
+      fn(uint32_t(m_layerWords[3]));
+      if ((m_layerWords[0] & SURFACE_MATERIAL_LAYER_FLAG_COVER) != 0) {
+        // A cover's fourth texture, after its albedo, normal and detail normal.
+        fn(uint32_t(m_layerWords[4]));
+      }
+      return;
+    }
     fn(m_subsurfaceTransmittanceTextureIndex);
     fn(m_subsurfaceThicknessTextureIndex);
     fn(m_subsurfaceSingleScatteringAlbedoTextureIndex);
+    if ((m_bsdfWords[0] & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT_WEIGHT_TEXTURE) != 0) {
+      fn(uint32_t(m_bsdfWords[SURFACE_MATERIAL_BSDF_ENTRY_WEIGHT_TEXTURE_WORD]));
+    }
   }
 
 private:
 
   void updateCachedHash() {
     static_assert(
-      sizeof(*this) == 88,
+      sizeof(*this) == 208, // 208: the BSDF entry's words (OpenPBR coat, fuzz, coat-weight sources), hashed below only when set
       "add new member for hashing if needed: add a MEMBER into the struct + add a VALUE into the list-init"
     );
     struct HashStruct {
@@ -1780,6 +2167,56 @@ private:
       m_transmittanceFlags,
     };
     m_cachedHash = XXH3_64bits(&hashData, sizeof(hashData));
+    // An entry without layers keeps the hash it had before layers existed.
+    if (m_layerKind != kLayerKindNone) {
+      m_cachedHash = XXH64(&m_layerKind, sizeof(m_layerKind), m_cachedHash);
+      m_cachedHash = XXH64(m_layerWords.data(), sizeof(m_layerWords), m_cachedHash);
+    }
+    // The same for an entry without a dielectric F0.
+    if (m_hasDielectricSpecular) {
+      m_cachedHash = XXH64(&m_dielectricSpecular, sizeof(m_dielectricSpecular), m_cachedHash);
+    }
+    if (m_hasDielectricSpecular == 2u) {
+      m_cachedHash = XXH64(&m_hasDielectricSpecular, sizeof(m_hasDielectricSpecular), m_cachedHash);
+    }
+    if (m_dielectricSpecularInNormalAlpha) {
+      m_cachedHash = XXH64(&m_dielectricSpecularInNormalAlpha, sizeof(m_dielectricSpecularInNormalAlpha), m_cachedHash);
+    }
+    // And for an entry without specular occlusion.
+    if (m_hasSpecularOcclusion) {
+      m_cachedHash = XXH64(&m_specularOcclusionWord, sizeof(m_specularOcclusionWord), m_cachedHash);
+    }
+    // And for an entry without OpenPBR inputs.
+    if (m_hasOpenPbr) {
+      m_cachedHash = XXH64(&m_openPbrDiffuseRoughness, sizeof(m_openPbrDiffuseRoughness), m_cachedHash);
+      m_cachedHash = XXH64(&m_hasOpenPbr, sizeof(m_hasOpenPbr), m_cachedHash);
+    }
+    // And for an entry without a BSDF entry: B's words are folded into this entry's hash, so two materials share the
+    // pair only when both entries match (trackWithSuccessor).
+    if (hasBsdfEntry()) {
+      m_cachedHash = XXH64(m_bsdfWords.data(), sizeof(m_bsdfWords), m_cachedHash);
+    }
+  }
+
+  // The word of the specular occlusion constant and strength. Word 29 is kept for its texture.
+  static constexpr size_t kSpecularOcclusionWord = 30;
+
+  // The word of the OpenPBR base diffuse roughness (low byte).
+  static constexpr size_t kOpenPbrWord = 31;
+
+  // The first of the three f16 words of the dielectric F0, after the layer list's words 16 to 25.
+  static constexpr size_t kDielectricSpecularWord = 26;
+
+  static constexpr uint8_t kLayerKindNone = 0;
+  // The entry lists a layered material's layers in m_layerWords[16 to 31].
+  static constexpr uint8_t kLayerKindList = 1;
+  // The entry is one layer, m_layerWords as it is.
+  static constexpr uint8_t kLayerKindEntry = 2;
+  // The entry is a BSDF entry (bsdfEntry), m_layerWords as it is. Only the entry before it names it.
+  static constexpr uint8_t kLayerKindBsdfEntry = 3;
+
+  static uint16_t unorm8(float value) {
+    return uint16_t(std::lround(std::clamp(value, 0.f, 1.f) * 255.f));
   }
 
   // Thin Opaque Textures Index (Shared with SSS)
@@ -1805,7 +2242,25 @@ private:
   Vector3 m_albedoTint;
   bool m_hasSubsurface;
   bool m_hasAlbedoTint;
-  uint8_t m_transmittanceFlags; // Fits the tail padding, so sizeof stays 88.
+  uint8_t m_transmittanceFlags;
+  uint8_t m_layerKind = kLayerKindNone;
+  LayerWords m_layerWords {};
+  // The opaque material's dielectric F0 (remixapi_MaterialInfoDielectricSpecularEXT), carried by the extension entry.
+  Vector3 m_dielectricSpecular { 0.f };
+  // 0: none. 1: the F0. 2: the F0 for highlights only.
+  uint32_t m_hasDielectricSpecular = 0;
+  // The opaque material's specular occlusion (remixapi_MaterialInfoSpecularOcclusionEXT): constant in the low byte,
+  // strength in the high byte.
+  uint16_t m_specularOcclusionWord = 0;
+  bool m_hasSpecularOcclusion = false;
+  // The opaque material is shaded by the energy-conserving BSDF with its OpenPBR inputs (remixapi_MaterialInfoOpenPbrEXT):
+  // the base diffuse roughness, 8 bits.
+  uint8_t m_openPbrDiffuseRoughness = 0;
+  bool m_hasOpenPbr = false;
+  // The dielectric F0 is multiplied by the normal texture's alpha.
+  bool m_dielectricSpecularInNormalAlpha = false;
+  // The BSDF entry's words 0 to 15 as the GPU reads them; word 0 is its flags, 0 when there is none.
+  std::array<uint16_t, 16> m_bsdfWords {};
 
   XXH64_hash_t m_cachedHash;
 };
@@ -2369,6 +2824,7 @@ struct MaterialData {
 
 private:
   bool m_usesLegacyDefaults = false;
+  uint64_t m_layersKey = 0;
 
 public:
 
@@ -2409,9 +2865,24 @@ public:
   }
 
   XXH64_hash_t getHash() const {
-    const XXH64_hash_t hash = std::visit([](auto const& mat) { return mat.getHash(); }, m_data);
+    XXH64_hash_t hash = std::visit([](auto const& mat) { return mat.getHash(); }, m_data);
+    // A layered material differs from its base alone, and the key changes with its layers. A material without layers
+    // keeps the hash it had before layers existed.
+    if (m_layersKey != 0) {
+      hash = XXH64(&m_layersKey, sizeof(m_layersKey), hash);
+    }
     // Identical authored parameters must not merge legacy and replacement materials in the cache.
     return m_usesLegacyDefaults ? XXH64(&m_usesLegacyDefaults, sizeof(m_usesLegacyDefaults), hash) : hash;
+  }
+
+  // The key of the layers of a Remix API material (remixapi_MaterialInfoLayersEXT, remix_material::findResolvedLayers),
+  // 0 for none. Only opaque materials have layers.
+  uint64_t getLayersKey() const {
+    return m_layersKey;
+  }
+
+  void setLayersKey(uint64_t key) {
+    m_layersKey = key;
   }
 
   const Rc<DxvkSampler>& getSamplerOverride() const {
@@ -2452,6 +2923,18 @@ public:
     return m_particleSystem.has_value() ? &m_particleSystem.value() : nullptr;
   }
   
+  // Whether the material animates only its emissive texture with its sprite sheet (enable_emission_animated_only).
+  bool getSpriteSheetEmissiveOnly() const {
+    switch (getType()) {
+    case MaterialDataType::Opaque:
+      return getOpaqueMaterialData().getEnableEmissionAnimatedOnly();
+    case MaterialDataType::Translucent:
+      return getTranslucentMaterialData().getEnableEmissionAnimatedOnly();
+    default:
+      return false;
+    }
+  }
+
   void getSpriteSheetData(uint8_t& spriteSheetRows, uint8_t& spriteSheetCols, uint8_t& spriteSheetFPS) const {
     // Note: Extract spritesheet information from the associated material data as it ends up stored in the Surface
     // not in the Surface Material like most material information.

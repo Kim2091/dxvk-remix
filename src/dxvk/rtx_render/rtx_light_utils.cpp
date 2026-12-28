@@ -223,4 +223,61 @@ Matrix4 LightUtils::getLightTransform(const frontend::FixedFunctionLight& light)
     return Matrix4();
   }
 }
+
+bool LightUtils::hasLightDirection(const RtLight& light) {
+  switch (light.getType()) {
+  case RtLightType::Sphere:
+    return light.getSphereLight().getShaping().getEnabled();
+  case RtLightType::Cylinder:
+    return false;
+  default:
+    return true;
+  }
+}
+
+int LightUtils::getWorldHandedness(const Matrix4d& worldToView, const Matrix4d& viewToProjection) {
+  // Note: Clip space X, Y and W point right, up and away from the viewer, which is a left-handed frame.
+  const Matrix4d worldToProjection = viewToProjection * worldToView;
+  const Vector3d right(worldToProjection[0].x, worldToProjection[1].x, worldToProjection[2].x);
+  const Vector3d up(worldToProjection[0].y, worldToProjection[1].y, worldToProjection[2].y);
+  const Vector3d forward(worldToProjection[0].w, worldToProjection[1].w, worldToProjection[2].w);
+  const double orientation = dot(cross(right, up), forward);
+
+  if (orientation > 0.0) {
+    return 1;
+  }
+
+  if (orientation < 0.0) {
+    return -1;
+  }
+
+  return 0;
+}
+
+Matrix4 LightUtils::getLightTransform(const RtLight& light) {
+  const auto oriented = [](const Vector3& direction, const Vector3& position) {
+    const Vector3 zAxis = safeNormalize(direction, Vector3(0.0f, 0.0f, 1.0f));
+    return Matrix4(getOrientation(Vector3(0.f, 0.f, -1.f), zAxis), position);
+  };
+  switch (light.getType()) {
+  case RtLightType::Sphere:
+  {
+    const RtSphereLight& sphere = light.getSphereLight();
+    if (sphere.getShaping().getEnabled()) {
+      return oriented(sphere.getShaping().getDirection(), sphere.getPosition());
+    }
+    return Matrix4(sphere.getPosition());
+  }
+  case RtLightType::Rect:
+    return oriented(light.getRectLight().getDirection(), light.getRectLight().getPosition());
+  case RtLightType::Disk:
+    return oriented(light.getDiskLight().getDirection(), light.getDiskLight().getPosition());
+  case RtLightType::Cylinder:
+    return Matrix4(light.getCylinderLight().getPosition());
+  case RtLightType::Distant:
+    return oriented(light.getDistantLight().getDirection(), Vector3 { 0.0f });
+  default:
+    return Matrix4();
+  }
+}
 } // namespace dxvk 

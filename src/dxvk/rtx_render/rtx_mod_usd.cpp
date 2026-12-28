@@ -22,8 +22,10 @@
 #pragma once
 
 #include <algorithm>
+#include <deque>
 #include <filesystem>
 #include <fstream>
+#include <shared_mutex>
 #include <sstream>
 #include <cwctype>
 
@@ -118,21 +120,38 @@ public:
   void unload();
   bool checkForChanges(const Rc<DxvkContext>& context);
   bool applyPendingRebuild(const Rc<DxvkContext>& context, AssetChanges& changes);
+  void requestMesh(XXH64_hash_t hash, const std::shared_ptr<const ReplacementBucket>& bucket);
   void onDestroy();
 
 private:
   UsdMod& m_owner;
 
+  // The mesh geometry read so far, for the [ModMeshes] lines.
+  struct MeshTotals {
+    uint32_t meshes = 0;
+    uint64_t triangles = 0;
+    uint64_t bytes = 0;
+
+    MeshTotals& operator+=(const MeshTotals& other) {
+      meshes += other.meshes;
+      triangles += other.triangles;
+      bytes += other.bytes;
+      return *this;
+    }
+  };
+
   struct Args {
-    Rc<DxvkContext> context;
+    Rc<DxvkDevice> device;
     pxr::UsdGeomXformCache& xformCache;
 
     pxr::UsdPrim& rootPrim;
     std::vector<AssetReplacement>& meshes;
     fast_unordered_cache<uint32_t> pathHashToIndexMap;
     AssetReplacements* target = nullptr;
+    MeshTotals totals;
+    // Set when the geometry of a mesh could not be read.
+    bool meshFailed = false;
   };
-
 
   // True once device teardown has begun (RtxInitializer::onDestroy raises the
   // flag before it joins the loader threads). Polled between prims by the walks
@@ -160,10 +179,71 @@ private:
 
   void processLight(Args& args, const pxr::UsdPrim& lightPrim, const bool isOverride);
   void processGraph(Args& args, const uint32_t index);
+  void addPreservedOriginal(Args& args);
   bool processReplacement(Args& args);
   void processReplacementRecursive(Args& args, const pxr::UsdPrim& prim, bool isRoot = false);
 
   Categorizer processCategoryFlags(const pxr::UsdPrim& prim);
+
+  // Meshes on demand (rtx.usd.loadMeshesOnDemand). The walk only stores an unread bucket for a mesh replacement.
+  // The first lookup of it queues a MeshRead, a reader thread fills it in, and the render thread exchanges the bucket.
+  struct MeshRead {
+    XXH64_hash_t hash;
+    std::string prim;
+    high_resolution_clock::time_point wantedAt;
+    // The bucket the table holds until the mesh is read. Render thread only.
+    std::shared_ptr<const ReplacementBucket> shown;
+    // Set by the render thread when it no longer waits for the result.
+    std::atomic<bool> isDropped { false };
+
+    // Set by the reader thread after it wrote the fields below.
+    std::atomic<bool> isDone { false };
+    bool isUsable = false;
+    std::vector<AssetReplacement> replacements;
+    // Color textures that were still loading. The mesh would show without them for a moment.
+    std::vector<Rc<ManagedTexture>> loadingTextures;
+    MeshTotals totals;
+    float readMs = 0.f;
+    high_resolution_clock::time_point doneAt;
+  };
+
+  bool deferMesh(Args& args, XXH64_hash_t hash);
+  void queueMeshRead(XXH64_hash_t hash, const std::shared_ptr<const ReplacementBucket>& bucket, high_resolution_clock::time_point wantedAt);
+  void meshReaderEntry();
+  void readMesh(MeshRead& read);
+  void publishMeshReads();
+  void restartMeshReads();
+  void stopMeshReaders();
+  std::string getLogName() const;
+
+  // The device of the last load. Not an Rc, because the device owns this mod. The readers are joined before it goes away.
+  DxvkDevice* m_device = nullptr;
+
+  // Render thread only.
+  std::vector<std::shared_ptr<MeshRead>> m_meshReads;
+  std::vector<dxvk::thread> m_meshReaders;
+
+  // What was read since the last summary line. Render thread only.
+  struct ReadSummary {
+    MeshTotals totals;
+    float readMs = 0.f;
+    float longestWaitMs = 0.f;
+    high_resolution_clock::time_point startedAt;
+  };
+  ReadSummary m_readSummary;
+  high_resolution_clock::time_point m_lastReadSummary;
+
+  dxvk::mutex m_readQueueMutex;
+  dxvk::condition_variable m_readQueueCondition;
+  std::deque<std::shared_ptr<MeshRead>> m_readQueue;
+  bool m_stopReaders = false;
+
+  // Held shared while a mesh is read on demand and exclusively while a stage or the live table changes.
+  // One lock for all mods, because their stages can share layers.
+  inline static std::shared_mutex s_stageMutex;
+
+  // Two readers that find the same texture missing would load it twice.
+  mutable std::mutex m_textureMutex;
 
   // Returns next hash value compatible with geometry and drawcall hashing
   XXH64_hash_t getNextGeomHash() {
@@ -210,12 +290,6 @@ private:
   }
 
   void publishMeshReplacement(Args& args, XXH64_hash_t hash, std::vector<AssetReplacement>& replacementVec);
-
-  // DxvkBarrierSet is per-context, so nothing else orders this copy against the render
-  // thread's later use of the buffer; rebuildWorkerEntry waits on it before publishing.
-  // Any one upload from the batch suffices: the worker's copies share one command list
-  // and one submit, so one resource's fence covers the whole flush.
-  Rc<DxvkBuffer> m_lastDeviceLocalUpload;
 
   // m_rebuildInFlight gates spawning a new worker; m_rebuildReady's release/acquire
   // pair is what publishes m_pending to the render thread.
@@ -491,8 +565,9 @@ void classifyChangedPath(const pxr::SdfPath& path, bool isResync, const pxr::Usd
 
   // "/" or "/RootNode" itself resyncing means the mod's whole tree was just added,
   // removed, or otherwise restructured (e.g. a sublayer add/remove) - unattributable to
-  // any one section, so treat it as touching everything.
-  if (isResync && (primPath == pxr::SdfPath::AbsoluteRootPath() || primPath == kRootNode)) {
+  // any one section, so treat it as touching everything. The absolute root's prim path is
+  // empty, so "/" is tested on the path itself.
+  if (isResync && (path.IsAbsoluteRootPath() || primPath == kRootNode)) {
     rebuildAllMeshes = rebuildAllMats = rebuildAllLights = true;
     return;
   }
@@ -661,8 +736,8 @@ Rc<ManagedTexture> UsdMod::Impl::getTexture(const Args& args, const pxr::UsdPrim
 
     auto assetData = AssetDataManager::get().findAsset(resolvedTexturePath);
     if (assetData != nullptr) {
-      auto device = args.context->getDevice();
-      auto& textureManager = device->getCommon()->getTextureManager();
+      auto& textureManager = args.device->getCommon()->getTextureManager();
+      std::lock_guard<std::mutex> lock(m_textureMutex);
       return textureManager.preloadTextureAsset(assetData, colorSpace, forcePreload);
     } else if (RtxOptions::Automation::suppressAssetLoadingErrors()) {
       Logger::warn(str::format("Texture ", resolvedTexturePath, " asset data cannot be found or corrupted."));
@@ -772,14 +847,31 @@ std::pair<XXH64_hash_t, std::shared_ptr<MaterialData>> UsdMod::Impl::processMate
 void UsdMod::Impl::processPrim(Args& args, const pxr::UsdPrim& prim) {
   ScopedCpuProfileZone();
 
-  const XXH64_hash_t usdOriginHash = getStrongestOpinionatedPathHash(prim);
-
-  std::shared_ptr<MeshReplacement> pTemp;
-  if (!args.target->getGeometry(usdOriginHash, pTemp)) {
-    // First time seeing this mesh, then process it.
-    if (!processMesh(prim, args)) {
-      return;
+  // The prims whose hashes the geometry is stored under: the subsets, or the mesh itself if it has none.
+  std::vector<pxr::UsdPrim> geomSubsets;
+  auto children = prim.GetFilteredChildren(pxr::UsdPrimIsActive);
+  for (auto child : children) {
+    if (child.IsA<pxr::UsdGeomSubset>()) {
+      geomSubsets.emplace_back(child);
     }
+  }
+  std::vector<XXH64_hash_t> originHashes;
+  if (geomSubsets.empty()) {
+    originHashes.push_back(getStrongestOpinionatedPathHash(prim));
+  } else {
+    for (const pxr::UsdPrim& subset : geomSubsets) {
+      originHashes.push_back(getStrongestOpinionatedPathHash(subset));
+    }
+  }
+
+  const bool isKnown = std::all_of(originHashes.begin(), originHashes.end(), [&args](XXH64_hash_t originHash) {
+    std::shared_ptr<MeshReplacement> pTemp;
+    return args.target->getGeometry(originHash, pTemp);
+  });
+  // First time seeing this mesh, then process it.
+  if (!isKnown && !processMesh(prim, args)) {
+    args.meshFailed = true;
+    return;
   }
 
   const auto [materialPathHash, materialData] = processMaterialUser(args, prim);
@@ -789,34 +881,25 @@ void UsdMod::Impl::processPrim(Args& args, const pxr::UsdPrim& prim) {
   const auto& replacementToObjectAsArray = reinterpret_cast<const float(&)[4][4]>(localToRoot);
   const Matrix4 replacementToObject(replacementToObjectAsArray);
 
-  std::vector<pxr::UsdGeomSubset> geomSubsets;
-  auto children = prim.GetFilteredChildren(pxr::UsdPrimIsActive);
-  for (auto child : children) {
-    if (child.IsA<pxr::UsdGeomSubset>()) {
-      geomSubsets.emplace_back(child);
-    }
-  }
-
   Categorizer categoryFlags = processCategoryFlags(prim);
 
   std::optional<RtxParticleSystemDesc> particleSystem = processParticleSystem(args, prim);
 
   if (geomSubsets.empty()) {
     std::shared_ptr<MeshReplacement> pGeometryData;
-    if (args.target->getGeometry(usdOriginHash, pGeometryData)) {
+    if (args.target->getGeometry(originHashes[0], pGeometryData)) {
       AssetReplacement newReplacementMesh(prim.GetPrimPath().GetString(), std::move(pGeometryData), materialData, categoryFlags, replacementToObject);
       newReplacementMesh.materialPathHash = materialPathHash;
       newReplacementMesh.particleSystem = particleSystem;
       args.meshes.push_back(newReplacementMesh);
     }
   } else {
-    for (auto subset : geomSubsets) {
-      const XXH64_hash_t usdChildOriginHash = getStrongestOpinionatedPathHash(subset.GetPrim());
+    for (size_t i = 0; i < geomSubsets.size(); ++i) {
       std::shared_ptr<MeshReplacement> childGeometryData;
-      if (args.target->getGeometry(usdChildOriginHash, childGeometryData)) {
+      if (args.target->getGeometry(originHashes[i], childGeometryData)) {
         AssetReplacement newReplacementMesh(prim.GetPrimPath().GetString(), std::move(childGeometryData), materialData, categoryFlags, replacementToObject);
         newReplacementMesh.materialPathHash = materialPathHash;
-        auto [subsetMaterialPathHash, mat] = processMaterialUser(args, subset.GetPrim());
+        auto [subsetMaterialPathHash, mat] = processMaterialUser(args, geomSubsets[i]);
         if (mat) {
           newReplacementMesh.materialData = std::move(mat);
           newReplacementMesh.materialPathHash = subsetMaterialPathHash;
@@ -863,6 +946,12 @@ void UsdMod::Impl::processLight(Args& args, const pxr::UsdPrim& lightPrim, const
 
   std::optional<LightData> lightData = LightData::tryCreate(lightPrim, isTransformDefined ? &lightTransform : nullptr, isRoot, isParentTransformDefined);
   if (lightData.has_value()) {
+    // Note: Gobo textures resolve and load like material textures, and are fully loaded like the dome light texture.
+    const pxr::TfToken& goboFileToken = LightData::getGoboFileToken();
+    if (lightPrim.HasAttribute(goboFileToken)) {
+      lightData->setGoboTexture(TextureRef(getTexture(args, lightPrim, goboFileToken, true)));
+    }
+
     if (isRoot && args.meshes.size() == 1) {
       // Already created an empty replacement to indicate the root needs to be kept,
       // but since we have actual override data for it, need to remove that placeholder.
@@ -1346,9 +1435,7 @@ bool explicitlyNoReferences(const pxr::UsdPrim& prim) {
   return false;
 }
 
-bool UsdMod::Impl::processReplacement(Args& args) {
-  ScopedCpuProfileZone();
-  
+void UsdMod::Impl::addPreservedOriginal(Args& args) {
   // Want the original draw call to occupy the first index in the replacements vector, so that the indices of the
   // asset replacements line up with the indices of the Entities being drawn.
   if (preserveGameObject(args.rootPrim)) {
@@ -1363,7 +1450,20 @@ bool UsdMod::Impl::processReplacement(Args& args) {
     std::optional<RtxParticleSystemDesc> particleSystem = processParticleSystem(args, componentPrim);
     args.meshes[0].particleSystem = particleSystem;
   }
+}
+
+bool UsdMod::Impl::processReplacement(Args& args) {
+  ScopedCpuProfileZone();
+
+  addPreservedOriginal(args);
   processReplacementRecursive(args, args.rootPrim, true);
+
+  // The lights of a mesh replacement only show together with a mesh. Without any, leave the original draw alone.
+  if (args.meshFailed && getLightHash(args.rootPrim) == 0 && std::none_of(args.meshes.begin(), args.meshes.end(), [](const AssetReplacement& replacement) {
+        return replacement.includeOriginal || replacement.type == AssetReplacement::eMesh;
+      })) {
+    return false;
+  }
 
   // construct a map of the usdpathHash to the index within the replacements vector.
   // This is used to let graphs reference the runtime instances that are created from specific prims.
@@ -1418,6 +1518,7 @@ void UsdMod::Impl::load(const Rc<DxvkContext>& context) {
     return;
   }
   m_owner.setProgress(ProgressState::OpeningUSD);
+  m_device = context->getDevice().ptr();
 
   const std::string replacementsUsdPath(m_owner.m_filePath.string());
   if (!openStage(replacementsUsdPath)) {
@@ -1452,6 +1553,7 @@ void UsdMod::Impl::unload() {
     m_rebuildReady.store(false, std::memory_order_release);
     m_rebuildAborted.store(false, std::memory_order_release);
     m_pending.clear();
+    stopMeshReaders();
 
     // Drop the long-lived stage and unsubscribe before the listener is gone;
     // a TfNotice firing into a freed listener would crash.
@@ -1496,6 +1598,7 @@ void UsdMod::Impl::reloadStage() {
   // Reload re-composes the stage from disk. Notices fire synchronously on
   // this thread before Reload returns, so by the time we walk prims, the
   // stage already reflects the saved file.
+  std::unique_lock<std::shared_mutex> lock(s_stageMutex);
   m_stage->Reload();
 }
 
@@ -1725,13 +1828,6 @@ void UsdMod::Impl::rebuildWorkerEntry(Rc<DxvkDevice> device, bool isInitialLoad,
     // The worker's own cmdlist — nothing else ever submits it.
     ctx->flushCommandList();
 
-    // Flushing only submits; block here (worker thread, not render thread) until the GPU
-    // copy actually completes.
-    if (m_lastDeviceLocalUpload.ptr() != nullptr) {
-      device->waitForResource(m_lastDeviceLocalUpload, DxvkAccess::Write);
-      m_lastDeviceLocalUpload = nullptr;
-    }
-
     // Release-store on m_rebuildReady pairs with the acquire-load in applyPendingRebuild.
     m_pending.status        = std::move(pendingStatus);
     m_pending.replacements  = std::move(scratch);
@@ -1751,6 +1847,8 @@ void UsdMod::Impl::rebuildWorkerEntry(Rc<DxvkDevice> device, bool isInitialLoad,
 
 bool UsdMod::Impl::applyPendingRebuild(const Rc<DxvkContext>& context, AssetChanges& changes) {
   ScopedCpuProfileZone();
+
+  publishMeshReads();
 
   // Worker threw (see rebuildWorkerEntry's catch): join it, drop any partial
   // state, and re-arm so a later save can retry — without touching the live table.
@@ -1791,9 +1889,14 @@ bool UsdMod::Impl::applyPendingRebuild(const Rc<DxvkContext>& context, AssetChan
   // dirty hashes not in the scratch (deleted prims) are erased from the live table,
   // and unchanged entries are untouched so RIs that hold a shared_ptr<ReplacementBucket>
   // remain valid. GPU resources (Rc<DxvkBuffer>) survive until in-flight commands complete.
-  m_owner.m_replacements->mergeFrom(
-      std::move(*m_pending.replacements),
-      m_pending.changes);
+  {
+    // A reader looks up what it just stored in the live table.
+    std::unique_lock<std::shared_mutex> lock(s_stageMutex);
+    m_owner.m_replacements->mergeFrom(
+        std::move(*m_pending.replacements),
+        m_pending.changes);
+  }
+  restartMeshReads();
 
   m_owner.m_status = std::move(m_pending.status);
 
@@ -1876,6 +1979,7 @@ void UsdMod::Impl::onDestroy() {
   m_rebuildReady.store(false, std::memory_order_release);
   m_rebuildAborted.store(false, std::memory_order_release);
   m_pending.clear();
+  stopMeshReaders();
 }
 
 UsdMod::Impl::~Impl() {
@@ -1884,6 +1988,7 @@ UsdMod::Impl::~Impl() {
   if (m_rebuildThread.joinable()) {
     m_rebuildThread.join();
   }
+  stopMeshReaders();
   // Must unsubscribe before Impl is freed: onDestroy() only does this when the
   // mod was in Loaded state, but teardown paths skip unload(). A notice firing
   // into a dangling m_impl reference after this would crash.
@@ -1911,6 +2016,7 @@ bool UsdMod::Impl::processUSD(const Rc<DxvkContext>& context, AssetReplacements&
   }
 
   pxr::UsdStageRefPtr stage = m_stage;
+  const Rc<DxvkDevice> device = context->getDevice();
 
   std::filesystem::path modBaseDirectory = std::filesystem::path(replacementsUsdPath).remove_filename();
 
@@ -1966,7 +2072,7 @@ bool UsdMod::Impl::processUSD(const Rc<DxvkContext>& context, AssetReplacements&
     std::uint32_t currentMaterialCount{ 0U };
     std::vector<AssetReplacement> placeholder;
 
-    Args args = {context, xformCache, materialRoot, placeholder};
+    Args args = {device, xformCache, materialRoot, placeholder};
     args.target = &target;
 
     for (pxr::UsdPrim materialPrim : children) {
@@ -1996,6 +2102,11 @@ bool UsdMod::Impl::processUSD(const Rc<DxvkContext>& context, AssetReplacements&
   // Process Meshes
 
   setProgress(ProgressState::ProcessingMeshes, 0);
+  // With asyncAssetLoading off a load has to be complete when it returns.
+  const bool onDemand = UsdMod::loadMeshesOnDemand() && RtxOptions::asyncAssetLoading();
+  uint32_t numDeferredMeshes = 0;
+  MeshTotals meshTotals;
+  const auto meshStart = dxvk::high_resolution_clock::now();
 
   fast_unordered_cache<uint32_t> variantCounts;
   pxr::UsdPrim meshes = stage->GetPrimAtPath(pxr::SdfPath("/RootNode/meshes"));
@@ -2017,14 +2128,19 @@ bool UsdMod::Impl::processUSD(const Rc<DxvkContext>& context, AssetReplacements&
 
       if (hash != 0) {
         std::vector<AssetReplacement> replacementVec;
-        Args args = {context, xformCache, child, replacementVec};
+        Args args = {device, xformCache, child, replacementVec};
         args.target = &target;
 
-        if (processReplacement(args)) {
+        // A mesh that is on screen already is read again right here on a reload, so that it does not disappear meanwhile.
+        if (onDemand && !m_owner.m_replacements->isMeshRead(hash) && deferMesh(args, hash)) {
+          variantCounts[hash]++;
+          ++numDeferredMeshes;
+        } else if (processReplacement(args)) {
           variantCounts[hash]++;
 
           publishMeshReplacement(args, hash, replacementVec);
         }
+        meshTotals += args.totals;
       }
 
       // Note: Update the state progress only every 16 meshes to reduce the number of atomic writes.
@@ -2032,6 +2148,16 @@ bool UsdMod::Impl::processUSD(const Rc<DxvkContext>& context, AssetReplacements&
         setProgress(ProgressState::ProcessingMeshes, currentMeshCount);
       }
     }
+  }
+
+  if (numDeferredMeshes != 0 && m_pending.isInitialLoad) {
+    Logger::info(str::format("[ModMeshes] ", getLogName(), ": ", numDeferredMeshes, " meshes known, read when first drawn"));
+  }
+  if (meshTotals.meshes != 0) {
+    const auto meshMs = std::chrono::duration_cast<std::chrono::milliseconds>(dxvk::high_resolution_clock::now() - meshStart).count();
+    Logger::info(str::format("[ModMeshes] ", getLogName(), ": ",
+                             meshTotals.meshes, " meshes with ", meshTotals.triangles, " triangles read in ", meshMs, " ms, ",
+                             meshTotals.bytes >> 20, " MB in system memory"));
   }
 
   // Process Secret Meshes
@@ -2067,7 +2193,7 @@ bool UsdMod::Impl::processUSD(const Rc<DxvkContext>& context, AssetReplacements&
         auto variantHash = hash + secretReplacement.variantId;
         std::vector<AssetReplacement> replacementVec;
 
-        Args args = {context, xformCache, rootPrim, replacementVec};
+        Args args = {device, xformCache, rootPrim, replacementVec};
         args.target = &target;
 
         if (processReplacement(args)) {
@@ -2100,7 +2226,7 @@ bool UsdMod::Impl::processUSD(const Rc<DxvkContext>& context, AssetReplacements&
 
       if (hash != 0) {
         std::vector<AssetReplacement> replacementVec;
-        Args args = {context, xformCache, child, replacementVec};
+        Args args = {device, xformCache, child, replacementVec};
         args.target = &target;
 
         if (processReplacement(args)) {
@@ -2130,6 +2256,249 @@ void UsdMod::Impl::publishMeshReplacement(Args& args, XXH64_hash_t hash, std::ve
   // into the live table by applyPendingRebuild on the render thread, so there is
   // no command-list synchronisation needed here.
   args.target->set<AssetReplacement::eMesh>(hash, std::move(replacementVec));
+}
+
+namespace {
+// Finds the meshes and mesh subsets processReplacementRecursive would read.
+void findGeometryPrims(const pxr::UsdPrim& prim, std::vector<pxr::UsdPrim>& geometryPrims) {
+  if (prim.IsA<pxr::UsdGeomMesh>() || prim.IsA<pxr::UsdGeomSubset>()) {
+    geometryPrims.push_back(prim);
+  } else if (prim.IsA<pxr::UsdGeomPointInstancer>()) {
+    pxr::SdfPathVector prototypes;
+    pxr::UsdGeomPointInstancer(prim).GetPrototypesRel().GetForwardedTargets(&prototypes);
+    for (const pxr::SdfPath& path : prototypes) {
+      if (const pxr::UsdPrim prototype = prim.GetStage()->GetPrimAtPath(path)) {
+        findGeometryPrims(prototype, geometryPrims);
+      }
+    }
+    return;
+  }
+
+  for (const pxr::UsdPrim& child : prim.GetFilteredChildren(pxr::UsdPrimIsActive)) {
+    findGeometryPrims(child, geometryPrims);
+  }
+}
+}  // namespace
+
+// Stores a mesh replacement as an unread bucket. Returns false if it has no geometry, so there is nothing to put off.
+bool UsdMod::Impl::deferMesh(Args& args, XXH64_hash_t hash) {
+  std::vector<pxr::UsdPrim> geometryPrims;
+  findGeometryPrims(args.rootPrim, geometryPrims);
+  if (geometryPrims.empty()) {
+    return false;
+  }
+
+  auto bucket = std::make_shared<ReplacementBucket>();
+  bucket->unreadPrim = args.rootPrim.GetPath().GetString();
+
+  // A material that is named after a hash replaces the game's material of that hash too, so it cannot wait for the mesh.
+  static const std::string& kMaterialPrefix = lss::prefix::mat;
+  for (const pxr::UsdPrim& prim : geometryPrims) {
+    const pxr::UsdShadeMaterial material = pxr::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial();
+    if (material && getNamedHash(material.GetPrim().GetName().GetString(), kMaterialPrefix.c_str(), kMaterialPrefix.size()) != 0) {
+      bucket->unreadMaterials.push_back(processMaterial(args, material.GetPrim()).first);
+    }
+  }
+
+  addPreservedOriginal(args);
+  bucket->replacements = std::move(args.meshes);
+  args.target->setMesh(hash, std::move(bucket));
+  return true;
+}
+
+std::string UsdMod::Impl::getLogName() const {
+  return m_owner.m_filePath.parent_path().filename().string();
+}
+
+void UsdMod::Impl::requestMesh(XXH64_hash_t hash, const std::shared_ptr<const ReplacementBucket>& bucket) {
+  if (!isShuttingDown()) {
+    queueMeshRead(hash, bucket, high_resolution_clock::now());
+  }
+}
+
+void UsdMod::Impl::queueMeshRead(XXH64_hash_t hash, const std::shared_ptr<const ReplacementBucket>& bucket, high_resolution_clock::time_point wantedAt) {
+  auto read = std::make_shared<MeshRead>();
+  read->hash = hash;
+  read->prim = bucket->unreadPrim;
+  read->wantedAt = wantedAt;
+  read->shown = bucket;
+  m_meshReads.push_back(read);
+
+  if (m_meshReaders.empty()) {
+    // A new place can ask for a hundred meshes at once. Most of the processor is left to the game.
+    const uint32_t numReaders = std::clamp(dxvk::thread::hardware_concurrency() / 4, 2u, 6u);
+    for (uint32_t i = 0; i < numReaders; ++i) {
+      m_meshReaders.emplace_back([this]() { meshReaderEntry(); });
+    }
+  }
+
+  {
+    std::lock_guard<dxvk::mutex> lock(m_readQueueMutex);
+    m_readQueue.push_back(std::move(read));
+  }
+  m_readQueueCondition.notify_one();
+}
+
+void UsdMod::Impl::meshReaderEntry() {
+  env::setThreadName("rtx-usd-mesh-read");
+
+  while (true) {
+    std::shared_ptr<MeshRead> read;
+    {
+      std::unique_lock<dxvk::mutex> lock(m_readQueueMutex);
+      m_readQueueCondition.wait(lock, [this]() { return m_stopReaders || !m_readQueue.empty(); });
+      if (m_stopReaders) {
+        return;
+      }
+      read = std::move(m_readQueue.front());
+      m_readQueue.pop_front();
+    }
+    if (!read->isDropped.load(std::memory_order_acquire)) {
+      readMesh(*read);
+      read->isDone.store(true, std::memory_order_release);
+    }
+  }
+}
+
+void UsdMod::Impl::readMesh(MeshRead& read) {
+  ScopedCpuProfileZone();
+  std::shared_lock<std::shared_mutex> lock(s_stageMutex);
+  const auto start = high_resolution_clock::now();
+
+  // An exception must only cost this one mesh. It then shows the original draw.
+  const auto logFailure = [&read](const std::string& reason) {
+    Logger::err(str::format("Mesh replacement could not be read: ", read.prim, ". ", reason));
+  };
+  try {
+    pxr::UsdPrim prim = m_stage->GetPrimAtPath(pxr::SdfPath(read.prim));
+    if (prim.IsValid()) {
+      pxr::UsdGeomXformCache xformCache;
+      Args args = {m_device, xformCache, prim, read.replacements};
+      // Straight into the live table, which shares geometry and materials between the meshes.
+      args.target = m_owner.m_replacements.get();
+      read.isUsable = processReplacement(args);
+      read.totals = args.totals;
+    }
+  } catch (const DxvkError& e) {
+    logFailure(e.message());
+  } catch (const std::exception& e) {
+    logFailure(e.what());
+  } catch (...) {
+    logFailure("Unknown exception.");
+  }
+
+  for (const AssetReplacement& replacement : read.replacements) {
+    if (replacement.materialData != nullptr && replacement.materialData->getType() == MaterialDataType::Opaque) {
+      const Rc<ManagedTexture>& texture = replacement.materialData->getOpaqueMaterialData().getAlbedoOpacityTexture().getManagedTexture();
+      if (texture != nullptr && texture->m_state == ManagedTexture::State::kQueuedForUpload) {
+        read.loadingTextures.push_back(texture);
+      }
+    }
+  }
+  read.doneAt = high_resolution_clock::now();
+  read.readMs = std::chrono::duration<float, std::milli>(read.doneAt - start).count();
+}
+
+// Exchanges the buckets of the meshes that have been read. Only the draws that use such a bucket notice, so unlike a
+// hot reload this costs nothing for the rest of the scene.
+void UsdMod::Impl::publishMeshReads() {
+  if (m_meshReads.empty() && m_readSummary.totals.meshes == 0) {
+    return;
+  }
+
+  constexpr float kMaxTextureWaitMs = 1000.f;
+  constexpr float kSummaryIntervalMs = 10000.f;
+  const auto now = high_resolution_clock::now();
+  const auto msSince = [&now](high_resolution_clock::time_point time) {
+    return std::chrono::duration<float, std::milli>(now - time).count();
+  };
+
+  // Returns true once nothing is left to do for the mesh.
+  const auto publish = [&](MeshRead& read) {
+    // A reload replaced or removed the bucket. The next draw asks for the new one.
+    if (read.shown->stale.load(std::memory_order_acquire)) {
+      read.isDropped.store(true, std::memory_order_release);
+      return true;
+    }
+
+    if (read.isDone.load(std::memory_order_acquire)) {
+      const bool isTextureLoading = std::any_of(read.loadingTextures.begin(), read.loadingTextures.end(), [](const Rc<ManagedTexture>& texture) {
+        return texture->m_state == ManagedTexture::State::kQueuedForUpload;
+      });
+      if (isTextureLoading && msSince(read.doneAt) < kMaxTextureWaitMs) {
+        return false;
+      }
+
+      std::shared_ptr<ReplacementBucket> bucket;
+      if (read.isUsable) {
+        bucket = std::make_shared<ReplacementBucket>();
+        bucket->replacements = std::move(read.replacements);
+      }
+      // Without a bucket the next weaker mod or the original draw takes over.
+      m_owner.m_replacements->exchangeMesh(read.hash, read.shown.get(), std::move(bucket));
+
+      if (m_readSummary.totals.meshes == 0) {
+        m_readSummary.startedAt = now;
+      }
+      m_readSummary.totals += read.totals;
+      m_readSummary.readMs += read.readMs;
+      m_readSummary.longestWaitMs = std::max(m_readSummary.longestWaitMs, msSince(read.wantedAt));
+      return true;
+    }
+
+    // An unread bucket holds nothing but the original draw, if anything.
+    if (read.shown->replacements.empty() && msSince(read.wantedAt) >= UsdMod::loadMeshesOnDemandTimeLimit() * 1000.f) {
+      auto original = std::make_shared<ReplacementBucket>();
+      original->replacements.emplace_back(read.prim + "/mesh");
+      original->replacements[0].includeOriginal = true;
+      original->unreadPrim = read.prim;
+      original->unreadMaterials = read.shown->unreadMaterials;
+      original->isRequested = true;
+      m_owner.m_replacements->exchangeMesh(read.hash, read.shown.get(), original);
+      read.shown = std::move(original);
+    }
+    return false;
+  };
+
+  m_meshReads.erase(std::remove_if(m_meshReads.begin(), m_meshReads.end(), [&](const std::shared_ptr<MeshRead>& read) {
+    return publish(*read);
+  }), m_meshReads.end());
+
+  if (m_readSummary.totals.meshes != 0 && msSince(m_lastReadSummary) >= kSummaryIntervalMs &&
+      (m_meshReads.empty() || msSince(m_readSummary.startedAt) >= kSummaryIntervalMs)) {
+    Logger::info(str::format("[ModMeshes] ", getLogName(), ": ", m_readSummary.totals.meshes, " meshes with ", m_readSummary.totals.triangles,
+                             " triangles read when first drawn, ", static_cast<uint32_t>(m_readSummary.readMs), " ms of reading, longest wait ",
+                             static_cast<uint32_t>(m_readSummary.longestWaitMs), " ms, ", m_owner.m_replacements->getGeometryBytes() >> 20,
+                             " MB in system memory, ", m_meshReads.size(), " waiting"));
+    m_readSummary = ReadSummary{};
+    m_lastReadSummary = now;
+  }
+}
+
+// Reads the waiting meshes once more after a reload. What was read before it may hold replaced materials or geometry.
+void UsdMod::Impl::restartMeshReads() {
+  for (const std::shared_ptr<MeshRead>& read : std::exchange(m_meshReads, {})) {
+    read->isDropped.store(true, std::memory_order_release);
+    if (!read->shown->stale.load(std::memory_order_acquire)) {
+      queueMeshRead(read->hash, read->shown, read->wantedAt);
+    }
+  }
+}
+
+void UsdMod::Impl::stopMeshReaders() {
+  {
+    std::lock_guard<dxvk::mutex> lock(m_readQueueMutex);
+    m_stopReaders = true;
+    m_readQueue.clear();
+  }
+  m_readQueueCondition.notify_all();
+  for (dxvk::thread& reader : m_meshReaders) {
+    reader.join();
+  }
+  m_meshReaders.clear();
+  m_stopReaders = false;
+  m_meshReads.clear();
+  m_readSummary = ReadSummary{};
 }
 
 void UsdMod::Impl::TEMP_parseSecretReplacementVariants(AssetReplacements& target, const fast_unordered_cache<uint32_t>& variantCounts) {
@@ -2335,40 +2704,22 @@ bool UsdMod::Impl::processMesh(const pxr::UsdPrim& prim, Args& args) {
 
   const size_t vertexDataSize = processedMesh->GetNumVertices() * processedMesh->GetVertexStride();
 
-  // Allocate the instance buffer and copy its contents from host to device memory
+  // The vertices and indices stay in system memory. SceneManager copies them to video memory while the mesh is drawn.
   DxvkBufferCreateInfo info;
   info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
   info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
   info.access = VK_ACCESS_TRANSFER_WRITE_BIT;
   info.size = dxvk::align(vertexDataSize, CACHE_LINE_SIZE);
 
-  // Check if the mesh has weights
-  bool isDynamicMesh = false;
-  for (const auto& element : processedMesh->GetVertexDecl()) {
-    isDynamicMesh |= element.attribute == lss::UsdMeshImporter::BlendWeights;
-    if (isDynamicMesh)
-      break;
-  }
-
   // Buffer contains:
   // |---POSITIONS---|---NORMALS---|---UVS---| ... (VERTEX DATA INTERLEAVED)
-  Rc<DxvkBuffer> vertexBuffer_staging = args.context->getDevice()->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh Staging Buffer");
-  memcpy(vertexBuffer_staging->mapPtr(0), processedMesh->GetVertexData().data(), vertexDataSize);
-
-  // Dynamic meshes should have their vertex data in device memory, static meshes should reside in host memory and allow geometry streaming to handle host/device memory management
-  Rc<DxvkBuffer> vertexBuffer;
-  if (isDynamicMesh) {
-    vertexBuffer = args.context->getDevice()->createBuffer(
-        info,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-        DxvkMemoryStats::Category::RTXReplacementGeometry, prim.GetName().GetString().c_str());
-    args.context->copyBuffer(vertexBuffer, 0, vertexBuffer_staging, 0, vertexDataSize);
-    m_lastDeviceLocalUpload = vertexBuffer;
-  } else {
-    vertexBuffer = vertexBuffer_staging;
-  }
+  Rc<DxvkBuffer> vertexBuffer = args.device->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh Staging Buffer");
+  memcpy(vertexBuffer->mapPtr(0), processedMesh->GetVertexData().data(), vertexDataSize);
+  geometryData.sharedVertexCopy = std::make_shared<std::weak_ptr<const Rc<DxvkBuffer>>>();
 
   const DxvkBufferSlice& vertexSlice = DxvkBufferSlice(vertexBuffer);
+  ++args.totals.meshes;
+  args.totals.bytes += info.size;
 
   for (const auto& element : processedMesh->GetVertexDecl()) {
     switch (element.attribute) {
@@ -2423,26 +2774,17 @@ bool UsdMod::Impl::processMesh(const pxr::UsdPrim& prim, Args& args) {
     XXH64_hash_t usdOriginHash = getStrongestOpinionatedPathHash(submesh.prim);
     std::shared_ptr<MeshReplacement> childGeometryData;
     if (!args.target->getGeometry(usdOriginHash, childGeometryData)) {
-      const auto newReplacement = args.target->storeGeometry(usdOriginHash, MeshReplacement(replacement));
-      RasterGeometry& newGeomData = newReplacement->data;
+      MeshReplacement newReplacement(replacement);
+      RasterGeometry& newGeomData = newReplacement.data;
 
       const size_t indexDataSize = submesh.GetNumIndices() * sizeof(uint32_t);
       info.size = dxvk::align(indexDataSize, CACHE_LINE_SIZE);
 
       // Buffer contains: indices
-      Rc<DxvkBuffer> indexBuffer_staging = args.context->getDevice()->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh index buffer staging");
-      memcpy(indexBuffer_staging->mapPtr(0), submesh.indexBuffer.data(), indexDataSize);
-      Rc<DxvkBuffer> indexBuffer;
-      if (isDynamicMesh) {
-        indexBuffer = args.context->getDevice()->createBuffer(
-          info,
-          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-          DxvkMemoryStats::Category::RTXReplacementGeometry, submesh.prim.GetName().GetString().c_str());
-        args.context->copyBuffer(indexBuffer, 0, indexBuffer_staging, 0, indexDataSize);
-        m_lastDeviceLocalUpload = indexBuffer;
-      } else {
-        indexBuffer = indexBuffer_staging;
-      }
+      Rc<DxvkBuffer> indexBuffer = args.device->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh index buffer staging");
+      memcpy(indexBuffer->mapPtr(0), submesh.indexBuffer.data(), indexDataSize);
+      args.totals.triangles += submesh.GetNumIndices() / 3;
+      args.totals.bytes += info.size;
 
       const DxvkBufferSlice& indexSlice = DxvkBufferSlice(indexBuffer);
       newGeomData.indexBuffer = RasterBuffer(indexSlice, 0, sizeof(uint32_t), VK_INDEX_TYPE_UINT32);
@@ -2450,6 +2792,8 @@ bool UsdMod::Impl::processMesh(const pxr::UsdPrim& prim, Args& args) {
       // Set these as hashed so that the geometryData acts like it's static.
       newGeomData.hashes[HashComponents::Indices] = newGeomData.hashes[HashComponents::VertexPosition] = getNextGeomHash();
       newGeomData.hashes.precombine();
+      // Stored last, because another reader may use it from then on.
+      args.target->storeGeometry(usdOriginHash, std::move(newReplacement));
     }
   }
 
@@ -2549,6 +2893,10 @@ bool UsdMod::checkForChanges(const Rc<DxvkContext>& context) {
 
 bool UsdMod::applyPendingRebuild(const Rc<DxvkContext>& context, AssetChanges& changes) {
   return m_impl->applyPendingRebuild(context, changes);
+}
+
+void UsdMod::requestMesh(XXH64_hash_t hash, const std::shared_ptr<const ReplacementBucket>& bucket) {
+  m_impl->requestMesh(hash, bucket);
 }
 
 struct UsdModTypeInfo final : public ModTypeInfo {

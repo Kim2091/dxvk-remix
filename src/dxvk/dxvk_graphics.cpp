@@ -3,6 +3,7 @@
 #include "../util/util_time.h"
 
 #include "dxvk_device.h"
+#include "dxvk_frame_time.h"
 #include "dxvk_graphics.h"
 #include "dxvk_pipemanager.h"
 #include "dxvk_spec_const.h"
@@ -26,8 +27,17 @@ namespace dxvk {
       pipeMgr->m_device->options().maxNumDynamicUniformBuffers,
       pipeMgr->m_device->options().maxNumDynamicStorageBuffers);
     
+    // A bindless shader in any stage adds the global bindless sets after the pipeline's own set.
+    std::vector<VkDescriptorSetLayout> extraLayouts;
+    for (const Rc<DxvkShader>* shader : { &m_shaders.vs, &m_shaders.tcs, &m_shaders.tes, &m_shaders.gs, &m_shaders.fs }) {
+      if (*shader != nullptr && !(*shader)->shaderOptions().extraLayouts.empty()) {
+        extraLayouts = (*shader)->shaderOptions().extraLayouts;
+        break;
+      }
+    }
+
     m_layout = new DxvkPipelineLayout(m_vkd,
-      m_slotMapping, VK_PIPELINE_BIND_POINT_GRAPHICS);
+      m_slotMapping, VK_PIPELINE_BIND_POINT_GRAPHICS, extraLayouts);
     
     m_vsIn  = m_shaders.vs != nullptr ? m_shaders.vs->interfaceSlots().inputSlots  : 0;
     m_fsOut = m_shaders.fs != nullptr ? m_shaders.fs->interfaceSlots().outputSlots : 0;
@@ -69,7 +79,10 @@ namespace dxvk {
     // The handle is read under the lock because another thread's createInstance can reallocate the instance list.
     VkPipeline pipeline = VK_NULL_HANDLE;
 
-    { std::lock_guard<sync::Spinlock> lock(m_mutex);
+    // It also holds the lock while it builds an instance.
+    perf::lockAndBook(m_mutex, perf::Spent::Shaders);
+
+    { std::lock_guard<sync::Spinlock> lock(m_mutex, std::adopt_lock);
 
       DxvkGraphicsPipelineInstance* instance = this->findInstance(state, renderPass);
 
@@ -107,6 +120,7 @@ namespace dxvk {
     if (!this->validatePipelineState(state))
       return nullptr;
 
+    const perf::SpentScope spent { perf::Spent::Shaders };
     VkPipeline newPipelineHandle = this->createPipeline(state, renderPass);
 
     m_pipeMgr->m_numGraphicsPipelines += 1;

@@ -305,6 +305,27 @@ struct Surface
     set { data0b.z = newValue ? packedFlagSet(data0b.z, 1 << 1) : packedFlagUnset(data0b.z, 1 << 1); }
   }
 
+  // Gets rtx.hostCalibration.viewerLight (InstanceCategories::ViewerLit).
+  property bool isViewerLit
+  {
+    get { return packedFlagGet(data0b.z, 1 << 2); }
+    set { data0b.z = newValue ? packedFlagSet(data0b.z, 1 << 2) : packedFlagUnset(data0b.z, 1 << 2); }
+  }
+
+  // A particle that lies on the surface behind it: no soft fade in front of that surface (particleSoftBlendFactor).
+  property bool isHardParticle
+  {
+    get { return packedFlagGet(data0b.z, 1 << 3); }
+    set { data0b.z = newValue ? packedFlagSet(data0b.z, 1 << 3) : packedFlagUnset(data0b.z, 1 << 3); }
+  }
+
+  // The range of this particle's soft fade (remixapi_InstanceInfoSoftEdgeEXT), 0 = the options' own. In bits 4 to 11,
+  // decoded by particleSoftBlendFactor as soft_edge::decode in rtx_fork_soft_edge.h does.
+  property uint softEdgeCode
+  {
+    get { return (uint(data0b.z) >> 4) & 0xFF; }
+  }
+
   property uint16_t hashPacked
   {
     get { return data0b.w; }
@@ -462,6 +483,22 @@ struct Surface
   {
     get { return packedFlagGet(data13.z, 1 << 14); }
     set { data13.z = newValue ? packedFlagSet(data13.z, 1 << 14) : packedFlagUnset(data13.z, 1 << 14); }
+  }
+
+  // The sprite sheet animates only the emissive texture, adjusted in the surface material interaction; the surface
+  // interaction skips it (skipSurfaceInteractionSpritesheetAdjustment) so the other textures keep the whole UV range.
+  property bool spriteSheetEmissiveOnly
+  {
+    get { return packedFlagGet(data13.z, 1 << 15); }
+    set { data13.z = newValue ? packedFlagSet(data13.z, 1 << 15) : packedFlagUnset(data13.z, 1 << 15); }
+  }
+
+  // Set on view-model instances, which the view-model perspective correction shrinks around the camera
+  // (see cb.viewModelDistanceScale).
+  property bool isViewModel
+  {
+    get { return packedFlagGet(data13.z, 1 << 22); }
+    set { data13.z = newValue ? packedFlagSet(data13.z, 1 << 22) : packedFlagUnset(data13.z, 1 << 22); }
   }
 
   property uint tFactor

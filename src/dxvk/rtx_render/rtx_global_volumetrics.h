@@ -38,6 +38,10 @@ enum class FroxelConsumerCacheQuality : int {
   Full
 };
 
+  // Returns whether a fixed-function fog is thin enough to stand for a physical medium.
+  // Returns false for a fog denser than the threshold, such as a game's underwater fog.
+  bool shouldConvertToPhysicalFog(const FogState& fogState, float fogDensityThreshold);
+
   class RtxGlobalVolumetrics : public CommonDeviceObject, public RtxPass {
 
   public:
@@ -159,6 +163,9 @@ enum class FroxelConsumerCacheQuality : int {
                "The graphics presets set it: Ultra uses High, High uses Medium, Medium and Low use Low. Ignored while "
                "volumetrics are on, when the cache is always full size.",
                args.flags = RtxOptionFlags::UserSetting);
+    RTX_OPTION("rtx.volumetrics", bool, emissionIgnoresFog, false,
+               "Shows emissive surfaces through volumetric fog at full strength. By default the fog in front of an emissive "
+               "surface dims its glow as it dims the surface's lit color. Turn this on only to compare with that behavior.");
     RTX_OPTION("rtx.volumetrics", bool, enableTranslucentShadows, false,
                "Calculate coloured shadows from translucent materials (i.e. glass, water) in volumetric lighting. In engineering terms: include OBJECT_MASK_TRANSLUCENT into volumetric visibility rays.");
     RTX_OPTION_ARGS("rtx.volumetrics", Vector3, transmittanceColor, Vector3(0.995f, 0.995f, 0.995f),
@@ -282,10 +289,21 @@ enum class FroxelConsumerCacheQuality : int {
 
     VolumeArgs getVolumeArgs(CameraManager const& cameraManager, FogState const& fogState, bool enablePortalVolumes) const;
 
+    // rtx.volumetrics.enable, unless NUMOS's haze replaces the volumetrics (RtxNumos::hazeReplacesVolumetrics).
+    static bool enabledThisFrame();
+
     void dispatch(class RtxContext* ctx, const Resources::RaytracingOutput& rtOutput, uint32_t numActiveFroxelVolumes);
 
     // Whether the froxel radiance cache is built this frame (latched in onFrameBegin).
     bool isFroxelCacheActive() const { return m_froxelCacheActive; }
+
+    // The grid and sampling settings in effect. Performance mode's reduced volumetrics (rtx.ptPerformance.reducedVolumetrics)
+    // coarsen the options' values while the latch onFrameBegin sets is on.
+    uint32_t effectiveFroxelGridResolutionScale() const;
+    uint32_t effectiveFroxelDepthSlices() const;
+    uint32_t effectiveRestirFroxelDepthSlices() const;
+    uint32_t effectiveInitialRISSampleCount() const;
+    uint32_t effectiveSpatialReuseMaxSampleCount() const;
 
     const Resources::Resource& getCurrentVolumeReservoirs() const { return m_volumeReservoirs[0]; }
     const Resources::Resource& getPreviousVolumeReservoirs() const { return m_volumeReservoirs[1]; }
@@ -331,6 +349,10 @@ enum class FroxelConsumerCacheQuality : int {
     // Off means the full-size cache.
     FroxelConsumerCacheQuality m_froxelCacheReduction = FroxelConsumerCacheQuality::Off;
     FroxelConsumerCacheQuality m_froxelTexturesReduction = FroxelConsumerCacheQuality::Off;
+    // Whether performance mode's reduced volumetrics apply this frame, latched in onFrameBegin,
+    // and whether they applied when the textures were last allocated.
+    bool m_reducedVolumetrics = false;
+    bool m_froxelTexturesReducedVolumetrics = false;
 
     DxvkRaytracingPipelineShaders getPipelineShaders(bool useRayQuery) const;
 

@@ -28,6 +28,7 @@ Each workflow has one skill file. Claude Code loads `.claude/skills/` and `.agen
 | `bridge-build` | `.claude/skills/bridge-build/SKILL.md` | Build the 32-bit bridge client and 64-bit bridge server with `bridge/scripts/build.ps1`. |
 | `deploy-and-test-game` | `.agents/skills/deploy-and-test-game/SKILL.md` | Deploy a build to a game target and launch it. |
 | `run-unit-tests` | `.agents/skills/run-unit-tests/SKILL.md` | Build and run the unit tests. |
+| `shader-compile-time` | `.agents/skills/shader-compile-time/SKILL.md` | Measure and minimize cold shader pipeline compile time for shader changes (`scripts/measure_shader_compile.py`). |
 
 ## Upstream Policy
 
@@ -173,7 +174,7 @@ Render subsystems (auto-exposure, particle system, volumetrics, etc.) are DXVK o
 - Add new options in the relevant feature class (e.g. `RtCamera`, `RtxGlobalVolumetrics`), not in `rtx_options.h`, and access them as `FeatureClass::option()`. Options self-register by their category string, so the C++ home does not affect config, UI or serialization.
 - Prefer `RTX_OPTION` / `RTX_OPTION_ENV` in the owning feature class or option struct.
 - Use categorized string names: `RTX_OPTION("rtx.category", type, name, default, "Description.")`.
-- Use `RTX_ENV_VAR` (not `DXVK_ENV_VAR`) for RTX-related environment variables.
+- Give an option that needs an environment variable one with `RTX_OPTION_ENV`, named `RTX_*` or `DXVK_*` like its neighbours.
 - Enumerate enum values in descriptions: `0: First, 1: Second, ...`.
 - Every new option defaults off and gets a control in the Remix ImGui menu.
 - Bind ImGui controls directly to the backing option via its `optionObject()` accessor (e.g. `RemixGui::DragFloat("…", &RtxAtmosphere::sunElevationObject(), …)`), rather than mutable `static` local UI state synced back on an "Apply" button.
@@ -237,6 +238,10 @@ When modifying shared headers, ensure both C++ and Slang code paths remain consi
 
 If you are adding a significant shader code path gated on an optional feature, read [`docs/ShaderVariants.md`](docs/ShaderVariants.md) first. Optional feature code must be a compile-time shader variant, not an unconditional `#define`.
 
+### Compile time
+
+Any change to shader code, shader variants or shader build flags runs the `shader-compile-time` skill before its PR. The PR shows the per-pipeline cold compile times against the base branch, the GPU cost and the image check. A pipeline over 30 s cold, or more than 20 % (or 2 s) slower than base, needs a stated reason.
+
 ### Slang Conventions
 
 - Declare only one variable per declaration.
@@ -258,6 +263,10 @@ If you are adding a significant shader code path gated on an optional feature, r
 - `docs/` holds plans, handoffs, `CHANGELOG.md`, `BRANCHING.md`, `CONTRIBUTING.md` and `upstream-sync.md`. Some feature documents still live in `docs/` (`RemixApi.md`, `RemixSkyAPI.md`, `RemixFx.md`, `PostProcessingStack.md`, `ShaderVariants.md`); they move to `documentation/` in the cleanup before release. New feature documents go in `documentation/`.
 - `docs/archive/` holds retired documents, kept for history. They are not rules.
 - Rationale for a change goes in the commit message, not in comments or feature documents.
+
+### Changing the Remix API
+
+Follow the rules in the Extensibility section of [`documentation/RemixSDK.md`](documentation/RemixSDK.md#extensibility) for every change to `public/include/remix/remix_c.h`: bump `REMIXAPI_VERSION_MINOR` for an addition, only append interface pointers and struct fields, make sure a zero-initialized new field leaves behavior unchanged, add a branch to `remixapi_version::clientInterfaceSize` for appended interface pointers, and add a changelog entry.
 
 ### API Documentation
 

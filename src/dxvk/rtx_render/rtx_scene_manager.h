@@ -37,8 +37,10 @@
 #include "../util/util_hashtable.h"
 
 #include "rtx_globals.h"
+#include "rtx_render_origin.h"
 #include "rtx_retained_buffer_table.h"
 #include "rtx_types.h"
+#include "rtx/pass/material_args.h"
 #include "rtx_frontend_interface.h"
 #include "rtx_fork_material_derivation.h" // ExternalDrawState alpha / legacy descriptions
 #include "rtx_common_object.h"
@@ -66,6 +68,9 @@ class OpacityMicromapManager;
 class CoreMaterialBuilder;
 class TerrainBaker;
 class RetainedScene;
+namespace remix_material {
+  struct ResolvedLayers;
+}
 class GameLights;
 
 // What a surface material takes from the draw it is created for.
@@ -189,9 +194,21 @@ struct ExternalDrawState {
   uint64_t retainedHandle = 0;
   bool forceFullUpdate = false;
 
+  // The texture stage state that the current submesh's material set for its vertex color use
+  // (remixapi_MaterialInfoMappingEXT). The next submesh resets it before its own material applies.
+  bool colorStageFromMaterial = false;
+  bool alphaStageFromMaterial = false;
+  bool bakedLightingBeforeMaterial = true;
+
   // Draw-instance identity for ReplacementInstance lookup. Excludes per-frame camera matrices
   // (worldToView / viewToProjection / objectToView) filled in submitExternalDraw after hashing.
   XXH64_hash_t computeExternalDrawIdentityHash() const;
+
+  // A hash of the draw state its instances are built from, for telling whether a draw that kept its place changed.
+  // Leaves out what the callers compare themselves: the mesh, the materials, the categories, the transform and the pose.
+  // The object picking value is left out too, since it can be refreshed on a kept instance.
+  // Must be taken before prepareExternalDrawCall, which moves gpuInstancingTransforms away.
+  XXH64_hash_t computeDescriptionHash() const;
 };
 
 // Declared here so SceneManager can befriend the hook, which uses m_drawCallMeta.
@@ -217,8 +234,8 @@ class SceneManager : public CommonDeviceObject, public ResourceCache {
   friend class OpacityMicromapManager; // Software micromap stores in m_bufferCache
   RTX_OPTION("rtx.geometry", bool, optimizeAnimatedTexcoords, false,
     "Updates UV-only animation of compatible fixed-function geometry without a BLAS refit, which saves GPU time. Shader "
-    "capture, skinning, smooth normals and active opacity micromaps keep the refit. Turn it off to always refit "
-    "animated geometry.");
+    "capture, skinning, wind, view models, smooth normals and active opacity micromaps keep the refit. Turn it off to "
+    "always refit animated geometry.");
   friend void fork_hooks::externalDrawObjectPicking(
     DxvkDevice&, SceneDraw&, XXH64_hash_t, SceneManager&);
 
@@ -273,15 +290,21 @@ public:
   };
   void submitRetainedExternalDraws(const Rc<DxvkContext>& ctx, RetainedReplayStats* stats = nullptr);
   size_t retainedExternalDrawCount() const { return m_retainedExternalDraws.size(); }
-  // Registered transforms are absolute; the replay subtracts this, so the
-  // host keeps stable coordinates while the scene stays near the origin.
-  // The host must rebase its camera and lights by the same amount.
-  void setRetainedSceneOrigin(const Vector3& origin) { m_retainedSceneOrigin = origin; }
-  // rtx.worldOrigin.enable: the host's render origin for the frame whose Main camera is being set up.
-  // When it moved, every instance's current and previous transforms are re-expressed around the new origin
-  // (render position + origin = world position), so this frame's draws move them from there and motion
-  // vectors see no jump. Called before the Main camera update, ahead of the frame's draws.
-  void applyWorldOrigin(const Vector3& origin);
+  // The host's render origin (rtx_render_origin.h). Retained transforms sent with an origin are absolute, and the
+  // replay subtracts it, so the host keeps stable coordinates while the scene stays near the origin.
+  const RenderOrigin& renderOrigin() const { return m_renderOrigin; }
+  // Declares the frame's render origin through one of its doors. When it starts a shift, everything the runtime keeps
+  // is re-expressed around the new origin first (applyRenderOriginShift).
+  void declareRenderOrigin(const Vector3d& origin, RenderOrigin::Source source);
+  // The ORIGIN_SHIFT frame event: every render position moved by renderDelta (new = old + renderDelta).
+  void declareRenderOriginShift(const Vector3d& renderDelta);
+  // rtx.worldOrigin.enable: a host origin written with SetGameValue. It is held until applyPendingHostWorldOrigin.
+  void setPendingHostWorldOrigin(const Vector3d& origin);
+  // Declares the held host origin ahead of the frame's Main camera update. After that update it stays held for the
+  // next frame. Does nothing when none is held.
+  void applyPendingHostWorldOrigin();
+  // Returns true and the sum of this frame's shifts once, for the history pass (rtx_origin_shift_history.cpp).
+  bool takeOriginShiftHistory(Vector3d& delta);
 
   // The scene owns the retained instances (rtx_retained_scene.h), so the retained commands above go to it.
   // It keeps what needs per-frame work on the legacy lane (the *Legacy functions).
@@ -347,10 +370,22 @@ public:
   // Sticky, set once any material with thin-opaque subsurface data (measurement distance > 0)
   // is created while rtx.subsurface.enableThinOpaque is on. Until then no surface can be thin-opaque.
   bool hasCreatedThinOpaqueMaterial() const { return m_thinOpaqueMaterialCreated.load(std::memory_order_relaxed); }
+  // Sticky, set once such a material has a measurement distance above the thin-walled limit (0.05). A shadow ray passes
+  // through it tinted. At or below the limit the energy-conserving BSDF lets no light straight through.
+  bool hasCreatedSeeThroughThinOpaqueMaterial() const { return m_seeThroughThinOpaqueMaterialCreated.load(std::memory_order_relaxed); }
   // Sticky, set once any opaque material with the thin-film layer enabled / any ray portal material
   // is created. Until then no surface can carry a material thin film / be a portal (the G-buffer slim levels read it).
   bool hasCreatedThinFilmMaterial() const { return m_thinFilmMaterialCreated.load(std::memory_order_relaxed); }
   bool hasCreatedRayPortalMaterial() const { return m_rayPortalMaterialCreated.load(std::memory_order_relaxed); }
+  // Sticky, set once any material with OpenPBR layers (a coat, fuzz, metal tint or thin-film IOR in its BSDF entry) is created. Until then
+  // no surface has layers, so the kernels without the layer code serve (RtFrameFeatures::layers).
+  bool hasCreatedLayeredMaterial() const { return m_layeredMaterialCreated.load(std::memory_order_relaxed); }
+  // Sticky per energy-conserving BSDF mode, set once a material is created under that mode with OpenPBR inputs
+  // (SURFACE_MATERIAL_EXTENSION_FLAG_OPEN_PBR). Until then Opt-in shades no material (RtxWetness's water coat).
+  // Per mode, since mode All marks materials that Opt-in, which rebuilds them, does not shade.
+  bool hasCreatedOpenPbrMaterial(EnergyConservingBsdfMode mode) const {
+    return (m_openPbrMaterialModes.load(std::memory_order_relaxed) & (1u << static_cast<uint32_t>(mode))) != 0;
+  }
   const LightManager& getLightManager() const { return m_lightManager; }
   const GraphManager& getGraphManager() const { return m_graphManager; }
   const RayPortalManager& getRayPortalManager() const { return m_rayPortalManager; }
@@ -400,11 +435,17 @@ public:
 
   // ISceneManager but not really
   void clear(Rc<DxvkContext> ctx, bool needWfi);
+  // Requests a clear from an option callback.
+  // The ending frame is not submitted yet and still uses the scene, so the clear has to flush it first.
+  void requestClear();
+  // Clears the scene after flushing the context and waiting for the GPU, if a clear was requested.
+  // The context may be null only before anything has been rendered, and then the clear does not wait.
+  void clearIfRequested(const Rc<DxvkContext>& ctx);
   // Clears only the ReplacementInstances whose buckets changed; unchanged RIs keep their
   // RtInstances, RtLights and graphs. Every consumer owns what it points at, so nothing
   // global needs clearing.
   void invalidateChangedReplacements(const AssetChanges& changes);
-  void garbageCollection();
+  void garbageCollection(const Rc<DxvkContext>& ctx);
   void prepareSceneData(Rc<RtxContext> ctx, class DxvkBarrierSet& execBarriers);
 
   // CPU time of prepareSceneData by phase, summed since the last call, for [Perf].
@@ -520,6 +561,12 @@ private:
     KBuildBVH = 2,
     kInvalid = -1
   };
+  // Whether the vertices of a draw can be copied over the ones its geometry holds, which keeps its BLAS
+  // (mesh_refresh::canCopyVerticesInPlace).
+  bool canCopyVerticesInPlace(const SceneDraw& drawCall, const RasterGeometry& input, const RaytraceGeometry& cached) const;
+  // Copies them. The first copy of a frame waits until the last frame's rays have read the buffers.
+  void copyVerticesInPlace(const Rc<DxvkContext>& ctx, const RasterGeometry& input, RaytraceGeometry& cached);
+
   // Handles conversion of geometry data coming from a draw call, to the data used by the raytracing backend
   template<bool isNew>
   ObjectCacheState processGeometryInfo(Rc<DxvkContext> ctx, const SceneDraw& drawCallState, BlasEntry* pBlas);
@@ -547,6 +594,9 @@ private:
   void retainSurfaceMaterial(uint32_t matIdx);
   void releaseSurfaceMaterial(uint32_t matIdx);
 
+  // Returns the extension entry of a Remix API material's cover (SURFACE_MATERIAL_LAYER_FLAG_COVER), with its textures
+  // and its sampler tracked.
+  RtSubsurfaceMaterial createCoverEntry(const remix_material::ResolvedLayers& layers);
   RtTranslucentSurfaceMaterial createTranslucentSurfaceMaterial(const TranslucentMaterialData& translucentMaterialData,
                                                                 uint32_t samplerIndex,
                                                                 bool hasTexcoords);
@@ -625,15 +675,29 @@ private:
 
   // Lights and graph prims for mesh replacements (drawReplacements / dynamic path).
   void processReplacementLights(const SceneDraw* input, const ReplacementBucket* pReplacements, ReplacementInstance* replacementInstance);
+  // The lights of a mesh replacement on a draw the host GPU-instances: one per light prim and placement, up to
+  // rtx.maxReplacementLightsPerInstancedDraw, kept in ReplacementInstance::placementLights.
+  // Returns at once when the placements, the base transform and the cap are unchanged.
+  void processPlacementLights(const SceneDraw& input, const ReplacementBucket& replacements, ReplacementInstance& replacementInstance);
   void processReplacementGraphs(Rc<DxvkContext> ctx, const SceneDraw* input, const ReplacementBucket* pReplacements, ReplacementInstance* replacementInstance);
 
   // Preserve path: minimal work to keep replacement meshes, lights, and graphs alive (buffer cache, textures, light touch, bbox).
+  // geometryStays: the geometry buffers of the draw live as long as its instances, as those of an API mesh do.
+  // BlasEntry::input then stays valid, and no draw state is built for the parts of the replacement.
   // Returns `input` (the draw state to keep reading from).
   const SceneDraw& preserveReplacementInstance(
       Rc<DxvkContext> ctx,
       const SceneDraw& input,
       const std::shared_ptr<const ReplacementBucket>& pReplacements,
-      ReplacementInstance* replacementInstance);
+      ReplacementInstance* replacementInstance,
+      bool geometryStays = false);
+
+  // A hash of what the instances of an API draw are built from, besides the draw's identity and its mesh replacement.
+  // descriptionHash is ExternalDrawState::computeDescriptionHash of the state as the host described it.
+  XXH64_hash_t computeExternalDrawInputsHash(
+      const ExternalDrawState& state,
+      const std::vector<RasterGeometry>& submeshes,
+      XXH64_hash_t descriptionHash) const;
 
   void trackObjectPickingMeta(const SceneDraw& drawCallState, ObjectPickingValue objectPickingValue);
 
@@ -665,8 +729,11 @@ private:
   InstanceManager m_instanceManager;
   AccelManager m_accelManager;
   std::atomic<bool> m_thinOpaqueMaterialCreated { false }; // See hasCreatedThinOpaqueMaterial()
+  std::atomic<bool> m_seeThroughThinOpaqueMaterialCreated { false }; // See hasCreatedSeeThroughThinOpaqueMaterial()
   std::atomic<bool> m_thinFilmMaterialCreated { false };   // See hasCreatedThinFilmMaterial()
   std::atomic<bool> m_rayPortalMaterialCreated { false };  // See hasCreatedRayPortalMaterial()
+  std::atomic<bool> m_layeredMaterialCreated { false };    // See hasCreatedLayeredMaterial()
+  std::atomic<uint32_t> m_openPbrMaterialModes { 0 };     // See hasCreatedOpenPbrMaterial()
   LightManager m_lightManager;
   GraphManager m_graphManager;
   RayPortalManager m_rayPortalManager;
@@ -697,13 +764,10 @@ private:
 
   // TODO: Move the following resources and getters to RtResources class
   Rc<DxvkBuffer> m_surfaceMaterialBuffer;
-  // rtx.incrementalSurfaceMaterialUpload: the table being built, what the buffer holds (shadow), and
-  // per-record dirty / GPU-owned flags.
-  std::vector<unsigned char> m_surfaceMaterialsGPUData;
-  std::vector<unsigned char> m_uploadedSurfaceMaterialData;
-  std::vector<uint8_t> m_surfaceMaterialSlotFlags;
+  // The per-surface material table and the buffer its records were last uploaded to.
+  slot_ranges::SlotRecordTable m_surfaceMaterialRecords { kSurfaceMaterialGPUSize, slot_ranges::CopySlots::WrittenByGpu };
   Rc<DxvkBuffer> m_uploadedSurfaceMaterialBuffer;
-  void uploadSurfaceMaterialsIncremental(const Rc<RtxContext>& ctx, size_t surfaceMaterialsGPUSize);
+  void uploadSurfaceMaterials(const Rc<RtxContext>& ctx);
   Rc<DxvkBuffer> m_surfaceMaterialExtensionBuffer;
   Rc<DxvkBuffer> m_volumeMaterialBuffer;
 
@@ -728,6 +792,7 @@ private:
 
   std::atomic_bool m_forceFreeTextureMemory = false;
   std::atomic_bool m_forceFreeUnusedDxvkAllocatorChunks = false;
+  std::atomic_bool m_clearRequested = false;
 
   uint32_t m_thinOpaqueCount = 0;
   uint32_t m_sssCount = 0;
@@ -758,6 +823,8 @@ private:
     uint64_t handle = 0;
     ExternalDrawState state {};
     Matrix4 absoluteObjectToWorld;
+    // The render origin absoluteObjectToWorld is relative to (RetainedScene::Entry::base).
+    Vector3d base { 0.0, 0.0, 0.0 };
     bool visible = true;
     bool described = true;   // description replaced since the last replay
 
@@ -799,9 +866,14 @@ private:
   bool m_retainedPreserveOptionsOn = false; // set per replay in submitRetainedExternalDraws
   std::vector<RetainedExternalDraw> m_retainedExternalDraws;
   std::unordered_map<uint64_t, size_t> m_retainedExternalIndex;
-  Vector3 m_retainedSceneOrigin { 0.f, 0.f, 0.f };
-  Vector3 m_worldOrigin { 0.f, 0.f, 0.f };
-  bool m_worldOriginValid = false;
+  RenderOrigin m_renderOrigin;
+  Vector3d m_originShiftHistoryDelta { 0.0, 0.0, 0.0 };
+  bool m_originShiftHistoryPending = false;
+  uint32_t m_renderOriginLogs = 0;
+  // Re-expresses the cameras, instances and lights by delta (previous origin - new origin), and requests the history
+  // pass. late: the Main camera was already updated this frame.
+  void applyRenderOriginShift(const Vector3d& delta, bool late);
+  void noteRenderOriginResult(RenderOrigin::Result result, RenderOrigin::Source source);
 
   // Identity hash computed by the most recent submitExternalDraw (0 when it bailed
   // out before computing one); the retained replay records it per entry.
@@ -826,7 +898,6 @@ private:
     uint64_t trackerEpoch = ~0ull;
     uint64_t assetEpoch = ~0ull;
     uint64_t textureCacheGeneration = ~0ull;
-    Vector3 sceneOrigin { 0.f, 0.f, 0.f };
     uint32_t hiddenPolicy = ~0u;
   } m_retainedPinInputs;
   uint32_t m_retainedPinMismatches = 0;
@@ -890,10 +961,22 @@ private:
 
   // The scene's legacy lane.
   std::unique_ptr<RetainedScene> m_retainedScene;
+  // rtx.windDeform statistics for the [WindDeform] line (logWindDeform): geometry updates of this frame by the
+  // wind-only path (RetainedScene::updateWindInPlace) and by the full path (processGeometryInfo), and the sums since
+  // the last line.
+  uint64_t m_windRetainedUpdates = 0;
+  uint64_t m_windFullUpdates = 0;
+  // The frame of the last copyVerticesInPlace.
+  uint32_t m_vertexCopyFrame = kInvalidFrameIndex;
+  struct WindLog {
+    uint64_t frames = 0, instances = 0, vertices = 0, dispatches = 0, retainedUpdates = 0, fullUpdates = 0;
+  } m_windLog;
+  void logWindDeform();
+
   std::unique_ptr<GameLights> m_gameLights;
   SceneInputStats m_sceneInput;
-  void setRetainedExternalDrawLegacy(uint64_t handle, ExternalDrawState&& state);
-  void setRetainedExternalDrawTransformLegacy(uint64_t handle, const Matrix4& objectToWorld);
+  void setRetainedExternalDrawLegacy(uint64_t handle, ExternalDrawState&& state, const Vector3d& base);
+  void setRetainedExternalDrawTransformLegacy(uint64_t handle, const Matrix4& objectToWorld, const Vector3d& base);
   void setRetainedExternalDrawVisibleLegacy(uint64_t handle, bool visible);
   void removeRetainedExternalDrawLegacy(uint64_t handle);
   // Removes the entry and its RT instances now (collected before this frame's TLAS), so another lane can take

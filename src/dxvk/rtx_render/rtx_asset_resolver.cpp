@@ -32,8 +32,20 @@ namespace dxvk {
   template<size_t Size, size_t Expected> struct CheckMaterialKeyFields {
     static_assert(Size == Expected, "a material struct changed: check whether its hashed fields (material keys) changed");
   };
-  [[maybe_unused]] CheckMaterialKeyFields<sizeof(OpaqueMaterialData), 704> kOpaqueKeyFields;
-  [[maybe_unused]] CheckMaterialKeyFields<sizeof(TranslucentMaterialData), 208> kTranslucentKeyFields;
-  [[maybe_unused]] CheckMaterialKeyFields<sizeof(RayPortalMaterialData), 136> kPortalKeyFields;
+  // 720: DielectricSpecular and DielectricSpecularDirectOnly are key-neutral at their defaults (isKeyNeutralAtDefault),
+  // so existing keys are unchanged. 728: SpecularOcclusionConstant and SpecularOcclusionStrength, also key-neutral.
+  // 752: the OpenPBR inputs BsdfModel, SpecularWeight, SpecularColor, SpecularIor and DiffuseRoughness, also key-neutral.
+  // +8 on every material: the dirty bits grew from 64 to 128 (MaterialDirtyBits), which is not hashed.
+  // 792: the OpenPBR coat inputs CoatWeight, CoatColor, CoatRoughness, CoatIor and CoatDarkening, also key-neutral.
+  // 808: the OpenPBR fuzz inputs FuzzWeight, FuzzColor and FuzzRoughness, also key-neutral.
+  // 864: CoatWeightTexture (an empty texture adds hash 0), CoatWeightTextureChannel, CoatRoughnessRampMin/Max, key-neutral.
+  //   ThinFilmIor, also key-neutral, fills padding before the dirty bits, so the size stays 864.
+  //   DielectricSpecularInNormalAlpha, also key-neutral, fills padding after DielectricSpecularDirectOnly.
+  // Translucent 240: AnimatedNormalFlags and the six AnimatedNormal* values, key-neutral at their defaults.
+  // Translucent 264: InScatterColor, ReflectionScale and ShoreFadeDepth (revision 2), also key-neutral.
+  // Translucent 272: SparkleStrength and SparklePower (revision 3), also key-neutral.
+  [[maybe_unused]] CheckMaterialKeyFields<sizeof(OpaqueMaterialData), 864> kOpaqueKeyFields;
+  [[maybe_unused]] CheckMaterialKeyFields<sizeof(TranslucentMaterialData), 272> kTranslucentKeyFields;
+  [[maybe_unused]] CheckMaterialKeyFields<sizeof(RayPortalMaterialData), 144> kPortalKeyFields;
 
 } // namespace dxvk

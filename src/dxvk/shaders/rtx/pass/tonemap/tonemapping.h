@@ -57,6 +57,11 @@ struct ToneMappingGradeArgs {
 #define AUTO_EXPOSURE_HALO_PARTIALS_INPUT_OUTPUT          4
 #define AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT             5
 #define AUTO_EXPOSURE_HALO_EXPOSURE_OUTPUT                6
+#define AUTO_EXPOSURE_HALO_FOREGROUND_INPUT               7
+#define AUTO_EXPOSURE_HALO_OPEN_LIGHT_INPUT               8
+
+// auto_exposure_open_light: apart from the common ray tracing bindings it shares the pass with.
+#define AUTO_EXPOSURE_OPEN_LIGHT_OUTPUT                   40
 
 // Tile edge of the Halo meter's first pass (16x16 threads, one partial per tile).
 // Kept in step with the addon's kMeterTile.
@@ -93,6 +98,45 @@ struct ToneMappingHaloMeterArgs {
   float compensationNightStops;
   float compensationNightEv;
   float compensationDayEv;
+
+  float saturatedLightWeight; // Metered level = lerp(channel average, strongest channel, this weight).
+  float holdMaxStops;       // How far a held exposure may be from what a bright sky asks for. 0 = no limit.
+  uint  excludeGlowBeforeSky; // 1 = AtmosphereForeground's glow is taken off the sky pixels.
+  float glowUnitsPerKm;       // World units per km of AtmosphereForeground.w. Above 0: effects that glow in front of
+                              // a surface are left out of the meter. 0 = they count.
+
+  float viewTangentX;         // Tangent of half the horizontal and vertical field of view: turn the linear view Z of a
+  float viewTangentY;         // pixel into its distance from the camera.
+  float pixelFloor;           // The darkest light a pixel, and so the whole frame, counts as (physical units).
+  float glowFogMax;           // rtx.skyProvider.glowFog* (CompositeArgs): this fog's brightness follows the exposure, so the
+                              // meter takes it off the surfaces again. 0 = there is none.
+
+  vec3  glowFogRadiance;      // Physical units.
+  float glowFogStart;
+
+  float glowFogInverseRange;
+  float glowFogPower;
+  uint  glowFogDisplayBlend;
+  uint  glowFogCutAtMax;
+
+  vec3  glowFogNearRadiance;  // Physical units.
+  float openLightShare;       // __sky.openExposure: how far the exposure goes by the light on open ground, 0 to 1.
+
+  float openLightStops;       // Stops over the exposure that shows a grey card in that light at the target.
+  float openLightBand;        // Stops the meter may still move up and down from there.
+  float brightLimit;          // rtx.autoExposure.halo.brightLimit: the mean level the picture may reach. 0 = no limit.
+  float glowFogSurfaceLight;  // CompositeArgs::glowFogSurfaceLight in physical units, 0 = not known.
+};
+
+// auto_exposure_open_light: the light on level, open ground.
+struct ToneMappingOpenLightArgs {
+  vec3  toSun;                // World space.
+  float sunIrradiance;        // The sun's light on level ground without clouds and fog, mean of the channels, physical units.
+
+  float unitsPerMeter;
+  float pad0;
+  float pad1;
+  float pad2;
 };
 
 // Inputs for the apply-tonemapping pass (exposure, the tone curve in tonemap_operator.slangh,

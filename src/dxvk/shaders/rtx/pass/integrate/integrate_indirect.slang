@@ -379,7 +379,7 @@
 //!>       OMM_2_STATE_RAY_FLAG=1
 
 /* Slim variants compile out POM and the RIS NEE fallback, and lean variants also compile out the translucent
-   and thin-opaque NEE visibility handling. They are WBOIT only, without OMM 2-state, and the host binds them
+   NEE visibility handling. They are WBOIT only, without OMM 2-state, and the host binds them
    only on frames where the compiled-out branches cannot run. */
 
 //!variant integrate_indirect_sharc_update4_wboit_slim.rgen
@@ -658,7 +658,8 @@
 /* The deferred-flush WBOIT update (Full, Slim, Lean) through TraceRay with shader execution reordering.
    The hit and miss shaders run integratePathVertex with the update payload
    (integrate_indirect_sharc_update{4,8}_closesthit_wboit_df*, _miss_wboit_df).
-   They are bound only with SER available, on frames without POM, portals or OMM 2-state.
+   They are bound only with SER available, on frames without portals or OMM 2-state. Frames with POM use the Full
+   raygen (rtx.integrateIndirect.sharcUpdateSerWithPom), with the Full, Lean or LeanLightSampler hit shader.
    Every other frame uses the inline RayQuery update. */
 
 //!variant integrate_indirect_sharc_update4_ser_wboit_df.rgen
@@ -737,6 +738,235 @@
 //!>       INDIRECT_SLIM_NEE_CACHE_ONLY=1
 //!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
 
+/* Lean SHARC variants that keep the RIS and light BVH sampling of secondary NEE (_leanls): POM and the
+   translucent NEE visibility handling are compiled out. The host binds them on frames where the
+   NEE cache does not take every secondary light sample, such as performance mode, which runs without the NEE cache. */
+
+//!variant integrate_indirect_sharc_update4_wboit_leanls.rgen
+//!>       RAY_PIPELINE
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update4_wboit_leanls_df.rgen
+//!>       RAY_PIPELINE
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update4_ser_wboit_leanls_df.rgen
+//!>       RT_TRACE_RAY
+//!>       RAY_PIPELINE
+//!>       RT_SHADER_EXECUTION_REORDERING
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update8_wboit_leanls.rgen
+//!>       RAY_PIPELINE
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update8_wboit_leanls_df.rgen
+//!>       RAY_PIPELINE
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update8_ser_wboit_leanls_df.rgen
+//!>       RT_TRACE_RAY
+//!>       RAY_PIPELINE
+//!>       RT_SHADER_EXECUTION_REORDERING
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_query_wboit_leanls.rgen
+//!>       RT_TRACE_RAY
+//!>       RAY_PIPELINE
+//!>       ENABLE_SHARC=1
+//!>       SHARC_QUERY=1
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_query_ser_wboit_leanls.rgen
+//!>       RT_TRACE_RAY
+//!>       RAY_PIPELINE
+//!>       RT_SHADER_EXECUTION_REORDERING
+//!>       ENABLE_SHARC=1
+//!>       SHARC_QUERY=1
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+/* SHARC update and query as compute shaders with inline RayQuery, dispatched without a ray tracing pipeline.
+   The host binds them where rtx.renderPassIntegrateIndirectRaytraceMode is RayQuery, as for the other indirect
+   compute variants. They have no slim levels and no OMM 2-state ray flag. The update covers the inline flush and,
+   for WBOIT, the deferred flush. */
+
+//!variant integrate_indirect_sharc_update4_rayquery.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+
+//!variant integrate_indirect_sharc_update4_rayquery_wboit.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+
+//!variant integrate_indirect_sharc_update4_rayquery_wboit_df.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+
+//!variant integrate_indirect_sharc_update8_rayquery.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+
+//!variant integrate_indirect_sharc_update8_rayquery_wboit.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+
+//!variant integrate_indirect_sharc_update8_rayquery_wboit_df.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+
+//!variant integrate_indirect_sharc_query_rayquery.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_QUERY=1
+//!>       NEE_CACHE_ENABLE=1
+
+//!variant integrate_indirect_sharc_query_rayquery_wboit.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_QUERY=1
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+
+/* Lean compute variants (WBOIT) with the RIS and light BVH sampling of secondary NEE kept: the SHARC update and
+   query (_leanls) and the indirect integration without the NEE cache (_lean). POM and the translucent
+   NEE visibility handling are compiled out. */
+
+//!variant integrate_indirect_sharc_update4_rayquery_wboit_leanls.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update4_rayquery_wboit_leanls_df.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=4
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update8_rayquery_wboit_leanls.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_update8_rayquery_wboit_leanls_df.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_UPDATE=1
+//!>       SHARC_DEFERRED_FLUSH=1
+//!>       SHARC_PROPAGATION_DEPTH=8
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+//!variant integrate_indirect_sharc_query_rayquery_wboit_leanls.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_QUERY=1
+//!>       NEE_CACHE_ENABLE=1
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+/* The cache pass of the split SHaRC query (rtx.integrateIndirect.splitSharcQuery). It leaves every surface that the query
+   variants handle differently to them, so one kernel serves them all. */
+
+//!variant integrate_indirect_sharc_query_cache_pass_rayquery.comp
+//!>       ENABLE_SHARC=1
+//!>       SHARC_QUERY=1
+//!>       INDIRECT_SHARC_CACHE_PASS=1
+//!>       NEE_CACHE_ENABLE=0
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+
+//!variant integrate_indirect_rayquery_wboit_lean.comp
+//!>       NEE_CACHE_ENABLE=0
+//!>       UNORDERED_RESOLVE_WBOIT
+//!>       INDIRECT_SLIM_NO_POM
+//!>       INDIRECT_SLIM_LEAN_VISIBILITY=1
+
+// The ray query SHaRC kernels the default settings bind get an `unordered` twin: the variant itself compiles out the
+// particles along indirect rays (INDIRECT_UNORDERED_RESOLVE=0) and is bound while
+// rtx.enableUnorderedResolveInIndirectRays is off, as at Medium and Low (RtFrameFeatures::indirectUnordered).
+//!twin unordered INDIRECT_UNORDERED_RESOLVE=0 integrate_indirect_sharc_update?_rayquery_wboit*_df integrate_indirect_sharc_query_rayquery_wboit*
+
+// The kernels the default settings bind get a `layers` twin: the variant itself compiles out the OpenPBR layer code
+// (OPAQUE_MATERIAL_LAYERS=0) and is bound until a layered material exists (RtFrameFeatures::layers). The other
+// kernels carry the layer code always.
+// Ray generation kernels that shade in the closest hit shader do not change with the define and get no twin. The ray query
+// SHaRC kernels shade inline.
+//!twin layers OPAQUE_MATERIAL_LAYERS=0 integrate_indirect_sharc_* !integrate_indirect_sharc_query* !integrate_indirect_sharc_update?_ser_wboit*_df integrate_indirect_sharc_query_rayquery*
 //!end-variants
 #define ATMOSPHERE_AVAILABLE
 

@@ -29,6 +29,7 @@ option('enable_d3d11', type : 'boolean', value : false, description: 'Build D3D1
 option('build_id',     type : 'boolean', value : false)
 option('build_tag', type : 'string', value : 'dev', description : 'Build ID printed once in the log at startup as "Build: <id>", e.g. "Release 1.0.0". Empty: no line')
 option('release_build', type : 'boolean', value : true, description : 'No local paths in the binary, no PDB, EXP or LIB installed, and an extra SPIR-V optimisation pass. Set false for a development build')
+option('shader_twins', type : 'boolean', value : true, description : 'Compile the //!twin shader kernels (the OpenPBR layers twins). False is for fast local development builds only: about a quarter less shader compile work, but layered materials render without their layers. Needs -Drelease_build=false')
 
 option('enable_tracy',  type : 'boolean', value : false, description: 'Enable Tracy profiler support')
 

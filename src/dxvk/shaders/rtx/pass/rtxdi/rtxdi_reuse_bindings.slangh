@@ -112,3 +112,10 @@ RWTexture2D<float2> BSDFFactor;
 
 layout(r32ui, binding = RTXDI_REUSE_BINDING_TEMPORAL_POSITION_OUTPUT)
 RWTexture2D<uint> TemporalPosition;
+
+// The layer images (OPAQUE_MATERIAL_LAYERS is 1 unless a //!twin line sets it; shared_constants.h may come later).
+#if !defined(OPAQUE_MATERIAL_LAYERS) || OPAQUE_MATERIAL_LAYERS
+#define HAS_LAYER_IMAGES 1
+layout(binding = RTXDI_REUSE_BINDING_PRIMARY_LAYERS_INPUT)
+Texture2D<float4> PrimaryLayers;
+#endif

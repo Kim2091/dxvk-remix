@@ -29,6 +29,7 @@
 #include "rtx_asset_replacer.h"
 #include "rtx_fork_hooks.h"
 #include "rtx_game_capturer.h"
+#include "rtx_geometry_utils.h"
 #include "rtx_option_manager.h"
 #include "rtx_options.h"
 #include "rtx_retained_scene.h"
@@ -76,22 +77,10 @@ namespace dxvk {
     return XXH3_64bits(&key, sizeof(key));
   }
 
-  // Everything of a draw that decides its instance, except its transform and bones.
   XXH64_hash_t TransientLane::descriptionHash(const ExternalDrawState& state) {
-    struct {
-      XXH64_hash_t legacyMaterial;
-      uint32_t drawCallId;
-      uint32_t doubleSided;
-      XXH64_hash_t instancing;
-    } data {};
-    data.legacyMaterial = state.drawCall.getMaterialData().getHash();
-    data.drawCallId = state.drawCall.drawCallID;
-    data.doubleSided = state.doubleSided ? 1u : 0u;
-    if (!state.gpuInstancingTransforms.empty()) {
-      data.instancing = XXH3_64bits(state.gpuInstancingTransforms.data(), state.gpuInstancingTransforms.size() * sizeof(Matrix4));
-    }
-    const Matrix4& textureTransform = state.drawCall.getTransformData().textureTransform;
-    return XXH3_64bits_withSeed(&data, sizeof(data), XXH3_64bits(&textureTransform, sizeof(textureTransform)));
+    // The kept instance holds the picking value of its last build, so the value is part of the description here.
+    const uint32_t drawCallId = state.drawCall.drawCallID;
+    return XXH3_64bits_withSeed(&drawCallId, sizeof(drawCallId), state.computeDescriptionHash());
   }
 
   bool TransientLane::accepts(const ExternalDrawState& state, const std::vector<RasterGeometry>& submeshes) const {
@@ -218,8 +207,12 @@ namespace dxvk {
       RetainedScene::GeomKey key;
       key.mesh = reinterpret_cast<uintptr_t>(state.mesh);
       key.submesh = uint32_t(i);
-      key.material = drawCall.materialIndependentGeometry ? drawCall.geometryShareKey : drawCall.getMaterialData().getHash();
-      key.owner = entry.skinned || state.deforming ? entry.id : 0;
+      // Geometry the entry owns stays the same geometry when its material changes.
+      if (entry.skinned || state.deforming) {
+        key.owner = entry.id;
+      } else {
+        key.material = drawCall.materialIndependentGeometry ? drawCall.geometryShareKey : drawCall.getMaterialData().getHash();
+      }
       bool jumped = false;
       Geometry* geometry = m_retained.acquireGeometry(ctx, key, drawCall, &jumped);
       sub.geometry = geometry;
@@ -246,6 +239,9 @@ namespace dxvk {
       }
       if (jumped) {
         instance->teleport(instance->surface.objectToWorld, instance->surface.objectToWorld);
+      }
+      if (key.owner != 0) {
+        m_retained.rebuildForOpacity(geometry->blas, *instance);
       }
       instance->setSceneOwnedHandle(entry.id);
       m_scene.trackObjectPickingMeta(drawCall, instance->surface.objectPickingValue);
@@ -275,6 +271,91 @@ namespace dxvk {
       m_scene.m_instanceManager.preserveInstance(*sub.instance, input, nullptr);
       m_scene.trackObjectPickingMeta(input, sub.instance->surface.objectPickingValue);
     }
+  }
+
+  bool TransientLane::updateWind(Entry& entry, const ExternalDrawState& state, uint32_t frame) {
+    // rtx.wind.retainedUpdate: the draw differs from the entry's last one by its wind alone (same description, assets,
+    // transform, no bones). Its geometry is moved by the batched deform and its BLAS refit (RetainedScene::
+    // updateWindInPlace); the instances stay as they are, as on a kept draw, so the frame neither rebuilds the entry
+    // nor changes the scene.
+    using Geometry = RetainedScene::Geometry;
+    const SkinningData& skinning = state.drawCall.getSkinningState();
+    if (!RtxOptions::Wind::retainedUpdate() || !skinning.wind.has_value() || skinning.numBones != 0 || entry.skinned ||
+        !m_scene.device()->getCommon()->metaGeometryUtils().windBatchSupported()) {
+      return false;
+    }
+    bool any = false;
+    for (const Submesh& sub : entry.subs) {
+      if (sub.geometry == nullptr) {
+        continue;  // an ignored material
+      }
+      if (sub.instance == nullptr || sub.instance->isMarkedForGC() ||
+          !m_retained.windInPlaceReady(*static_cast<const Geometry*>(sub.geometry), frame)) {
+        return false;
+      }
+      any = true;
+    }
+    if (!any) {
+      return false;
+    }
+    for (const Submesh& sub : entry.subs) {
+      if (sub.geometry != nullptr) {
+        m_retained.updateWindInPlace(*static_cast<Geometry*>(sub.geometry), *skinning.wind);
+      }
+    }
+    keep(entry);
+    // What the full update gives the instance of a refit geometry: the previous positions for its motion vectors
+    // (InstanceManager::updateInstance, hasPreviousPositions).
+    for (const Submesh& sub : entry.subs) {
+      if (sub.instance == nullptr || sub.geometry == nullptr) {
+        continue;
+      }
+      RtInstance& instance = *sub.instance;
+      const RaytraceGeometry& geo = static_cast<const Geometry*>(sub.geometry)->blas.modifiedGeometryData;
+      const bool motionUnstable = instance.getMaterialType() == MaterialDataType::Translucent ||
+                                  instance.testCategoryFlags(InstanceCategories::Particle) ||
+                                  instance.testCategoryFlags(InstanceCategories::WorldUI);
+      const bool isStatic = motionUnstable || instance.getMaterialType() == MaterialDataType::RayPortal;
+      if (instance.surface.previousPositionBufferIndex != geo.previousPositionBufferIndex || instance.surface.isStatic != isStatic) {
+        // Surfaces are uploaded on the full path only (unchanged scenes keep last frame's).
+        instance.surface.previousPositionBufferIndex = geo.previousPositionBufferIndex;
+        instance.surface.isStatic = isStatic;
+        m_retained.notifySceneChanged();
+      }
+    }
+    entry.boneHash = skinning.boneHash;
+    return true;
+  }
+
+  bool TransientLane::updateContent(const Rc<DxvkContext>& ctx, Entry& entry, const ExternalDrawState& state,
+                                    const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef, uint32_t frame) {
+    using Geometry = RetainedScene::Geometry;
+    const std::vector<RasterGeometry>& submeshes = *submeshesRef;
+    if (!RtxOptions::HostImport::keepBlasOnContentRefresh() || entry.skinned || submeshes.size() != entry.subs.size() ||
+        submeshes.size() != entry.materialHashes.size() || entry.submeshes.lock() == submeshesRef) {
+      return false;
+    }
+    for (size_t i = 0; i < submeshes.size(); ++i) {
+      const MaterialData* material = m_scene.resolveExternalDrawMaterial(state, submeshes[i]);
+      if ((material != nullptr ? material->getHash() : kEmptyHash) != entry.materialHashes[i]) {
+        return false;
+      }
+      const Submesh& sub = entry.subs[i];
+      if (sub.geometry == nullptr) {
+        continue;  // an ignored material
+      }
+      if (sub.instance == nullptr || sub.instance->isMarkedForGC() ||
+          !m_retained.contentInPlaceReady(*static_cast<const Geometry*>(sub.geometry), submeshes[i], frame)) {
+        return false;
+      }
+    }
+    for (size_t i = 0; i < submeshes.size(); ++i) {
+      if (entry.subs[i].geometry != nullptr) {
+        m_retained.updateContentInPlace(ctx, *static_cast<Geometry*>(entry.subs[i].geometry), submeshesRef, i);
+      }
+    }
+    entry.submeshes = submeshesRef;
+    return true;
   }
 
   void TransientLane::release(Entry& entry) {
@@ -347,10 +428,17 @@ namespace dxvk {
     } else {
       const bool moved = !sameBits(objectToWorld, entry->objectToWorld);
       const bool descriptionMatches = descriptionHash(state) == entry->descHash;
+      if (descriptionMatches && !blocked && updateContent(ctx, *entry, state, submeshesRef, frame)) {
+        ++m_stats.content;
+      }
       const bool assetsMatch = descriptionMatches && assetsCurrent(*entry, state, submeshesRef);
       const bool sameDescription = !blocked && descriptionMatches && assetsMatch;
       const bool samePose = state.drawCall.getSkinningState().boneHash == entry->boneHash;
       bool done = false;
+      if (sameDescription && !samePose && !moved && updateWind(*entry, state, frame)) {
+        ++m_stats.wind;
+        done = true;
+      }
       if (sameDescription && samePose) {
         if (!moved) {
           keep(*entry);

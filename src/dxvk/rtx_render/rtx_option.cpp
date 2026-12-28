@@ -19,14 +19,29 @@
 * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 * DEALINGS IN THE SOFTWARE.
 */
+#include <optional>
+
 #include "rtx_options.h"
 
 namespace dxvk {
-  void fillHashVector(const std::vector<std::string>& rawInput, std::vector<XXH64_hash_t>& hashVectorOutput) {
+  bool fillHashVector(const std::vector<std::string>& rawInput, std::vector<XXH64_hash_t>& hashVectorOutput) {
+    bool areAllValid = true;
     for (auto&& hashStr : rawInput) {
-      const XXH64_hash_t h = std::stoull(hashStr, nullptr, 16);
-      hashVectorOutput.emplace_back(h);
+      if (hashStr.find_first_not_of(" \t\n\r") == std::string::npos) {
+        continue;
+      }
+      if (const std::optional<XXH64_hash_t> h = parseHash(hashStr)) {
+        hashVectorOutput.emplace_back(*h);
+      } else {
+        areAllValid = false;
+      }
     }
+    return areAllValid;
+  }
+
+  static void warnInvalidHashes(const std::string& optionName) {
+    Logger::warn(str::format("[RTX Option]: Ignoring entries of ", optionName, " that are not hashes. "
+                             "The list takes hexadecimal numbers with commas between them."));
   }
 
   std::string hashVectorToString(const std::vector<XXH64_hash_t>& hashVector) {
@@ -290,6 +305,79 @@ namespace dxvk {
     return genericValueToString(m_resolvedValue);
   }
 
+  bool RtxOptionImpl::isSavedAs(const Config& config, const std::string& currentValue) const {
+    const std::string fullName = getFullName();
+    if (config.getOption<std::string>(fullName.c_str(), "") == currentValue) {
+      return true;
+    }
+    // The same value can be written in several ways, such as 1.0 and 1, or a list of hashes in another order.
+    GenericValueWrapper savedValue(m_type);
+    readValue(config, fullName, savedValue.data);
+    return genericValueToString(savedValue.data) == currentValue;
+  }
+
+  bool RtxOptionImpl::canReadConfigValue(const std::string& value) const {
+    GenericValueWrapper parsed(m_type);
+    std::vector<std::string> hashes;
+    switch (m_type) {
+    case OptionType::Bool: return Config::parseOptionValue(value, parsed.data.b);
+    case OptionType::Int: return Config::parseOptionValue(value, parsed.data.i);
+    case OptionType::Float: return Config::parseOptionValue(value, parsed.data.f);
+    case OptionType::Vector2: return Config::parseOptionValue(value, *parsed.data.v2);
+    case OptionType::Vector3: return Config::parseOptionValue(value, *parsed.data.v3);
+    case OptionType::Vector2i: return Config::parseOptionValue(value, *parsed.data.v2i);
+    case OptionType::Vector4: return Config::parseOptionValue(value, *parsed.data.v4);
+    case OptionType::String: return Config::parseOptionValue(value, *parsed.data.string);
+    case OptionType::VirtualKeys: return Config::parseOptionValue(value, *parsed.data.virtualKeys);
+    case OptionType::HashSet: return Config::parseOptionValue(value, hashes) && parsed.data.hashSet->parseFromStrings(hashes);
+    case OptionType::HashVector: return Config::parseOptionValue(value, hashes) && fillHashVector(hashes, *parsed.data.hashVector);
+    default: return false;
+    }
+  }
+
+  bool RtxOptionImpl::isValidConfigValue(const std::string& value) const {
+    // The parsers accept a number or a hash followed by anything.
+    const auto wholeNumber = [&value]() {
+      const char* begin = value.c_str();
+      char* end = nullptr;
+      std::strtod(begin, &end);
+      return end != begin && value.find_first_not_of(" \t", size_t(end - begin)) == std::string::npos;
+    };
+    const auto hashList = [&value](bool allowRemoval) {
+      std::vector<std::string> hashes;
+      Config::parseOptionValue(value, hashes);
+      for (const std::string& raw : hashes) {
+        const size_t first = raw.find_first_not_of(" \t");
+        if (first == std::string::npos) {
+          continue;
+        }
+        const size_t last = raw.find_last_not_of(" \t");
+        std::string hash = raw.substr(first, last - first + 1);
+        if (allowRemoval && hash[0] == '-') {
+          hash.erase(0, 1);
+        }
+        if (hash.rfind("0x", 0) == 0 || hash.rfind("0X", 0) == 0) {
+          hash.erase(0, 2);
+        }
+        if (hash.empty() || hash.size() > 16 || hash.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    switch (m_type) {
+    case OptionType::Int: return wholeNumber() && canReadConfigValue(value);
+    case OptionType::Float: {
+      float number = 0.f;
+      return wholeNumber() && Config::parseOptionValue(value, number) && std::isfinite(number);
+    }
+    case OptionType::HashSet: return hashList(true);
+    case OptionType::HashVector: return hashList(false);
+    default: return canReadConfigValue(value);
+    }
+  }
+
   void RtxOptionImpl::invokeOnChangeCallback(DxvkDevice* device) const {
     if (m_onChangeCallback) {
       m_onChangeCallback(device);
@@ -349,7 +437,7 @@ namespace dxvk {
   }
 
 
-  void RtxOptionImpl::readValue(const Config& options, const std::string& fullName, GenericValue& value) {
+  bool RtxOptionImpl::readValue(const Config& options, const std::string& fullName, GenericValue& value) const {
     switch (m_type) {
     case OptionType::Bool:
       value.b = options.getOption<bool>(fullName.c_str(), value.b);
@@ -361,11 +449,9 @@ namespace dxvk {
       value.f = options.getOption<float>(fullName.c_str(), value.f);
       break;
     case OptionType::HashSet:
-      value.hashSet->parseFromStrings(options.getOption<std::vector<std::string>>(fullName.c_str()));
-      break;
+      return value.hashSet->parseFromStrings(options.getOption<std::vector<std::string>>(fullName.c_str()));
     case OptionType::HashVector:
-      fillHashVector(options.getOption<std::vector<std::string>>(fullName.c_str()), *value.hashVector);
-      break;
+      return fillHashVector(options.getOption<std::vector<std::string>>(fullName.c_str()), *value.hashVector);
     case OptionType::VirtualKeys:
       *value.virtualKeys = options.getOption<VirtualKeys>(fullName.c_str(), *value.virtualKeys);
       break;
@@ -387,6 +473,7 @@ namespace dxvk {
     default:
       break;
     }
+    return true;
   }
 
   void RtxOptionImpl::readOption(const Config& options, const RtxOptionLayer* layer) {
@@ -403,8 +490,8 @@ namespace dxvk {
     
     // Read into the specified layer (create entry since we know option exists)
     auto [layerValue, _] = getOrCreateGenericValue(layer);
-    if (layerValue) {
-      readValue(options, fullName, *layerValue);
+    if (layerValue && !readValue(options, fullName, *layerValue)) {
+      warnInvalidHashes(fullName);
     }
     
     markDirty();
@@ -584,7 +671,9 @@ namespace dxvk {
     const std::string fullName = getFullName();
     // Only insert into queue when the option can be found in the config of option layer
     if (optionLayer.getConfig().findOption(fullName.c_str())) {
-      readValue(optionLayer.getConfig(), fullName, value.data);
+      if (!readValue(optionLayer.getConfig(), fullName, value.data)) {
+        warnInvalidHashes(fullName);
+      }
       // All layer properties (priority, blend strength, threshold) are read from the layer itself
       insertOptionLayerValue(value.data, &optionLayer);
       // When adding a new option layer, dirty current option

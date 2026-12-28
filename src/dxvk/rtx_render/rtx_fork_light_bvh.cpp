@@ -1,3 +1,10 @@
+// Parts of this file are adapted from pbrt-v4 (https://github.com/mmp/pbrt-v4): BVHLightSampler and
+// CompactLightBounds in src/pbrt/lightsamplers.h and .cpp, LightBounds in src/pbrt/lights.h, and
+// DirectionCone and OctahedralVector in src/pbrt/util/vecmath.h and .cpp. They are changed for this project.
+// pbrt is Copyright(c) 1998-2020 Matt Pharr, Wenzel Jakob, and Greg Humphreys.
+// The pbrt source code is licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0).
+// See ThirdPartyLicenses.txt.
+
 // CPU build, refit and upload of the light BVH.
 // See rtx_fork_light_bvh.h.
 //
@@ -28,8 +35,10 @@
 #include "rtx_fork_light_bvh_pass.h"
 #include "rtx_fork_shadow_rays.h"
 #include "rtx_sparse_rendering.h"
+#include "rtx_pt_performance.h"
 #include "rtx/pass/frame_features_validate.h"
 #include "rtx/pass/opacity_micromap/software_omm_shared.h"
+#include "rtx/pass/pt_performance_counters.h"
 
 #include <string>
 
@@ -61,6 +70,20 @@ namespace dxvk {
     return wanted && active() && dedicatedSunPossible();
   }
 
+  uint32_t LightBvh::resolvedPrimaryCandidates() {
+    if (PtPerformance::active()) {
+      return PtPerformance::resolvedLightCandidates();
+    }
+    return std::clamp(bvhPrimaryCandidates(), 1u, 32u);
+  }
+
+  float LightBvh::resolvedLocalShadowCullRatio() {
+    if (PtPerformance::active()) {
+      return PtPerformance::resolvedLocalShadowCullRatio();
+    }
+    return std::clamp(bvhLocalShadowCullRatio(), 0.0f, 1.0f);
+  }
+
   // Auto counts as LightBVH here: it switches to it when the scene has enough lights.
   bool LightBvh::dedicatedSunPossible() {
     const bool wanted = bvhDedicatedSunSample() || bvhDedicatedSunSampleWithSkyProvider();
@@ -72,7 +95,7 @@ namespace dxvk {
       return false;
     }
     const bool deferredNrcTrainingSetup = SparseRendering::isEnabledByOptions() &&
-      RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache;
+      RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache;
     return !deferredNrcTrainingSetup;
   }
 
@@ -116,6 +139,7 @@ namespace dxvk {
         RW_TEXTURE2D(RTXDI_REUSE_BINDING_REPROJECTION_CONFIDENCE_OUTPUT)
         RW_TEXTURE2D(RTXDI_REUSE_BINDING_BSDF_FACTOR_OUTPUT)
         RW_TEXTURE2D(RTXDI_REUSE_BINDING_TEMPORAL_POSITION_OUTPUT)
+        TEXTURE2D(RTXDI_REUSE_BINDING_PRIMARY_LAYERS_INPUT)
       END_PARAMETER()
     };
 
@@ -202,9 +226,14 @@ namespace dxvk {
       // (rtx/pass/opacity_micromap/software_omm_shared.h), cleared and copied by the opacity micromap manager.
       static_assert(SOFT_OMM_COUNTER_BASE * sizeof(uint32_t) == kLightSamplingStatsBytes + FRAME_FEATURES_SEEN_SLOTS * sizeof(uint32_t),
                     "software micromap counters follow the seen bits");
+      // Then PT_PERFORMANCE_COUNTER_SLOTS words for performance mode's counters (rtx/pass/pt_performance_counters.h), cleared and copied by
+      // the indirect integrator.
+      static_assert(PT_PERFORMANCE_COUNTER_BASE == SOFT_OMM_TRAVERSAL_COUNTER_BASE + SOFT_OMM_TRAVERSAL_COUNTER_SLOTS,
+                    "performance mode counters follow the software micromap counters");
       info.size = kLightSamplingStatsBytes + FRAME_FEATURES_SEEN_SLOTS * sizeof(uint32_t) +
                   (SOFT_OMM_COUNTER_SLOTS + SOFT_OMM_RESOLVE_COUNTER_SLOTS + // + resolve counters
-                   SOFT_OMM_TRAVERSAL_COUNTER_SLOTS) * sizeof(uint32_t);     // + traversal counters
+                   SOFT_OMM_TRAVERSAL_COUNTER_SLOTS +                        // + traversal counters
+                   PT_PERFORMANCE_COUNTER_SLOTS) * sizeof(uint32_t);                // + performance mode counters
       info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
       info.stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_TRANSFER_BIT;
       info.access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -228,7 +257,9 @@ namespace dxvk {
         const uint32_t* c = static_cast<const uint32_t*>(s.readback->mapPtr(0));
         const double pixels = std::max(1.0, double(c[0]));
         const double valid = std::max(1.0, double(c[1]));
-        const double waves = std::max(1.0, double(c[6]));
+        // Only the validation variants of the direct kernels count waves.
+        const std::string waveText = c[6] == 0u ? std::string() :
+          str::format(" wavesMixedSunLocalPct=", 100.0 * c[7] / double(c[6]), " wavesSameLightPct=", 100.0 * c[8] / double(c[6]));
         Logger::info(str::format("[LightSamplingStats] ", s.pendingConfig, " frames=", s.pendingFrames,
           " neePixelsPerFrame=", uint32_t(double(c[0]) / std::max(1u, s.pendingFrames)),
           " validPct=", 100.0 * c[1] / pixels,
@@ -239,8 +270,7 @@ namespace dxvk {
           " nonOpaqueCandidatesPerPixel=", double(c[5]) / pixels,
           " alphaCommitsPerPixel=", double(c[10]) / pixels,
           " partialHitsPerPixel=", double(c[11]) / pixels,
-          " wavesMixedSunLocalPct=", 100.0 * c[7] / waves,
-          " wavesSameLightPct=", 100.0 * c[8] / waves));
+          waveText));
       }
       s.pending = false;
     }
@@ -336,6 +366,7 @@ namespace dxvk {
     ctx->bindResourceView(RTXDI_REUSE_BINDING_REPROJECTION_CONFIDENCE_OUTPUT, rtOutput.m_reprojectionConfidence.view, nullptr);
     ctx->bindResourceView(RTXDI_REUSE_BINDING_BSDF_FACTOR_OUTPUT, rtOutput.m_bsdfFactor.view, nullptr);
     // Unallocated while nothing reads it. The select shader never writes it.
+    ctx->bindResourceView(RTXDI_REUSE_BINDING_PRIMARY_LAYERS_INPUT, rtOutput.m_primaryLayers.isValid() ? rtOutput.m_primaryLayers.view : nullptr, nullptr);
     ctx->bindResourceView(RTXDI_REUSE_BINDING_TEMPORAL_POSITION_OUTPUT,
       rtOutput.m_primaryRtxdiTemporalPosition.empty()
         ? nullptr
@@ -924,7 +955,7 @@ namespace dxvk {
     const bool on = active();
     args.lightSamplingMode = static_cast<uint32_t>(effectiveMode());
     args.lightBvhNodeCount = bvhNeeded() ? static_cast<uint32_t>(m_nodes.size()) : 0u;
-    args.lightBvhPrimaryCandidateCount = std::clamp(bvhPrimaryCandidates(), 1u, 32u);
+    args.lightBvhPrimaryCandidateCount = resolvedPrimaryCandidates();
     args.lightBvhIndirectCandidateCount = std::clamp(bvhIndirectCandidates(), 1u, 32u);
     args.lightBvhOverrideNeeCacheAnalytic = (on && bvhOverrideNeeCacheAnalyticLights()) ? 1u : 0u;
     args.lightSamplingStatsEnabled = logDirectStats() ? 1u : 0u;
@@ -934,6 +965,7 @@ namespace dxvk {
     args.lightBvhSunOcclusionHint = (on && bvhSeparateSelectPass() && bvhSunOcclusionHint() &&
                                      !modeSwitchedThisFrame() && !dedicatedSun) ? 1u : 0u;
     args.lightBvhDedicatedSun = dedicatedSun ? 1u : 0u;
+    args.lightBvhLocalShadowCullRatio = dedicatedSun ? resolvedLocalShadowCullRatio() : 0.0f;
     if (dedicatedSun) {
       // The reservoirs now hold local lights only; an indirect vertex stealing one would lose the sun.
       args.enableRtxdiSampleStealing = 0u;
@@ -988,6 +1020,11 @@ namespace dxvk {
       ImGui::TextDisabled("  dedicated sun sample %s", dedicatedSunActive() ? "in use" : "not in use");
       if ((bvhDedicatedSunSample() || (bvhDedicatedSunSampleWithSkyProvider() && s_skyProviderLatched)) && active() && !dedicatedSunActive()) {
         ImGui::TextDisabled("  inactive: needs the separate select pass and ray-query direct integration (no NRC deferred setup)");
+      }
+      RemixGui::SliderFloat("Local Shadow Cull Ratio (share of visible sun)", &bvhLocalShadowCullRatioObject(), 0.f, 0.2f, "%.3f");
+      if (PtPerformance::active()) {
+        ImGui::TextDisabled("  Path Tracing: Performance uses %u candidates and cull ratio %.3f (its own settings)",
+                            resolvedPrimaryCandidates(), resolvedLocalShadowCullRatio());
       }
       RemixGui::Checkbox("Replace NEE Cache Analytic Light Sampling", &bvhOverrideNeeCacheAnalyticLightsObject());
       RemixGui::Checkbox("Use Surface Normal in Importance", &bvhUseSurfaceNormalObject());

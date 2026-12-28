@@ -128,6 +128,18 @@ namespace dxvk {
     std::vector<AssetReplacement> replacements;
     // Indicates anything using this ReplacementBucket should stop rendering and be cleaned up
     mutable std::atomic<bool> stale { false };
+
+    // rtx.usd.loadMeshesOnDemand: the prim to read a mesh replacement from, empty once it has been read.
+    // Until then `replacements` holds at most the original draw, if the mod keeps it, so that a draw shows no more than that.
+    std::string unreadPrim;
+    // Hashes of the materials an unread mesh uses that also replace materials of the game, for collectMeshesUsingMaterials.
+    std::vector<XXH64_hash_t> unreadMaterials;
+    // Set by the first lookup of an unread bucket, which asks for its geometry. Render thread only.
+    mutable bool isRequested = false;
+
+    bool isUnread() const {
+      return !unreadPrim.empty();
+    }
   };
 
   struct SecretReplacement {
@@ -207,6 +219,55 @@ namespace dxvk {
       map.insert_or_assign(hash, std::move(bucket));
     }
 
+    // The same for a mesh bucket the caller made.
+    void setMesh(XXH64_hash_t hash, std::shared_ptr<ReplacementBucket>&& bucket) {
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      m_meshReplacers.insert_or_assign(hash, std::move(bucket));
+    }
+
+    // Puts `bucket` in the place of the mesh bucket `previous`, or takes the replacement away if `bucket` is null.
+    // Returns false and changes nothing if the table no longer holds `previous`.
+    bool exchangeMesh(XXH64_hash_t hash, const ReplacementBucket* previous, std::shared_ptr<ReplacementBucket> bucket) {
+      // Destroyed after the lock is released.
+      std::shared_ptr<ReplacementBucket> doomed;
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      auto it = m_meshReplacers.find(hash);
+      if (it == m_meshReplacers.end() || it->second.get() != previous) {
+        return false;
+      }
+      it->second->stale.store(true, std::memory_order_release);
+      doomed = std::move(it->second);
+      if (bucket != nullptr) {
+        it->second = std::move(bucket);
+      } else {
+        m_meshReplacers.erase(it);
+      }
+      return true;
+    }
+
+    // Returns true if there is a mesh replacement for the hash and its geometry has been read.
+    bool isMeshRead(XXH64_hash_t hash) const {
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      const auto it = m_meshReplacers.find(hash);
+      return it != m_meshReplacers.end() && !it->second->isUnread();
+    }
+
+    // Returns the system memory that the geometry of all replacements takes.
+    uint64_t getGeometryBytes() const {
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      // The subsets of a mesh share its vertex buffer.
+      std::unordered_set<const DxvkBuffer*> buffers;
+      uint64_t bytes = 0;
+      for (const auto& [hash, geometry] : m_geometries) {
+        for (const RasterBuffer* slice : { &geometry->data.positionBuffer, &geometry->data.indexBuffer }) {
+          if (slice->defined() && buffers.insert(slice->buffer().ptr()).second) {
+            bytes += slice->buffer()->info().size;
+          }
+        }
+      }
+      return bytes;
+    }
+
     // Stores the object of type T for a hash value.
     template<typename T>
     T& storeObject(XXH64_hash_t hash, T&& obj) {
@@ -281,6 +342,12 @@ namespace dxvk {
         }
         for (const auto& replacement : bucket->replacements) {
           if (replacement.materialPathHash != kEmptyHash && dirtyMatHashes.count(replacement.materialPathHash)) {
+            outMeshHashes.insert(meshHash);
+            break;
+          }
+        }
+        for (const XXH64_hash_t materialHash : bucket->unreadMaterials) {
+          if (dirtyMatHashes.count(materialHash)) {
             outMeshHashes.insert(meshHash);
             break;
           }
@@ -446,10 +513,9 @@ namespace dxvk {
         }
 
         if (!changes.dirtyMeshHashes.empty() || changes.fullMeshRebuild) {
-          // Use shared pointer ref counts to clean up cached mesh data that is no longer used.
-          const auto sweepOrphans = [&doomed](auto& cache) {
+          const auto sweepOrphans = [&doomed](auto& cache, const auto& isOrphan) {
             for (auto it = cache.begin(); it != cache.end(); ) {
-              if (it->second.use_count() == 1) {
+              if (isOrphan(it->second)) {
                 doomed.push_back(std::move(it->second));
                 it = cache.erase(it);
               } else {
@@ -457,8 +523,21 @@ namespace dxvk {
               }
             }
           };
-          sweepOrphans(m_geometries);
-          sweepOrphans(m_graphTopologies);
+          // Geometry that only the buckets replaced above used may be out of date. A mesh that is read on demand
+          // later would find it here, so what counts is whether a bucket of this table uses it, not who else holds it.
+          std::unordered_set<const MeshReplacement*> usedGeometries;
+          for (const auto* replacers : { &m_meshReplacers, &m_lightReplacers }) {
+            for (const auto& [hash, bucket] : *replacers) {
+              for (const AssetReplacement& replacement : bucket->replacements) {
+                usedGeometries.insert(replacement.geometry.get());
+              }
+            }
+          }
+          sweepOrphans(m_geometries, [&usedGeometries](const auto& geometry) {
+            return usedGeometries.count(geometry.get()) == 0;
+          });
+          // Use shared pointer ref counts to clean up cached topologies that are no longer used.
+          sweepOrphans(m_graphTopologies, [](const auto& topology) { return topology.use_count() == 1; });
         }
       }
     }
@@ -492,7 +571,8 @@ namespace dxvk {
     }
 
     template<typename Cache, typename T>
-    auto storeCached(Cache& cache, XXH64_hash_t hash, T&& obj) {
+    // The return type is spelled out because callers earlier in the class body use it before this definition.
+    std::shared_ptr<std::decay_t<T>> storeCached(Cache& cache, XXH64_hash_t hash, T&& obj) {
       std::lock_guard<sync::Spinlock> lock(m_spinlock);
       auto [it, inserted] = cache.try_emplace(hash);
       if (inserted || !it->second) {
@@ -610,6 +690,10 @@ namespace dxvk {
     void makeMaterialWithTexturePreload(DxvkContext& ctx, remixapi_MaterialHandle handle, MaterialData&& data);
     [[nodiscard]] const MaterialData* accessExternalMaterial(remixapi_MaterialHandle handle) const;
     void destroyExternalMaterial(remixapi_MaterialHandle handle);
+    // The vertex color use (REMIXAPI_VERTEX_COLOR_*) of an external material's description
+    // (remixapi_MaterialInfoMappingEXT). It goes with the material.
+    void setExternalMaterialVertexColor(remixapi_MaterialHandle handle, uint32_t use);
+    [[nodiscard]] uint32_t externalMaterialVertexColor(remixapi_MaterialHandle handle) const;
 
     // A texture replaced under the same unique key (an in-place host import replace or a
     // copy-on-write copy). Host materials hold their own TextureRef, which would keep the
@@ -653,6 +737,7 @@ namespace dxvk {
     ModManager m_modManager;
 
     std::unordered_map<remixapi_MaterialHandle, std::optional<MaterialData>> m_extMaterials {};
+    std::unordered_map<remixapi_MaterialHandle, uint32_t> m_extMaterialVertexColors {};
     std::unordered_map<size_t, TextureRef> m_pendingTextureRefreshes {};
     std::unordered_map<remixapi_MeshHandle, std::shared_ptr<std::vector<RasterGeometry>>> m_extMeshes {};
   };

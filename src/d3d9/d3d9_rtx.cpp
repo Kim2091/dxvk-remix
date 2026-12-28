@@ -19,6 +19,7 @@
 #include "../dxvk/rtx_render/rtx_frontend_interface.h"
 #include "../dxvk/rtx_render/rtx_terrain_baker.h"
 #include "../dxvk/rtx_render/rtx_types.h"
+#include "../dxvk/dxvk_frame_time.h"
 #include "../dxvk/dxvk_perf_counters.h"
 #if REMIX_D3D9_FRONTEND
 #include "../frontends/d3d9/d3d9_camera.h"
@@ -260,7 +261,7 @@ namespace dxvk {
   void D3D9Rtx::prepareVertexCapture(const int vertexIndexOffset) {
     ScopedCpuProfileZone();
 
-    static_assert(sizeof CapturedVertex == 48, "The injected shader code is expecting this exact structure size to work correctly, see emitVertexCaptureWrite in dxso_compiler.cpp");
+    static_assert(sizeof(CapturedVertex) == 48, "The injected shader code is expecting this exact structure size to work correctly, see emitVertexCaptureWrite in dxso_compiler.cpp");
 
     auto BoundShaderHas = [&](const D3D9CommonShader* shader, DxsoUsage usage, bool inOut)-> bool {
       if (shader == nullptr)
@@ -1090,7 +1091,10 @@ namespace dxvk {
 #if REMIX_D3D9_FRONTEND
     m_parent->EmitCs([cReflexFrameId = GetReflexFrameId(), this, batch = m_frontendApp.takeFrameBatch(),
                       cBound = sceneCommandsIssued(*m_parent->GetDXVKDevice())](DxvkContext* ctx) {
-      m_frontend.flush(static_cast<RtxContext*>(ctx), batch);
+      {
+        const perf::SpentScope spent { perf::Spent::Draws };
+        m_frontend.flush(static_cast<RtxContext*>(ctx), batch);
+      }
       static_cast<RtxContext*>(ctx)->setInjectionSceneCommandBound(cBound);
       static_cast<RtxContext*>(ctx)->injectRTX(cReflexFrameId);
     });
@@ -1136,7 +1140,10 @@ namespace dxvk {
     m_parent->EmitCs([params, this, mode = decision.mode, handle = decision.handle](DxvkContext* ctx) {
       assert(dynamic_cast<RtxContext*>(ctx));
       DrawCallState drawCallState;
-      if (m_drawCallStateQueue.pop(drawCallState)) {
+      // DrawCallState has no move operations, so a plain pop would leave the draw's textures and buffers in the ring.
+      if (m_drawCallStateQueue.popAndClear(drawCallState)) {
+        const perf::SpentScope spent { perf::Spent::Draws };
+        const DxvkGpuWorkScope gpuWork(*ctx, perf::GpuWork::SceneUpdate);
         m_frontend.commit(static_cast<RtxContext*>(ctx), params, drawCallState, mode, handle);
       }
     });
@@ -2239,7 +2246,10 @@ namespace dxvk {
     // Inform backend of end-frame
 #if REMIX_D3D9_FRONTEND
     m_parent->EmitCs([currentReflexFrameId, targetImage, callInjectRtx, this, batch = m_frontendApp.takeFrameBatch()](DxvkContext* ctx) {
-      m_frontend.flush(static_cast<RtxContext*>(ctx), batch);
+      {
+        const perf::SpentScope spent { perf::Spent::Draws };
+        m_frontend.flush(static_cast<RtxContext*>(ctx), batch);
+      }
       static_cast<RtxContext*>(ctx)->endFrame(currentReflexFrameId, targetImage, callInjectRtx);
     });
 #else

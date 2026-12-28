@@ -24,8 +24,10 @@
 
 #include "imgui.h"
 
+#include <atomic>
 #include <chrono>
 #include <iterator>
+#include <optional>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -52,6 +54,7 @@ namespace dxvk {
   class DxvkContext;
   class DxvkObjects;
   class RtxGraphGUI;
+  class RtFreeCamera;
 
   /**
    * \brief DXVK ImGUI
@@ -104,9 +107,17 @@ namespace dxvk {
     // Draws the Open Log Folder button and the folder that really holds the logs.
     // With withReportHelp, it also draws rtx.gui.logHelpText above them and the rtx.gui.reportFile buttons below.
     static void showLogFolder(bool withReportHelp = true);
+    // The full path of the newest report file the game integration set in rtx.gui.reportFile, or empty.
+    static std::string reportFilePath();
     static void SetFogStates(const fast_unordered_cache<FogState>& fogStates, XXH64_hash_t usedFogHash);
 
     void switchMenu(UIType type, bool force = false);
+
+    // Any thread. Returns whether the menu, the free camera or the shader wait screen keeps the keyboard and mouse
+    // from the game.
+    bool holdsGameInput() const { return m_holdsGameInput.load(std::memory_order_relaxed); }
+    // Any thread. Returns whether the free camera's user wants nothing of Remix over the picture.
+    bool hidesInterface() const { return m_hidesInterface.load(std::memory_order_relaxed); }
     
     enum Tabs {
       kTab_Rendering = 0,
@@ -168,7 +179,13 @@ namespace dxvk {
 
     HWND                  m_gameHwnd;
     bool                  m_init = false;
-    bool                  m_prevCursorVisible = false;
+    // The ShowCursor calls the UI made and has not undone yet. Hides are counted while the software cursor replaces the
+    // system cursor, and shows while rtx.showUICursor is off and the system cursor is forced visible.
+    int                   m_uiCursorHides = 0;
+    int                   m_uiCursorShows = 0;
+    void hideSystemCursor();
+    void showSystemCursor();
+    void restoreSystemCursor();
 
     int                   m_cachedGameCursorX = 0;
     int                   m_cachedGameCursorY = 0;
@@ -194,6 +211,13 @@ namespace dxvk {
     std::chrono::time_point<std::chrono::steady_clock> m_hudMessageStartTime;
     // The shader prewarm wait screen (rtx.shader.blockUntilPrewarmed) is up, and the game's input is held back.
     bool m_prewarmScreenActive = false;
+    std::atomic<bool> m_holdsGameInput = false;
+    std::atomic<bool> m_hidesInterface = false;
+    // The menu that was open when the interface was hidden, and whether one was open in the last frame.
+    UIType m_menuBeforeHiding = UIType::None;
+    bool m_wasMenuOpen = false;
+    // Where the cursor was when the right mouse button started to turn the free camera.
+    std::optional<POINT> m_lookCursor;
     bool m_reflexRangesInitialized = false;
     float m_currentGameToRenderDurationMin;
     float m_currentGameToRenderDurationMax;
@@ -214,6 +238,14 @@ namespace dxvk {
 
     void update(const Rc<DxvkContext>& ctx);
 
+    // Opens the camera window in place of the menu.
+    void openCameraWindow(RtFreeCamera& freeCamera);
+    void updateFreeCameraInput(RtFreeCamera& freeCamera);
+    // Keeps the cursor away from the window's edges, so that it cannot leave the game while it is hidden.
+    void keepCursorInWindow();
+    // Holds the game's keyboard and mouse input while a menu, the free camera or the sky and haze timing test needs it.
+    void updateGameInputHold(const RtFreeCamera& freeCamera, bool timingTestHolds);
+
     void updateQuickActions(const Rc<DxvkContext>& ctx);
 
     void showDebugVisualizations(const Rc<DxvkContext>& ctx);
@@ -221,6 +253,8 @@ namespace dxvk {
     void showMainMenu(const Rc<DxvkContext>& ctx);
 
     void showUserMenu(const Rc<DxvkContext>& ctx);
+    // The user menu's sky and haze timing test: its button and the result of the last run.
+    void showTimingTests(const Rc<DxvkContext>& ctx);
     // Returns the user menu font closest to targetSize pixels.
     // Returns null while the fonts are not loaded.
     ImFont* getUserMenuFont(float targetSize) const;
@@ -240,11 +274,16 @@ namespace dxvk {
     void setPrewarmScreenActive(bool active);
 
     void showRenderingSettings(const Rc<DxvkContext>& ctx);
+    // Draws the overlay's settings and the ray views, first in the Rendering tab (dxvk_imgui_performance.cpp).
+    void showPerformanceTools(const Rc<DxvkContext>& ctx);
+    // Draws the performance overlay while rtx.perfOverlay.enable is on.
+    void showPerfOverlay();
     // The SCCR block of the Displacement settings, shown in SCCR mode.
     void showSccrSettings(DxvkObjects* common);
+    // Draws the meaning of the colors while a ray view is on (rtx.rayViews.view).
+    void showRayViewLegend();
     void showDeveloperSection(const Rc<DxvkContext>& ctx);
 
-    void showDLFGOptions(const Rc<DxvkContext>& ctx);
     void showReflexOptions(const Rc<DxvkContext>& ctx, bool displayStatsWindowToggle);
     void showReflexLatencyStats();
 
@@ -305,7 +344,7 @@ namespace dxvk {
                "Empty shows a short generic instruction.");
     RTX_OPTION_FLAG("rtx.gui", std::string, reportFile, std::string(""), RtxOptionFlags::NoSave,
                     "Set by the game integration (remix API SetConfigVariable): the full path of the newest report file, such as a zip of a session's logs. "
-                    "When set, the log section of the menus names the file and gets buttons that show it in Explorer and copy its path.");
+                    "When set, the log section of the developer menu names the file with buttons that show it in Explorer and copy its path, and the user menu's Report a problem button opens its folder.");
     RTX_OPTION("rtx.gui", std::string, productName, std::string("Remix Plus"),
                "The product name the menus show to the player: in the startup message, the welcome window, the developer menu title and the About tab.\n"
                "A game's rtx.conf can set it to the name of its RTX release. The license text keeps the name RTX Remix.");

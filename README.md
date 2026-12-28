@@ -39,7 +39,7 @@ option is listed in [`RtxOptions.md`](RtxOptions.md).
 | **Screenshots** | Print Screen, or the Take Screenshot button in the Alt+X menu, saves the frame with the game's own interface and without the Remix menu, without a hitch. In HDR it saves an HDR PNG and a matching SDR PNG that shows correctly in ordinary viewers. |
 | **SCCR relief displacement** | A new default displacement mode that gives height-mapped surfaces deep, stable relief with correct depth and motion vectors. An optional shell-tracing mode keeps deep relief connected across triangle edges. |
 | **Light BVH light sampling** | An optional light selection (`rtx.lightSampling.mode = 1`): it picks lights by their bounds, power and direction, which keeps scenes with very many lights fast. RTXDI is the default. |
-| **SHaRC indirect lighting by default** | A world-space radiance cache (it stores bounced light in the world and reuses it) is the default indirect lighting on NVIDIA GPUs. It no longer goes dark for a moment after camera cuts or exposure changes. |
+| **SHaRC indirect lighting by default** | A world-space radiance cache (it stores bounced light in the world and reuses it) is the default indirect lighting on every GPU that supports it. It no longer goes dark for a moment after camera cuts or exposure changes. |
 | **Pre-exposure** | Keeps night scenes precise by scaling the image to the current exposure before it is stored, so dark scenes keep their detail. |
 | **Auto exposure** | A new metering model by TheGreatHmmmmm, weighted slightly below the middle of the screen so a bright sky counts for less. A single invalid pixel can no longer stick the exposure. |
 | **Underwater look** | Optional dimmed light, procedural caustics and depth murk for surfaces seen through water (off by default). |
@@ -167,16 +167,21 @@ The preset is in the Alt+X menu. **Auto** (the default) picks one for your GPU:
 
 | GPU | Auto picks |
 | :-- | :-- |
-| NVIDIA RTX 40 and 50 series | High |
-| NVIDIA RTX 30 series | Medium |
+| NVIDIA RTX 30, 40 and 50 series | Medium |
 | NVIDIA RTX 20 series, other GPUs | Low |
 
-GPUs with 8 GB of video memory or less get one step lower (Low at the bottom).
+RTX 30 series GPUs with 8 GB of video memory or less get Low.
+
+Medium, Low and Very Low run Path Tracing: Performance ([PtPerformance.md](documentation/PtPerformance.md)): path tracing
+with one cached indirect bounce, sparse shading with Ray Reconstruction, and a first hit that is rasterized or traced,
+whichever is cheaper. Ultra and High path-trace every
+pixel. Very Low runs Low's settings.
 
 | | Ultra | High | Medium | Low |
 | :-- | :-- | :-- | :-- | :-- |
+| **performance mode** | Off | Off | On | On |
 | **Light bounces** | 1 to 4 | 1 to 4 | 0 to 2 | 0 to 2 |
-| **Indirect lighting** (NVIDIA: SHaRC; other GPUs: ReSTIR GI) | Ultra cache update | High cache update, about half the cost of Ultra | Medium | Medium |
+| **Indirect lighting** (SHaRC; ReSTIR GI on GPUs without 64-bit buffer atomics) | Ultra cache update | High cache update, about half the cost of Ultra | Medium | Medium |
 | **Separate direct and indirect denoising** | On | On | Off | Off |
 | **Sparse rendering** (with Ray Reconstruction on) | Off: full image quality | A share of pixels traced, set by the preset and render resolution; off when it would be close to full rate | Fewer pixels | Fewest pixels |
 | **Volumetrics** | Ultra | Ultra | Medium | Low |
@@ -208,9 +213,9 @@ keeps every setting as you set it.
 - For mod authors: [mod order](documentation/RemixModOrder.md), [mod packaging](documentation/RemixModPackaging.md),
   [Remix Config](documentation/RemixConfig.md) and [Remix Logic](documentation/RemixLogic.md).
 - How features work: [SHaRC](documentation/SharcRadianceCache.md),
-  [SCCR displacement](documentation/SccrDisplacement.md), [opacity micromaps](documentation/OpacityMicromap.md),
-  [anti-culling](documentation/AntiCullingSystem.md), [terrain](documentation/TerrainSystem.md) and the
-  [frame rate limit](documentation/FrameRateLimit.md).
+  [SCCR displacement](documentation/SccrDisplacement.md), [opacity micromaps](documentation/OpacityMicromap.md), [performance overlay and ray views](documentation/PerformanceTools.md),
+  [anti-culling](documentation/AntiCullingSystem.md), [terrain](documentation/TerrainSystem.md),
+  [light gobos](documentation/LightGobos.md) and the [frame rate limit](documentation/FrameRateLimit.md).
 - [RtxOptions.md](RtxOptions.md): every runtime option, generated from the code.
 
 ## Build from source
@@ -249,6 +254,7 @@ git submodule update --init --recursive   # if you cloned without --recursive
 | :-- | :-- |
 | `-Denable_d3d11=true -Denable_dxgi=true` | Builds DXVK's D3D11 and DXGI modules, which Remix API hosts that render with D3D11 need. Both are off by default. |
 | `-Drelease_build=true` (default) | Leaves local paths out of the binary, installs no PDB, EXP or LIB, and runs an extra SPIR-V optimization pass. Set it to false for a development build. |
+| `-Dshader_twins=false` | Development builds only (needs `-Drelease_build=false`): skips the `layers` shader twins, about a quarter of the shader compile work and about 100 MB of the DLL. Layered materials (coat, fuzz, thin film, metal tint) then render without their layers, and the log says so once. Never ship such a build. Default `true`. |
 | `-Dbuild_tag=<name>` | Prints `Build: <name>` once at startup in `remix-dxvk.log` (default `dev`). |
 | `-Jobs` | The script caps the job count at 4, because more parallel jobs can run the compiler out of memory. |
 
@@ -257,6 +263,60 @@ git submodule update --init --recursive   # if you cloned without --recursive
 ```powershell
 .\bridge\scripts\build.ps1
 ```
+
+**Linux cross-build with clang-cl.** Linux can build the x64 Windows runtime directly with clang-cl. This is a
+cross-build: the output is still `d3d9.dll`, not a native Linux library. Only the x64 target is supported.
+
+Install Git, LLVM/clang 19 or newer (including `clang-cl`, `lld-link`, `llvm-lib` and `llvm-rc`), a native C++ compiler, Meson,
+Ninja, CMake 3.30+, Python 3, Wine, curl or wget, and Rust/Cargo. CMake builds NRD, whose shader tool and DXC run
+natively. If the distribution's CMake is older, `pip install --user cmake` has a current one. For example:
+
+```bash
+# Arch Linux
+sudo pacman -S --needed base-devel git clang lld llvm meson ninja cmake python wine rust curl
+
+# Ubuntu/Debian (Ubuntu 24.04 ships Clang 18, so install the -19 packages and link the unversioned tool names)
+sudo apt install build-essential git clang-19 lld-19 llvm-19 meson ninja-build cmake python3 wine64 cargo curl
+sudo ln -sf /usr/lib/llvm-19/bin/clang /usr/bin/clang-cl
+sudo ln -sf /usr/lib/llvm-19/bin/lld /usr/bin/lld-link
+sudo ln -sf /usr/lib/llvm-19/bin/llvm-ar /usr/bin/llvm-lib
+sudo ln -sf /usr/lib/llvm-19/bin/llvm-rc /usr/bin/llvm-rc
+```
+
+The build runs the first `clang-cl`, `lld-link`, `llvm-lib` and `llvm-rc` on `PATH`, so instead of the links above
+you can also put `/usr/lib/llvm-19/bin` (or any other LLVM install) first on `PATH`.
+
+Install [xwin](https://github.com/Jake-Shadle/xwin) (`cargo install xwin`, or its prebuilt release binary) and use it
+to get the Microsoft CRT and Windows SDK files. Passing `--accept-license` accepts Microsoft's license terms for those
+downloads (https://go.microsoft.com/fwlink/?LinkId=2086102), so read them first.
+
+```bash
+xwin --accept-license splat --output "${XDG_CACHE_HOME:-$HOME/.cache}/xwin/dxvk-remix"
+```
+
+Build from the cloned repository with `scripts/build-linux.sh`, the counterpart of `scripts/build.ps1`. It runs meson
+setup with the `build-win64-clang.txt` cross file, compiles, and installs into `_output/` and the configured game
+targets. Wine runs the Windows-only shader and embedding tools (slangc, glslangValidator, spirv-val, spirv-opt and
+nv_xxd) in their own prefix, which the script creates on the first run.
+
+```bash
+scripts/build-linux.sh                     # release, in _Comp64ClangRelease
+scripts/build-linux.sh -f debugoptimized   # in _Comp64ClangDebugOptimized
+scripts/build-linux.sh -c -j 16            # clean build with 16 jobs
+scripts/build-linux.sh -d -- -Dshader_twins=false   # fast local dev build without the layers twins
+```
+
+Set `DXVK_XWIN_ROOT` if the xwin files are somewhere other than the default cache path, `WINEPREFIX` to choose the
+Wine prefix, and `PM_PACKAGES_ROOT` to choose the packman cache. Deploy the whole `_output/` folder, as on Windows.
+
+The cross file sets clang-cl flags that keep its output close to MSVC's: `/clang:-ffp-contract=off`, because MSVC's
+`/fp:precise` never fuses `a*b+c` and clang folds such an expression of constants as one fused multiply-add. NRD's
+cross-build uses the same flags. As MSVC's `/we4062` does, `/clang:-Werror=switch` makes a switch over an enum that
+misses a case and has no `default` an error in `libdxvk`. clang-cl still accepts code that MSVC's `/W2 /WX`
+rejects, so keep a Windows build as the check before merging. `/clang:-fms-compatibility-version=19.44` sets `_MSC_VER` to
+1944, the version of the CRT and STL headers xwin downloads, instead of clang-cl's default of 1933. If xwin gets a
+newer toolset, raise it to match. Floating-point results still differ in the last bit in places (MathLib takes its
+SSE4.1 path under clang-cl), so compare Linux and Windows images with that in mind.
 
 To deploy builds to games automatically, copy `gametargets.example.conf` to `gametargets.conf` and edit the paths.
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) has the full walkthrough. Contributors should also read

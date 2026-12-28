@@ -118,7 +118,7 @@ namespace dxvk {
       uint32_t generationIdx = 0;
 
       ParticleSystem() = delete;
-      ParticleSystem(const RtxParticleSystemDesc& desc, const MaterialData& matData, const LegacyMaterialData& legacyMatData, const CategoryFlags& cats, const uint32_t seed);
+      ParticleSystem(const RtxParticleSystemDesc& desc, const MaterialData& matData, const LegacyMaterialData& legacyMatData, const CategoryFlags& cats, const uint32_t seed, const XXH64_hash_t key);
 
       XXH64_hash_t getHash() const {
         return m_cachedHash;
@@ -201,6 +201,7 @@ namespace dxvk {
     RTX_OPTION("rtx.particles", bool, enable, true, "Enables particle simulation and rendering.");
     RTX_OPTION("rtx.particles", bool, enableSpawning, true, "Controls whether or not any particle system can currently spawn new particles.");
     RTX_OPTION("rtx.particles", float, timeScale, 1.f, "Time modifier, can be used to slow/speed up time.");
+    RTX_OPTION_ARGS("rtx.particles", float, skyAmbientScale, 1.f, "Strength of the sky light on sky-lit particle materials (USD materials with sky_lit_particle, Remix API materials with remixapi_MaterialInfoOpaqueSkyLitParticleEXT) while a sky provider such as NUMOS is active. 1 is the sky's own light, 0 turns the sky light on particles off.", args.minValue = 0.0f);
 
     RTX_OPTION("rtx.particles", bool, enableDiscontinuityGuard, false, "ON: when an emitter's one-frame motion deviates from a moving average of its recent velocity (swap / teleport / loop restart), collapse the spawn prev transform to the current one to kill the spawn ghost trail. This may fix bugs where particles seems to blur across large distances for one frame. Option may be removed when instance tracking becomes more reliable.");
     RTX_OPTION_ARGS("rtx.particles", float, discontinuityFactor, 3.0f, "Multiplier on an emitter's recent velocity (plus the floor) above which a one-frame deviation is treated as a discontinuity (swap / teleport), collapsing the spawn context's prev transform to the current one. Higher = more tolerant before snapping. Only used when rtx.particles.enableDiscontinuityGuard is ON.", args.minValue = 1.0f);
@@ -277,6 +278,16 @@ namespace dxvk {
   public:
     RtxParticleSystemManager(DxvkDevice* device);
     ~RtxParticleSystemManager() = default;
+
+    // Calls fn with the particle buffer of every live particle system (the origin shift history pass).
+    template<typename Fn>
+    void forEachParticleBuffer(Fn&& fn) const {
+      for (const auto& entry : m_particleSystems) {
+        if (entry.second != nullptr && entry.second->getParticlesBuffer() != nullptr) {
+          fn(entry.second->getParticlesBuffer());
+        }
+      }
+    }
 
     /**
       * Displays ImGui settings for this particle system.

@@ -80,6 +80,8 @@ namespace dxvk {
 
   void DxvkSubmissionQueue::submit(DxvkSubmitInfo submitInfo, DxvkSubmitStatus* status) {
     ScopedCpuProfileZone();
+    // A full queue holds the caller until the graphics card has finished a command list.
+    const perf::SpentScope spent { perf::Spent::Gpu };
     std::unique_lock<dxvk::mutex> lock(m_mutex);
 
     m_finishCond.wait(lock, [this] {
@@ -123,6 +125,7 @@ namespace dxvk {
   void DxvkSubmissionQueue::synchronizeSubmission(
           DxvkSubmitStatus*   status) {
     ScopedCpuProfileZone();
+    const perf::SpentScope spent { perf::Spent::Present };
     std::unique_lock<dxvk::mutex> lock(m_mutex);
 
     m_submitCond.wait(lock, [status] {
@@ -155,7 +158,7 @@ namespace dxvk {
 
   void DxvkSubmissionQueue::lockDeviceQueue() {
     ScopedCpuProfileZone();
-    m_mutexQueue.lock();
+    perf::lockAndBook(m_mutexQueue);
   }
 
 
@@ -829,16 +832,10 @@ namespace dxvk {
         Logger::err(str::format("DxvkSubmissionQueue: Command submission failed: ", status));
         m_lastError = status;
 
-        // NV-DXVK start: GPU crash diagnostics and handling on device loss
-        // Aftermath only produces a GPU crash dump for device loss. Other
-        // submission failures retain their existing handling without a stall.
-        if (status == VK_ERROR_DEVICE_LOST) {
-          onGpuCrash("queue submission");
-          handleDeviceLost();
-        } else {
-          waitForAftermathDump();
-          m_device->waitForIdle();
-        }
+        // NV-DXVK start: GPU crash diagnostics and handling on any submission failure
+        // A dropped command list never signals its fence or semaphores, so later waits on them would hang.
+        onGpuCrash("queue submission");
+        handleDeviceLost();
         // NV-DXVK end
       }
 
@@ -882,13 +879,10 @@ namespace dxvk {
         Logger::err(str::format("DxvkSubmissionQueue: Failed to sync fence: ", status));
         m_lastError = status;
 
-        // NV-DXVK start: GPU crash diagnostics and handling on device loss
-        if (status == VK_ERROR_DEVICE_LOST) {
-          onGpuCrash("fence synchronization");
-          handleDeviceLost();
-        } else {
-          m_device->waitForIdle();
-        }
+        // NV-DXVK start: GPU crash diagnostics and handling on any fence wait failure
+        // The command list's completion is unknown, so its resources cannot be released safely.
+        onGpuCrash("fence synchronization");
+        handleDeviceLost();
         // NV-DXVK end
       }
 
@@ -964,7 +958,7 @@ namespace dxvk {
   }
 
   void DxvkSubmissionQueue::handleDeviceLost() {
-    // Both the submit and finish threads can observe device loss; ensure only the first one performs
+    // Both the submit and finish threads can observe a fatal queue error. Only the first one performs
     // crash handling. Any other thread blocks here until the process is terminated below.
     static std::atomic<bool> s_handlingDeviceLoss(false);
     if (s_handlingDeviceLoss.exchange(true)) {
@@ -980,7 +974,9 @@ namespace dxvk {
     waitForAftermathDump();
     std::ofstream(gpuCrashMarkerPath(util::RtxFileSys::path(util::RtxFileSys::Logs))) << "GPU crash";
     sentry::showGpuCrashDialog();
-    Logger::err("DxvkSubmissionQueue: Exiting after GPU device loss");
+    Logger::err(m_lastError == VK_ERROR_DEVICE_LOST
+      ? "DxvkSubmissionQueue: Exiting after GPU device loss"
+      : "DxvkSubmissionQueue: Exiting after a fatal GPU queue error");
     // The GPU-crash exit code lets the bridge distinguish this from a CPU crash.
     env::killProcess(kRemixGpuCrashExitCode);
   }

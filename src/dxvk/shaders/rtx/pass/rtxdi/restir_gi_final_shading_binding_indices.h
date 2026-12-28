@@ -54,6 +54,9 @@
 #define RESTIR_GI_FINAL_SHADING_BINDING_RESTIR_GI_RESERVOIR_OUTPUT                                82
 #define RESTIR_GI_FINAL_SHADING_BINDING_BSDF_FACTOR2_OUTPUT                                       83
 
+// The layer images (RG8: the pixel's OpenPBR coat weight and roughness), read by the kernels with the layer code.
+#define RESTIR_GI_FINAL_SHADING_BINDING_PRIMARY_LAYERS_INPUT                                     90
+
 #define RESTIR_GI_FINAL_SHADING_MIN_BINDING                           RESTIR_GI_FINAL_SHADING_BINDING_SHARED_FLAGS_INPUT
 
 #if RESTIR_GI_FINAL_SHADING_MIN_BINDING <= COMMON_MAX_BINDING

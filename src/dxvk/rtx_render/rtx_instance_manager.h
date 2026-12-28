@@ -121,9 +121,15 @@ public:
   bool teleport(const Matrix4& objectToWorld, const Matrix4& prevObjectToWorld);
   // Changes all transform data from an old context to a new context (i.e. when an instance moves through a portal).
   void teleportWithHistory(const Matrix4& oldToNew);
-  // rtx.accel.originTranslation: the whole scene was translated (origin shift). Same as teleport(objectToWorld,
-  // prevObjectToWorld) but the BLAS is not marked dirty: AccelManager translates the merged BLAS holding it.
+  // The render origin moved (rtx_render_origin.h). Same as teleport(objectToWorld, prevObjectToWorld) but the BLAS
+  // is not marked dirty: a merged BLAS follows through its TLAS instance (AccelManager).
   void shiftOrigin(const Matrix4& objectToWorld, const Matrix4& prevObjectToWorld);
+  // Moves the current and previous transforms and the world-space eye parameters by delta.
+  // With historyOnly the current transform and the eye parameters stay, since they were sent around the new origin.
+  void shiftOriginBy(const Vector3d& delta, uint32_t frame, bool historyOnly);
+  // The frame of the last shiftOriginBy, so a host's re-sent transform that only differs by the shift's rounding
+  // keeps the shifted one (InstanceManager::updateInstance).
+  uint32_t getOriginShiftFrame() const { return m_originShiftFrame; }
   
   // Move to the new transform and retain previous transforms as history (call the first time a transform changes per frame)
   bool move(const Matrix4& objectToWorld);
@@ -147,6 +153,7 @@ public:
   void setCustomIndexBit(uint32_t oneBitMask, bool value);
   bool getCustomIndexBit(uint32_t oneBitMask) const;
   bool isHidden() const { return m_isHidden; }
+  bool isSecondaryRaysOnly() const { return m_secondaryRaysOnly; }
   void setHidden(bool value) { m_isHidden = value; }
   // Returns true when the instance is alpha tested or blended and rtx.enableAlphaTest or rtx.enableAlphaBlend is off.
   // The external show paths of the retained scene and retained v2 must not show such an instance.
@@ -257,6 +264,7 @@ private:
 
   mutable uint32_t m_frameLastUpdated = kInvalidFrameIndex;
   mutable uint32_t m_frameCreated = kInvalidFrameIndex;
+  uint32_t m_originShiftFrame = kInvalidFrameIndex;
 
   // Particle-emitter spawn-discontinuity guard state, lazily allocated (null for non-emitter instances).
   // Persistent lifecycle state, intentionally not synced in copyInstanceDataFrom.
@@ -286,6 +294,8 @@ private:
 
   bool m_isHidden = false;
   bool m_isPlayerModel = false;
+  // Camera rays skip the instance (SceneDraw::secondaryRaysOnly, applied in refreshBillboardsForCurrentFrame).
+  bool m_secondaryRaysOnly = false;
   bool m_isWorldSpaceUI = false;
   bool m_isUnordered = false;
   bool m_isObjectToWorldMirrored = false;
@@ -496,6 +506,9 @@ public:
   // Creates view model instances and their virtual counterparts
   void createViewModelInstances(Rc<DxvkContext> ctx, const CameraManager& cameraManager, const RayPortalManager& rayPortalManager);
 
+  // Mean linear scale of this frame's view-model perspective correction (1 without one).
+  float getViewModelDistanceScale() const { return m_viewModelDistanceScale; }
+
   void createPlayerModelVirtualInstances(Rc<DxvkContext> ctx, const CameraManager& cameraManager, const RayPortalManager& rayPortalManager);
 
   void findPortalForVirtualInstances(const CameraManager& cameraManager, const RayPortalManager& rayPortalManager);
@@ -520,6 +533,8 @@ private:
   std::function<void(RtInstance*)> m_instanceFreedHook;
   std::vector<RtInstance*> m_viewModelCandidates;
   uint32_t m_viewModelCandidatesFrameId = kInvalidFrameIndex;
+  // Mean linear scale of this frame's view-model perspective correction (1 without one).
+  float m_viewModelDistanceScale = 1.0f;
   std::vector<RtInstance*> m_playerModelInstances;
   uint32_t m_playerModelInstancesFrameId = kInvalidFrameIndex;
   std::vector<IntersectionBillboard> m_billboards;
@@ -584,6 +599,11 @@ private:
   bool applyDeveloperOptions(RtInstance& currentInstance, const SceneDraw& drawCall);
 
   void createBillboards(RtInstance& instance, const Vector3& cameraViewDirection);
+  // The body of refreshBillboardsForCurrentFrame before the secondary-rays-only step.
+  void refreshBillboardsAndBeams(RtInstance& currentInstance, CameraType::Enum cameraType, const Vector3& cameraViewDirection);
+  // REMIXAPI_INSTANCE_RAY_VISIBILITY_FLAG_SECONDARY_ONLY: clears the camera-ray mask bits of a flagged instance after
+  // the billboard step, or hides it when the options cannot keep camera rays away from it (secondary_rays).
+  void applySecondaryRaysOnly(RtInstance& instance, CameraType::Enum cameraType);
 
   void createBeams(RtInstance& instance);
 

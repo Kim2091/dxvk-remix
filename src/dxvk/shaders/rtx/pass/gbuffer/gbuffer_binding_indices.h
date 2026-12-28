@@ -119,6 +119,15 @@
 // and the PSR passes dispatch indirectly over them (gbuffer_rayquery_compact.comp.slang).
 #define GBUFFER_BINDING_COMPACT_PSR_LIST                                        152
 #define GBUFFER_BINDING_COMPACT_PSR_ARGS                                        153
+// The raster first hit's visibility buffer, read by the GBUFFER_VISIBILITY_INPUT kernels.
+#define GBUFFER_BINDING_RASTER_FIRST_HIT_INPUT                                  154
+// The layer images (RG8: the pixel's OpenPBR coat weight and roughness), written by the kernels with the layer code
+// (OPAQUE_MATERIAL_LAYERS) for pixels with OpenPBR layers. Bound to null until a layered material is loaded.
+#define GBUFFER_BINDING_PRIMARY_LAYERS_OUTPUT                                   155
+#define GBUFFER_BINDING_SECONDARY_LAYERS_OUTPUT                                 156
+// The secondary surface of a split coat PSR pixel (R32G32_UINT: its material data 0 and surface index), allocated
+// with the layer images (documentation/EnergyConservingBsdf.md, "Split coat PSR").
+#define GBUFFER_BINDING_SECONDARY_LAYER_SURFACE_OUTPUT                          157
 
 
 #define GBUFFER_MIN_BINDING                         GBUFFER_BINDING_LINEAR_WRAP_SAMPLER

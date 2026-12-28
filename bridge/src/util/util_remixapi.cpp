@@ -23,6 +23,7 @@
 #include "util_remixapi.h"
 
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <type_traits>
 #include <typeinfo>
@@ -274,6 +275,8 @@ REMIX_API_HANDLE_FUNCS(remixapi_LightHandle)
 // MaterialInfo //
 //////////////////
 
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfo) == 80, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfo) == 56, "recheck Bridge member list here");
 #define MaterialInfoVars sType, \
                          hash, \
                          albedoTexture, \
@@ -306,6 +309,8 @@ void MaterialInfo::_dtor() {
 }
 
 
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfoOpaqueEXT) == 128, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfoOpaqueEXT) == 108, "recheck Bridge member list here");
 #define MaterialInfoOpaqueVars sType, \
                                roughnessTexture, \
                                metallicTexture, \
@@ -347,6 +352,8 @@ void MaterialInfoOpaque::_dtor() {
 }
 
 
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfoOpaqueSubsurfaceEXT) == 104, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfoOpaqueSubsurfaceEXT) == 80, "recheck Bridge member list here");
 #define MaterialInfoOpaqueSubsurfaceVars sType, \
                                          subsurfaceTransmittanceTexture, \
                                          subsurfaceThicknessTexture, \
@@ -372,6 +379,8 @@ void MaterialInfoOpaqueSubsurface::_dtor() {
 }
 
 
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfoTranslucentEXT) == 56, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfoTranslucentEXT) == 44, "recheck Bridge member list here");
 #define MaterialInfoTranslucentVars sType, \
                                     transmittanceTexture, \
                                     refractiveIndex, \
@@ -395,6 +404,8 @@ void MaterialInfoTranslucent::_dtor() {
 }
 
 
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_MaterialInfoPortalEXT) == 24, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_MaterialInfoPortalEXT) == 16, "recheck Bridge member list here");
 #define MaterialInfoPortalVars sType, \
                                rayPortalIndex, \
                                rotationSpeed
@@ -411,9 +422,28 @@ void MaterialInfoPortal::_deserialize(void*& pDeserialize) {
 void MaterialInfoPortal::_dtor() {
 }
 
+
+#define MaterialInfoOpaqueSkyLitParticleVars sType, \
+                                             skyLitParticle
+uint32_t MaterialInfoOpaqueSkyLitParticle::_calcSize() const {
+  return fold_helper::calcSize(MaterialInfoOpaqueSkyLitParticleVars);
+}
+void MaterialInfoOpaqueSkyLitParticle::_serialize(void*& pSerialize) const {
+  fold_helper::serialize(pSerialize, MaterialInfoOpaqueSkyLitParticleVars);
+}
+void MaterialInfoOpaqueSkyLitParticle::_deserialize(void*& pDeserialize) {
+  pNext = nullptr;
+  fold_helper::deserialize(pDeserialize, MaterialInfoOpaqueSkyLitParticleVars);
+}
+void MaterialInfoOpaqueSkyLitParticle::_dtor() {
+}
+
 //////////////
 // MeshInfo //
 //////////////
+
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_MeshInfo) == 40, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_MeshInfo) == 24, "recheck Bridge member list here");
 
 uint32_t MeshInfo::_calcSize() const;
 template<>
@@ -439,11 +469,12 @@ uint32_t MeshInfo::_calcSize() const {
   return size;
 }
 
-static inline uint32_t blendWeightSizePerVtx(const remixapi_MeshInfoSkinning& skinning) {
-  return skinning.blendWeights_count * skinning.bonesPerVertex * sizeof(float);
+// The counts already cover every vertex (bonesPerVertex * vertexCount, see remix_c.h).
+static inline uint32_t blendWeightsSize(const remixapi_MeshInfoSkinning& skinning) {
+  return skinning.blendWeights_count * sizeof(float);
 }
-static inline uint32_t blendIndicesSizePerVtx(const remixapi_MeshInfoSkinning& skinning) {
-  return skinning.blendIndices_count * skinning.bonesPerVertex * sizeof(uint32_t);
+static inline uint32_t blendIndicesSize(const remixapi_MeshInfoSkinning& skinning) {
+  return skinning.blendIndices_count * sizeof(uint32_t);
 }
 template<>
 static inline uint32_t sizeOf(const remixapi_MeshInfoSurfaceTriangles& surface) {
@@ -456,9 +487,9 @@ static inline uint32_t sizeOf(const remixapi_MeshInfoSurfaceTriangles& surface) 
   if(surface.skinning_hasvalue) {
     size += sizeOf(surface.skinning_value.bonesPerVertex);
     size += sizeOf(surface.skinning_value.blendWeights_count);
-    size += surface.vertices_count * blendWeightSizePerVtx(surface.skinning_value);
+    size += blendWeightsSize(surface.skinning_value);
     size += sizeOf(surface.skinning_value.blendIndices_count);
-    size += surface.vertices_count * blendIndicesSizePerVtx(surface.skinning_value);
+    size += blendIndicesSize(surface.skinning_value);
   }
   size += sizeof(uint32_t);
   return size;
@@ -491,12 +522,10 @@ void serialize(const remixapi_MeshInfoSurfaceTriangles& surface, void*& pSeriali
     bridge_util::serialize(skinning.bonesPerVertex, pSerialize);
     // Blend Weights
     bridge_util::serialize(skinning.blendWeights_count, pSerialize);
-    const size_t blendWeightsSize = surface.vertices_count * blendWeightSizePerVtx(skinning);
-    bridge_util::serialize(skinning.blendWeights_values, pSerialize, blendWeightsSize);
+    bridge_util::serialize(skinning.blendWeights_values, pSerialize, blendWeightsSize(skinning));
     // Blend Indices
     bridge_util::serialize(skinning.blendIndices_count, pSerialize);
-    const size_t blendIndicesSize = surface.vertices_count * blendIndicesSizePerVtx(skinning);
-    bridge_util::serialize(skinning.blendIndices_values, pSerialize, blendIndicesSize);
+    bridge_util::serialize(skinning.blendIndices_values, pSerialize, blendIndicesSize(skinning));
   }
   bridge_util::serialize(surface.material, pSerialize);
 }
@@ -524,12 +553,10 @@ void deserialize(void*& pDeserialize, remixapi_MeshInfoSurfaceTriangles& surface
     bridge_util::deserialize(pDeserialize, skinning.bonesPerVertex);
     // Blend Weights
     bridge_util::deserialize(pDeserialize, skinning.blendWeights_count);
-    const size_t blendWeightsSize = surface.vertices_count * blendWeightSizePerVtx(skinning);
-    deserialize_const_p(pDeserialize, skinning.blendWeights_values, blendWeightsSize);
+    deserialize_const_p(pDeserialize, skinning.blendWeights_values, blendWeightsSize(skinning));
     // Blend Indices
     bridge_util::deserialize(pDeserialize, skinning.blendIndices_count);
-    const size_t blendIndicesSize = surface.vertices_count * blendIndicesSizePerVtx(skinning);
-    deserialize_const_p(pDeserialize, skinning.blendIndices_values, blendIndicesSize);
+    deserialize_const_p(pDeserialize, skinning.blendIndices_values, blendIndicesSize(skinning));
   }
   bridge_util::deserialize(pDeserialize, surface.material);
 }
@@ -705,6 +732,185 @@ void InstanceInfoTransforms::_deserialize(void*& pDeserialize) {
 }
 void InstanceInfoTransforms::_dtor() {
   delete boneTransforms_values;
+}
+
+
+//////////////////
+// MeshDescInfo //
+//////////////////
+
+// The arrays cross as their bytes, so their layouts must be the same on x86 and x64.
+static_assert(sizeof(remixapi_VertexStream) == 32, "recheck Bridge member list here");
+static_assert(sizeof(remixapi_VertexAttribute) == 56, "recheck Bridge member list here");
+static_assert(sizeof(remixapi_IndexDesc) == 32, "recheck Bridge member list here");
+static_assert(sizeof(remixapi_SubmeshDesc) == 56, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_MeshDescInfo) == 112, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_MeshDescInfo) == 80, "recheck Bridge member list here");
+
+uint32_t MeshDescInfo::_calcSize() const {
+  uint32_t size = 0;
+  size += sizeOf(sType);
+  size += sizeOf(flags);
+  size += sizeOf(_reserved);
+  size += sizeOf(hash);
+  size += sizeOf(streams_count);
+  size += streams_count * uint32_t(sizeof(remixapi_VertexStream));
+  size += sizeOf(attributes_count);
+  size += attributes_count * uint32_t(sizeof(remixapi_VertexAttribute));
+  size += uint32_t(sizeof(remixapi_IndexDesc));
+  size += sizeOf(submeshes_count);
+  size += submeshes_count * uint32_t(sizeof(remixapi_SubmeshDesc));
+  return size;
+}
+void MeshDescInfo::_serialize(void*& pSerialize) const {
+  bridge_util::serialize(sType, pSerialize);
+  bridge_util::serialize(flags, pSerialize);
+  bridge_util::serialize(_reserved, pSerialize);
+  bridge_util::serialize(hash, pSerialize);
+  bridge_util::serialize(streams_count, pSerialize);
+  bridge_util::serialize(streams_values, pSerialize, streams_count * uint32_t(sizeof(remixapi_VertexStream)));
+  bridge_util::serialize(attributes_count, pSerialize);
+  bridge_util::serialize(attributes_values, pSerialize, attributes_count * uint32_t(sizeof(remixapi_VertexAttribute)));
+  bridge_util::serialize(&indices, pSerialize, uint32_t(sizeof(remixapi_IndexDesc)));
+  bridge_util::serialize(submeshes_count, pSerialize);
+  bridge_util::serialize(submeshes_values, pSerialize, submeshes_count * uint32_t(sizeof(remixapi_SubmeshDesc)));
+}
+void MeshDescInfo::_deserialize(void*& pDeserialize) {
+  pNext = nullptr;
+  bridge_util::deserialize(pDeserialize, sType);
+  bridge_util::deserialize(pDeserialize, flags);
+  bridge_util::deserialize(pDeserialize, _reserved);
+  bridge_util::deserialize(pDeserialize, hash);
+  bridge_util::deserialize(pDeserialize, streams_count);
+  deserialize_const_p(pDeserialize, streams_values, streams_count * uint32_t(sizeof(remixapi_VertexStream)));
+  bridge_util::deserialize(pDeserialize, attributes_count);
+  deserialize_const_p(pDeserialize, attributes_values, attributes_count * uint32_t(sizeof(remixapi_VertexAttribute)));
+  bridge_util::deserialize(pDeserialize, &indices, uint32_t(sizeof(remixapi_IndexDesc)));
+  bridge_util::deserialize(pDeserialize, submeshes_count);
+  deserialize_const_p(pDeserialize, submeshes_values, submeshes_count * uint32_t(sizeof(remixapi_SubmeshDesc)));
+}
+void MeshDescInfo::_dtor() {
+  delete[] reinterpret_cast<const uint8_t*>(streams_values);
+  delete[] reinterpret_cast<const uint8_t*>(attributes_values);
+  delete[] reinterpret_cast<const uint8_t*>(submeshes_values);
+}
+
+
+////////////////////
+// MeshUpdateInfo //
+////////////////////
+
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_MeshUpdateInfo) == 32, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_MeshUpdateInfo) == 24, "recheck Bridge member list here");
+#define MeshUpdateInfoVars sType, \
+                           flags, \
+                           submesh, \
+                           firstVertex, \
+                           vertexCount
+uint32_t MeshUpdateInfo::_calcSize() const {
+  return fold_helper::calcSize(MeshUpdateInfoVars);
+}
+void MeshUpdateInfo::_serialize(void*& pSerialize) const {
+  fold_helper::serialize(pSerialize, MeshUpdateInfoVars);
+}
+void MeshUpdateInfo::_deserialize(void*& pDeserialize) {
+  pNext = nullptr;
+  fold_helper::deserialize(pDeserialize, MeshUpdateInfoVars);
+}
+void MeshUpdateInfo::_dtor() {
+}
+
+
+//////////////////////////
+// SceneConventionsInfo //
+//////////////////////////
+
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_SceneConventionsInfo) == 40, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_SceneConventionsInfo) == 32, "recheck Bridge member list here");
+#define SceneConventionsInfoVars sType, \
+                                 flags, \
+                                 matrixLayout, \
+                                 uvOrigin, \
+                                 zUp, \
+                                 leftHanded, \
+                                 unitsPerMeter
+uint32_t SceneConventionsInfo::_calcSize() const {
+  return fold_helper::calcSize(SceneConventionsInfoVars);
+}
+void SceneConventionsInfo::_serialize(void*& pSerialize) const {
+  fold_helper::serialize(pSerialize, SceneConventionsInfoVars);
+}
+void SceneConventionsInfo::_deserialize(void*& pDeserialize) {
+  pNext = nullptr;
+  fold_helper::deserialize(pDeserialize, SceneConventionsInfoVars);
+}
+void SceneConventionsInfo::_dtor() {
+}
+
+
+//////////////////////
+// InstanceDescInfo //
+//////////////////////
+
+// The mesh crosses as the bridge's own handle, which the server maps to the runtime's.
+static_assert(sizeof(void*) != 8 || sizeof(remixapi_InstanceDescInfo) == 136, "recheck Bridge member list here");
+static_assert(sizeof(void*) != 4 || sizeof(remixapi_InstanceDescInfo) == 128, "recheck Bridge member list here");
+#define InstanceDescInfoVars sType, \
+                             id, \
+                             flags, \
+                             categoryFlags, \
+                             mesh, \
+                             transform, \
+                             textureTransform, \
+                             doubleSided, \
+                             _reserved
+uint32_t InstanceDescInfo::_calcSize() const {
+  return fold_helper::calcSize(InstanceDescInfoVars);
+}
+void InstanceDescInfo::_serialize(void*& pSerialize) const {
+  fold_helper::serialize(pSerialize, InstanceDescInfoVars);
+}
+void InstanceDescInfo::_deserialize(void*& pDeserialize) {
+  pNext = nullptr;
+  fold_helper::deserialize(pDeserialize, InstanceDescInfoVars);
+}
+void InstanceDescInfo::_dtor() {
+}
+
+
+// Flat structs cross as their body bytes, so each body must be the same on x86 and x64.
+static_assert(sizeof(remixapi_MaterialInfoMappingEXT) - offsetof(remixapi_MaterialInfoMappingEXT, bodySize) == 272,
+              "the body of a flat struct is the same on x86 and x64");
+static_assert(sizeof(remixapi_MaterialInfoLayersEXT) - offsetof(remixapi_MaterialInfoLayersEXT, bodySize) == 528,
+              "the body of a flat struct is the same on x86 and x64");
+static_assert(sizeof(remixapi_MaterialInfoCoverEXT) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize) == 216,
+              "the body of a flat struct is the same on x86 and x64");
+
+////////////////////
+// InstanceUpdate //
+////////////////////
+
+// The material crosses as the bridge's own handle, which the server maps to the runtime's.
+static_assert(sizeof(remixapi_InstanceUpdate) == 136, "recheck Bridge member list here");
+#define InstanceUpdateVars id, \
+                           flags, \
+                           visible, \
+                           transform, \
+                           material, \
+                           textureTransform, \
+                           tint, \
+                           categoryFlags, \
+                           _reserved
+uint32_t InstanceUpdate::_calcSize() const {
+  return fold_helper::calcSize(InstanceUpdateVars);
+}
+void InstanceUpdate::_serialize(void*& pSerialize) const {
+  fold_helper::serialize(pSerialize, InstanceUpdateVars);
+}
+void InstanceUpdate::_deserialize(void*& pDeserialize) {
+  fold_helper::deserialize(pDeserialize, InstanceUpdateVars);
+}
+void InstanceUpdate::_dtor() {
 }
 
 

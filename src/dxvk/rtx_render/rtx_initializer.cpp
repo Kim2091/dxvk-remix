@@ -27,6 +27,7 @@
 #include "rtx_context.h"
 #include "rtx_options.h"
 #include "rtx_fork_light_bvh.h"
+#include "rtx_fork_frame_features.h"
 #include "../../util/thread.h"
 #include "dxvk_context.h"
 #include "dxvk_device.h"
@@ -42,11 +43,14 @@
 #include "rtx_tone_mapping.h"
 #include "rtx_neural_radiance_cache.h"
 #include "rtx_ray_reconstruction.h"
+#include "rtx_raster_particles.h"
 #include "rtx_auto_exposure.h"
 #include "rtx_numos.h"
 #include "rtx_numos_settings.h"
+#include "rtx_opacity_micromap_manager.h"
 #include "rtx_option_manager.h"
 #include "rtx_stress.h"
+#include "rtx_wetness.h"
 
 namespace dxvk {
   RtxInitializer::RtxInitializer(DxvkDevice* device)
@@ -54,6 +58,8 @@ namespace dxvk {
   }
 
   void RtxInitializer::onDestroy() {
+    m_shaderStatusFile.reset();
+
     // Raised before the joins below so the asset loaders abandon their prim walks rather
     // than running the stage to completion - otherwise quitting while enhancements load
     // blocks for the whole remaining load and looks like a hang.
@@ -73,13 +79,13 @@ namespace dxvk {
 
   void RtxInitializer::initialize() {
     ShaderManager::getInstance()->setDevice(m_device);
+    DxvkObjects* pCommon = m_device->getCommon();
 
 #ifdef WITH_RTXIO
     if (RtxIo::enabled()) {
       RtxIo::get().initialize(m_device);
     }
     // start async before starting asset loading
-    DxvkObjects* pCommon = m_device->getCommon();
     pCommon->getTextureManager().startAsync();
 #endif
 
@@ -126,14 +132,25 @@ namespace dxvk {
 
     // Need to promote all of the hardware support Options before prewarming shaders.
     RtxOptionManager::applyPendingValues(m_device, /* forceOnChange */ true);
+    // Nothing has been rendered yet, so a clear that the option callbacks requested needs no context.
+    pCommon->getSceneManager().clearIfRequested(nullptr);
     RtxStress::apply();
 
     // The prewarm reads SER support through RtxOptions before RtxContext records it.
     // SER SPIR-V must never reach a driver without VK_NV_ray_tracing_invocation_reorder.
     RtxOptions::enableShaderExecutionReordering = RtxContext::checkIsShaderExecutionReorderingSupported(*m_device);
+    // RtxOptions::getEnableOpacityMicromap() picks the micromap flag of the ray tracing pipelines the prewarm registers,
+    // so it must give the answer the frames will get.
+    RtxOptions::setIsOpacityMicromapSupported(OpacityMicromapManager::checkIsOpacityMicromapSupported(*m_device));
 
     // Kick off shader prewarming
     startPrewarmShaders();
+
+    if (RtxOptions::Automation::writeShaderStatus()) {
+      m_shaderStatusFile = std::make_unique<ShaderStatusFile>([pPipelineManager = &pCommon->pipelineManager()] {
+        return pPipelineManager->pendingPipelineCount();
+      });
+    }
 
     // Load assets (if any) as early as possible
     if (RtxOptions::asyncAssetLoading()) {
@@ -218,7 +235,8 @@ namespace dxvk {
     AutoShaderPipelinePrewarmer::prewarmComputePipelines(pipelineManager);
 
     // The prewarm always registers every pipeline the active settings use. The pipeline cache decides whether they
-    // load or compile. It is keyed on the GPU and the driver, so an update compiles only the shaders it changed.
+    // load or compile. It is keyed on the GPU, the driver and, unless rtx.pipelineCache.keepAcrossBuilds is on, the
+    // runtime build.
     const DxvkPipelineCache::LoadResult cacheResult = pipelineManager.pipelineCache()->loadResult();
     const char* expectation =
       cacheResult == DxvkPipelineCache::LoadResult::Loaded ? "they should load from the caches" :
@@ -237,6 +255,11 @@ namespace dxvk {
   void RtxInitializer::registerPrewarmShaders() {
     DxvkObjects* pCommon = m_device->getCommon();
 
+    // The twins these options bind: the relief twins in frames with a displaced material, the unordered twins in every
+    // frame. The frame's own values replace these before its first pass.
+    ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Relief, reliefExtrasConfigured());
+    ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Unordered, indirectUnorderedConfigured());
+
     // Prewarm all the shaders we'll need for RT by registering them (per-pass) with the driver
     pCommon->metaPathtracerGbuffer().prewarmShaders(pCommon->pipelineManager());
     pCommon->metaPathtracerIntegrateDirect().prewarmShaders(pCommon->pipelineManager());
@@ -252,12 +275,54 @@ namespace dxvk {
     pCommon->metaNeuralRadianceCache().prewarmShaders(pCommon->pipelineManager());
     pCommon->metaRayReconstruction().prewarmShaders(pCommon->pipelineManager());
     pCommon->metaNumos().prewarmShaders();
+    RtxRasterParticles::prewarmShaders();
 
     prewarmLightBvhSelectSlim();
+
+    registerLayersTwins();
+  }
+
+  bool RtxInitializer::layersTwinsWanted() const {
+    const EnergyConservingBsdfMode mode = EnergyConservingBsdfOptions::mode();
+    const SceneManager& sceneManager = m_device->getCommon()->getSceneManager();
+    // Layered materials: the frames bind the twins from the first material with a coat, fuzz, metal tint or thin-film
+    // IOR (kSceneLayers, sticky). The toggles decide whether materials carry those layers; a layered material that
+    // exists already (an authored thin-film IOR needs no toggle) counts too. Legacy never binds the twins.
+    if (mode != EnergyConservingBsdfMode::Legacy &&
+        (EnergyConservingBsdfOptions::enableCoat() || EnergyConservingBsdfOptions::enableFuzz() ||
+         EnergyConservingBsdfOptions::enableMetalTint() || sceneManager.hasCreatedLayeredMaterial())) {
+      return true;
+    }
+    return RtxWetness::coatPossible(RtxWetness::enable(), RtxWetness::asCoat(), mode,
+                                    sceneManager.hasCreatedOpenPbrMaterial(mode));
+  }
+
+  void RtxInitializer::registerLayersTwins() {
+    // The frames bind the layers twins once a layered material exists or the water coat has been active
+    // (documentation/EnergyConservingBsdf.md, "Layers variant"; Wetness.md, "Wetness as a coat"). Those latch after the
+    // startup prewarm, in the world, where a ray tracing twin (SHaRC update and query) that is not ready makes the frame
+    // wait for it, so the prewarm registers them whenever a frame can bind them. The passes with twins register their
+    // variants again with the twins on for this thread only, which the frames do not read.
+    m_layersTwinsRegistered = layersTwinsWanted();
+    if (!m_layersTwinsRegistered) {
+      return;
+    }
+
+    DxvkObjects* pCommon = m_device->getCommon();
+    ShaderManager::ScopedThreadTwins layersTwins(ShaderManager::TwinKind::Layers);
+
+    pCommon->metaPathtracerGbuffer().prewarmShaders(pCommon->pipelineManager());
+    pCommon->metaPathtracerIntegrateDirect().prewarmShaders(pCommon->pipelineManager());
+    pCommon->metaPathtracerIntegrateIndirect().prewarmShaders(pCommon->pipelineManager());
+    pCommon->metaReSTIRGIRayQuery().prewarmShaders(pCommon->pipelineManager());
+
+    // The RTXDI kernels, ReSTIR GI final shading and PSR prepare are only on the automatic list.
+    AutoShaderPipelinePrewarmer::registerComputePipelinesAgain();
   }
 
   RtxInitializer::PrewarmProgress RtxInitializer::updateStartupPrewarm() {
     PrewarmProgress progress;
+    std::lock_guard<dxvk::mutex> lock(m_prewarmMutex);
     if (!m_startupPrewarmRunning) {
       return progress;
     }
@@ -295,8 +360,12 @@ namespace dxvk {
   void RtxInitializer::refreshPrewarm() {
     // An option change can make other shader variants reachable. Registering is idempotent: a shader that exists is
     // looked up, and only new ones are compiled.
+    std::lock_guard<dxvk::mutex> lock(m_prewarmMutex);
     const uint32_t generation = RtxOptionManager::valueChangeGeneration();
-    if (generation == m_prewarmOptionGeneration || !prewarmEnabled()) {
+    // The first layered material, or the first OpenPBR material (the water coat in the Opt-in mode), can make the twins
+    // bindable without an option change.
+    const bool layersTwinsMissing = !m_layersTwinsRegistered && layersTwinsWanted();
+    if ((generation == m_prewarmOptionGeneration && !layersTwinsMissing) || !prewarmEnabled()) {
       return;
     }
 
@@ -317,7 +386,10 @@ namespace dxvk {
     if (queued == 0) {
       return;
     }
-    Logger::info(str::format("[ShaderPrewarm] options changed (", changed, "): ", queued, " pipelines queued for the new settings",
+    const std::string reason = changed.empty() && layersTwinsMissing
+      ? std::string("layered materials or the water coat became possible")
+      : str::format("options changed (", changed, ")");
+    Logger::info(str::format("[ShaderPrewarm] ", reason, ": ", queued, " pipelines queued for the new settings",
                              m_raytracedFrameSeen ? "" : ", before the first 3D frame"));
 
     // Before the first 3D frame, the wait screen covers these like the startup prewarm.
@@ -327,6 +399,7 @@ namespace dxvk {
   }
 
   void RtxInitializer::onRaytracedFrame() {
+    std::lock_guard<dxvk::mutex> lock(m_prewarmMutex);
     if (m_firstFramesReported) {
       return;
     }
@@ -357,6 +430,8 @@ namespace dxvk {
     Logger::info(str::format("[ShaderPrewarm] first ", uint32_t(kFirstFramesReportSeconds), " s of 3D frames: ", onDemand,
                              " pipelines compiled on demand (", onDemandMs, " ms the frames waited), ", background,
                              " compiled in the background (", backgroundMs, " ms)"));
+    // Every pipeline compiled since the startup prewarm finished, the wait screen and the first 3D frames included.
+    Logger::info(str::format("[ShaderPrewarm] missed by the prewarm: ", cache->lateCompileList()));
   }
 
   void RtxInitializer::waitForShaderPrewarm() {

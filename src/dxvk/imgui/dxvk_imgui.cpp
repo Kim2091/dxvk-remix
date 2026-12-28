@@ -20,7 +20,9 @@
 * DEALINGS IN THE SOFTWARE.
 */
 
+#include <array>
 #include <cassert>
+#include <cstdio>
 #include <ctime>
 #include <tuple>
 #include <string>
@@ -100,6 +102,8 @@
 #include "rtx_render/rtx_numos_ui.h"
 #include "rtx_render/rtx_sky_ui.h"
 #include "../rtx_render/rtx_sharc.h"
+#include "../rtx_render/rtx_pt_performance.h"
+#include "../rtx_render/rtx_wave_size.h"
 #include "../dxvk_instance.h"
 
 
@@ -189,6 +193,9 @@ namespace dxvk {
     uint32_t textureFeatureFlags = 0;
   };
   std::unordered_map<XXH64_hash_t, ImGuiTexture> g_imguiTextureMap;
+  // Textures are added and released on the game's thread (and on the thread of a Remix API texture import), while the
+  // menu reads the list on the render thread. Recursive, because a menu loop may release a texture while it reads.
+  std::recursive_mutex g_imguiTextureMapMutex;
   fast_unordered_cache<FogState> g_imguiFogMap;
   XXH64_hash_t g_usedFogStateHash;
   std::mutex g_imguiFogMapMutex; // protects g_imguiFogMap
@@ -212,6 +219,7 @@ namespace dxvk {
     {"ignorelights", "Ignore Lights (optional)", &RtxOptions::ignoreLightsObject()},
     {"particletextures", "Particle Texture (optional)", &RtxOptions::particleTexturesObject()},
     {"haircardtextures", "Hair Cards Texture (optional)", &RtxOptions::hairCardTexturesObject()},
+    {"viewerlittextures", "Lit From the Viewer's Side (optional)", &RtxOptions::viewerLitTexturesObject()},
     {"beamtextures", "Beam Texture (optional)", &RtxOptions::beamTexturesObject()},
     {"lightconvertertextures", "Add Light to Textures (optional)", &RtxOptions::lightConverterObject()},
     {"decaltextures", "Decal Texture (optional)", &RtxOptions::decalTexturesObject()},
@@ -227,6 +235,15 @@ namespace dxvk {
     {"raytracedRenderTargetTextures","Raytraced Render Target Textures (optional)", &RtxOptions::raytracedRenderTargetTexturesObject(), ImGUI::kTextureFlagsRenderTarget},
     {"particleemittertextures","Particle Emitters (optional)", &RtxOptions::particleEmitterTexturesObject()},
     {"smoothnormalstextures","Smooth Normals (optional)", &RtxOptions::smoothNormalsTexturesObject()}
+  };
+
+  RemixGui::ComboWithKey<EnergyConservingBsdfMode> energyConservingBsdfModeCombo {
+    "Energy-Conserving BSDF",
+    RemixGui::ComboWithKey<EnergyConservingBsdfMode>::ComboEntries { {
+        {EnergyConservingBsdfMode::Legacy, "Legacy"},
+        {EnergyConservingBsdfMode::OptIn, "Opt-in Materials Only"},
+        {EnergyConservingBsdfMode::All, "All Opaque Materials"}
+    } }
   };
 
   RemixGui::ComboWithKey<RenderPassGBufferRaytraceMode> renderPassGBufferRaytraceModeCombo {
@@ -252,6 +269,15 @@ namespace dxvk {
         {RenderPassIntegrateIndirectRaytraceMode::RayQuery, "RayQuery (CS)"},
         {RenderPassIntegrateIndirectRaytraceMode::RayQueryRayGen, "RayQuery (RGS)"},
         {RenderPassIntegrateIndirectRaytraceMode::TraceRay, "TraceRay (RGS)"}
+    } }
+  };
+
+  RemixGui::ComboWithKey<PtPerformanceFirstHit> ptPerformanceFirstHitCombo {
+    "First Hit",
+    RemixGui::ComboWithKey<PtPerformanceFirstHit>::ComboEntries { {
+        {PtPerformanceFirstHit::Trace, "Trace"},
+        {PtPerformanceFirstHit::Raster, "Raster"},
+        {PtPerformanceFirstHit::Auto, "Auto"}
     } }
   };
 
@@ -492,6 +518,7 @@ namespace dxvk {
       { RtxFramePassStage::FSR, "FSR" },
       { RtxFramePassStage::TAA, "TAA" },
       { RtxFramePassStage::DustParticles, "DustParticles" },
+      { RtxFramePassStage::RasterParticles, "RasterParticles" },
       { RtxFramePassStage::Bloom, "Bloom" },
       { RtxFramePassStage::PostFX, "PostFX" },
       { RtxFramePassStage::AutoExposure_Histogram, "AutoExposure_Histogram" },
@@ -699,7 +726,10 @@ namespace dxvk {
   }
 
   ImGUI::~ImGUI() {
-    g_imguiTextureMap.clear();
+    {
+      const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
+      g_imguiTextureMap.clear();
+    }
 
     ImGui::SetCurrentContext(m_context);
     ImPlot::SetCurrentContext(m_plotContext);
@@ -729,6 +759,7 @@ namespace dxvk {
   }
   
   void ImGUI::AddTexture(const XXH64_hash_t hash, const Rc<DxvkImageView>& imageView, uint32_t textureFeatureFlags) {
+    const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
     if (g_imguiTextureMap.find(hash) == g_imguiTextureMap.end()) {
       ImGuiTexture texture;
       texture.imageView = imageView; // Hold a refcount
@@ -744,6 +775,7 @@ namespace dxvk {
     }
     
     // Note: Erase will do nothing if the hash does not exist in the map, and erase it if it is.
+    const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
     g_imguiTextureMap.erase(hash);
   }
 
@@ -842,12 +874,6 @@ namespace dxvk {
       // Target user layer for UI state changes (this is a user preference)
       RtxOptionLayerTarget layerTarget(RtxOptionEditTarget::User);
       RtxOptions::showUI.setDeferred(type);
-    }
-
-    // The shader prewarm wait screen keeps holding the game's input after the menu closes.
-    if (RtxOptions::blockInputToGameInUI()) {
-      BridgeMessageChannel::get().send("UWM_REMIX_UIACTIVE_MSG",
-                                       type != UIType::None || m_prewarmScreenActive ? 1 : 0, 0);
     }
   }
   
@@ -972,10 +998,9 @@ namespace dxvk {
       RtxOptions::showDxvkHud.setDeferred(!RtxOptions::showDxvkHud());
     }
 
-    if (checkHotkeyState(RtxScreenshot::hotkey())) {
-      m_device->getCommon()->metaScreenshot().request();
-    }
+    RtxPerfOverlay::processHotkeys();
 
+    m_device->getCommon()->metaScreenshot().processHotkeys();
 
     // Toggle ImGUI mouse cursor. Alt-Del
     if (io.KeyAlt && ImGui::IsKeyPressed(ImGui::GetKeyIndex(ImGuiKey_Delete))) {
@@ -988,8 +1013,53 @@ namespace dxvk {
     }
   }
 
+  void ImGUI::hideSystemCursor() {
+    for (; m_uiCursorShows > 0; --m_uiCursorShows) {
+      ShowCursor(FALSE);
+    }
+    // ShowCursor reports the display count only by changing it. The UI hides until the count is below zero, then gives
+    // back the extra hides, so the count settles at -1 while it stays hidden, or at the game's own lower value.
+    int count = 0;
+    do {
+      count = ShowCursor(FALSE);
+      ++m_uiCursorHides;
+    } while (count >= 0);
+    while (count < -1 && m_uiCursorHides > 0) {
+      count = ShowCursor(TRUE);
+      --m_uiCursorHides;
+    }
+  }
+
+  void ImGUI::showSystemCursor() {
+    for (; m_uiCursorHides > 0; --m_uiCursorHides) {
+      ShowCursor(TRUE);
+    }
+    // The same settling as in hideSystemCursor, with the count held at 0 or the game's own higher value.
+    int count = 0;
+    do {
+      count = ShowCursor(TRUE);
+      ++m_uiCursorShows;
+    } while (count < 0);
+    while (count > 0 && m_uiCursorShows > 0) {
+      count = ShowCursor(FALSE);
+      --m_uiCursorShows;
+    }
+  }
+
+  void ImGUI::restoreSystemCursor() {
+    // Only the UI's own ShowCursor calls are undone, so a game that hides its cursor keeps it hidden.
+    for (; m_uiCursorHides > 0; --m_uiCursorHides) {
+      ShowCursor(TRUE);
+    }
+    for (; m_uiCursorShows > 0; --m_uiCursorShows) {
+      ShowCursor(FALSE);
+    }
+  }
+
   void ImGUI::update(const Rc<DxvkContext>& ctx) {
     processHotkeys();
+    RtFreeCamera& freeCamera = ctx->getCommonObjects()->getSceneManager().getCameraManager().getFreeCamera();
+    updateFreeCameraInput(freeCamera);
     updateQuickActions(ctx);
 
     m_splash->update(m_largeFont);
@@ -1011,7 +1081,11 @@ namespace dxvk {
       }
     }
 
-    const auto showUI = RtxOptions::showUI();
+    if (!hidesInterface()) {
+      freeCamera.showGuides();
+    }
+
+    const auto showUI = hidesInterface() ? UIType::None : RtxOptions::showUI();
     if (showUI == UIType::Advanced) {
       showMainMenu(ctx);
 
@@ -1025,6 +1099,16 @@ namespace dxvk {
       }
     }
     
+    // The graphics settings menu and the first use guide cover the game, so the camera window waits behind them.
+    const bool showsCameraWindow = freeCamera.isWindowOpen() && (showUI == UIType::None || showUI == UIType::Advanced);
+    if (showsCameraWindow) {
+      switch (freeCamera.showWindow(showUI == UIType::Advanced, m_device->getCommon()->metaScreenshot())) {
+      case RtFreeCamera::MenuRequest::Show: switchMenu(UIType::Advanced); break;
+      case RtFreeCamera::MenuRequest::Hide: switchMenu(UIType::None); break;
+      case RtFreeCamera::MenuRequest::None: break;
+      }
+    }
+
     // Render any blocked edit popup warnings
     RemixGui::RenderRtxOptionBlockedEditPopup();
 
@@ -1039,27 +1123,43 @@ namespace dxvk {
       showWeatherPresetWindow(ctx.ptr());
     }
 
-    if (showUI == UIType::None) {
+    if (freeCamera.holdsMouse()) {
+      ImGui::GetIO().MouseDrawCursor = false;
+      hideSystemCursor();
+    } else if (showUI == UIType::None && !showsCameraWindow) {
       ImGui::CloseCurrentPopup();
       ImGui::GetIO().MouseDrawCursor = false;
+      restoreSystemCursor();
     } else {
-      if (RtxOptions::showUICursor()) {
+      // The software cursor replaces the system cursor only over the game window, so the process's other windows, such
+      // as a tool's control panel, keep their cursor.
+      POINT position {};
+      const HWND hovered = GetCursorPos(&position) ? WindowFromPoint(position) : nullptr;
+      const bool overGame = hovered != nullptr && (hovered == m_gameHwnd || GetAncestor(hovered, GA_ROOT) == m_gameHwnd);
+      if (RtxOptions::showUICursor() && overGame) {
         ImGui::GetIO().MouseDrawCursor = true;
-        // Force display counter into invisible state
-        while (ShowCursor(FALSE) >= 0) { }
+        hideSystemCursor();
+      } else if (RtxOptions::showUICursor()) {
+        ImGui::GetIO().MouseDrawCursor = false;
+        restoreSystemCursor();
       } else {
-        // Force display counter into visible state
-        while (ShowCursor(TRUE) < 0) {  }
+        ImGui::GetIO().MouseDrawCursor = false;
+        showSystemCursor();
       }
     }
 
     showShaderPrewarmScreen(ctx);
+    updateGameInputHold(freeCamera, ctx->getCommonObjects()->metaSkyHazeTiming().holdsGameInput());
 
+    showRayViewLegend();
     showHudMessages(ctx);
+    showPerfOverlay();
 
     // The notice draws in the user menu's font, at the size the menu would pick for this output.
     const float noticeScale = std::max(1.0f, ImGui::GetMainViewport()->Size.y / 1080.0f);
-    FaultNotice::showToast(getUserMenuFont((largeUiMode() ? 24.0f : 18.0f) * noticeScale), showUI != UIType::None);
+    if (!hidesInterface()) {
+      FaultNotice::showToast(getUserMenuFont((largeUiMode() ? 24.0f : 18.0f) * noticeScale), showUI != UIType::None);
+    }
 
 #ifdef REMIX_DEVELOPMENT
     // Show visual indicator when crash hotkeys are armed (one option arms both CPU and GPU crash hotkeys)
@@ -1075,6 +1175,89 @@ namespace dxvk {
 #endif
 
     ImGui::Render();
+  }
+
+  void ImGUI::openCameraWindow(RtFreeCamera& freeCamera) {
+    freeCamera.openWindow();
+    switchMenu(UIType::None);
+  }
+
+  void ImGUI::updateFreeCameraInput(RtFreeCamera& freeCamera) {
+    if (RtFreeCamera::isKeyPressed(RtFreeCamera::keyToggleWindow())) {
+      if (freeCamera.isWindowOpen()) {
+        freeCamera.closeWindow();
+      } else {
+        openCameraWindow(freeCamera);
+      }
+    }
+
+    RtFreeCamera::WindowInput window;
+    window.menuOpen = RtxOptions::showUI() != UIType::None;
+    // Opening a menu shows everything again.
+    if (freeCamera.isInterfaceHidden() && window.menuOpen && !m_wasMenuOpen) {
+      freeCamera.showInterface();
+    }
+    m_wasMenuOpen = window.menuOpen;
+    window.paused = m_prewarmScreenActive;
+    if (m_overlayWin.ptr() != nullptr) {
+      window.gameInForeground = m_overlayWin->isOurForeground();
+      window.hasRawMouse = m_overlayWin->takeRawMouseMovement(window.rawMouseRight, window.rawMouseDown);
+    } else {
+      window.gameInForeground = GetForegroundWindow() == m_gameHwnd;
+    }
+    freeCamera.readInput(window);
+
+    if (m_hidesInterface.exchange(freeCamera.isInterfaceHidden(), std::memory_order_relaxed) != freeCamera.isInterfaceHidden()) {
+      if (freeCamera.isInterfaceHidden()) {
+        m_menuBeforeHiding = RtxOptions::showUI();
+        switchMenu(UIType::None);
+      } else if (!window.menuOpen) {
+        switchMenu(m_menuBeforeHiding);
+      }
+    }
+
+    // The cursor itself turns the camera when there is no raw input, so it is left alone then.
+    if (freeCamera.holdsMouse() && !freeCamera.isLooking() && window.hasRawMouse) {
+      keepCursorInWindow();
+    }
+
+    // The cursor comes back where the right mouse button was pressed.
+    if (freeCamera.isLooking() && !m_lookCursor.has_value()) {
+      POINT cursor {};
+      if (GetCursorPos(&cursor)) {
+        m_lookCursor = cursor;
+      }
+    } else if (m_lookCursor.has_value() && (!freeCamera.isLooking() || window.hasRawMouse)) {
+      if (window.gameInForeground) {
+        SetCursorPos(m_lookCursor->x, m_lookCursor->y);
+      }
+      if (!freeCamera.isLooking()) {
+        m_lookCursor.reset();
+      }
+    }
+  }
+
+  void ImGUI::keepCursorInWindow() {
+    RECT client {};
+    POINT cursor {};
+    if (!GetClientRect(m_gameHwnd, &client) || !GetCursorPos(&cursor)) {
+      return;
+    }
+    POINT center { client.right / 2, client.bottom / 2 };
+    ClientToScreen(m_gameHwnd, &center);
+    if (std::abs(cursor.x - center.x) > client.right / 4 || std::abs(cursor.y - center.y) > client.bottom / 4) {
+      SetCursorPos(center.x, center.y);
+    }
+  }
+
+  void ImGUI::updateGameInputHold(const RtFreeCamera& freeCamera, bool timingTestHolds) {
+    const bool menuHolds = RtxOptions::blockInputToGameInUI() &&
+                           (RtxOptions::showUI() != UIType::None || freeCamera.isWindowOpen());
+    const bool holds = m_prewarmScreenActive || menuHolds || freeCamera.holdsGameInput() || timingTestHolds;
+    if (m_holdsGameInput.exchange(holds, std::memory_order_relaxed) != holds) {
+      // The bridge client holds back the game's keyboard and mouse input while the UI is active.
+      BridgeMessageChannel::get().send("UWM_REMIX_UIACTIVE_MSG", holds ? 1 : 0, 0);
+    }
   }
 
   void ImGUI::updateQuickActions(const Rc<DxvkContext>& ctx) {
@@ -1142,6 +1325,10 @@ namespace dxvk {
         Logger::warn(str::format("[Log] Could not open a folder in Explorer, error ", GetLastError(), "."));
       }
     }
+  }
+
+  std::string ImGUI::reportFilePath() {
+    return reportFile();
   }
 
   void ImGUI::showLogFolder(bool withReportHelp) {
@@ -1498,11 +1685,6 @@ namespace dxvk {
     }
     m_prewarmScreenActive = active;
 
-    // The bridge client holds back the game's keyboard and mouse input while the UI is active. When the screen closes,
-    // the open menu decides again.
-    const bool menuBlocksInput = RtxOptions::blockInputToGameInUI() && RtxOptions::showUI() != UIType::None;
-    BridgeMessageChannel::get().send("UWM_REMIX_UIACTIVE_MSG", active || menuBlocksInput ? 1 : 0, 0);
-
     Logger::info(active ? "[ShaderPrewarm] wait screen shown, game input held until the shaders are ready"
                         : "[ShaderPrewarm] wait screen closed");
   }
@@ -1572,10 +1754,13 @@ namespace dxvk {
   }
 
   struct HudMessage {
-    HudMessage(const std::string& text, const std::optional<std::string>& subText) : text{ text }, subText{ subText } {}
+    HudMessage(const std::string& text, const std::optional<std::string>& subText, bool isProgress = true)
+      : text{ text }, subText{ subText }, isProgress{ isProgress } {}
 
     std::string text;
     std::optional<std::string> subText;
+    // Adds animated dots to the text.
+    bool isProgress;
   };
 
   void ImGUI::showHudMessages(const Rc<DxvkContext>& ctx) {
@@ -1659,10 +1844,27 @@ namespace dxvk {
       hudMessages.emplace_back(sweepText, sweepSubText);
     }
 
+    std::string timingText;
+    std::string timingSubText;
+    if (common->metaSkyHazeTiming().getHudMessage(timingText, timingSubText)) {
+      hudMessages.emplace_back(timingText, timingSubText, false);
+    }
+
     std::string screenshotText;
     std::string screenshotSubText;
     if (common->metaScreenshot().getHudMessage(screenshotText, screenshotSubText)) {
       hudMessages.emplace_back(screenshotText, screenshotSubText);
+    }
+
+    // Only the note that says how to bring the interface back is left.
+    if (hidesInterface()) {
+      hudMessages.clear();
+    }
+
+    std::string freeCameraText;
+    std::string freeCameraSubText;
+    if (common->getSceneManager().getCameraManager().getFreeCamera().getHudMessage(freeCameraText, freeCameraSubText)) {
+      hudMessages.emplace_back(freeCameraText, freeCameraSubText, false);
     }
 
     // Draw Hud Messages
@@ -1710,7 +1912,9 @@ namespace dxvk {
           constexpr auto dotSequence{ "..." };
           std::string animatedMessageText{ message.text };
 
-          animatedMessageText.append(dotSequence, dotSequenceLength);
+          if (message.isProgress) {
+            animatedMessageText.append(dotSequence, dotSequenceLength);
+          }
 
           // Add a large main text and smaller sub text for each message
 
@@ -1718,7 +1922,7 @@ namespace dxvk {
           ImGui::Text(animatedMessageText.c_str());
           ImGui::PopFont();
 
-          if (message.subText) {
+          if (message.subText && !message.subText->empty()) {
             ImGui::Text(message.subText->c_str());
           }
 
@@ -1752,12 +1956,8 @@ namespace dxvk {
     }
     RemixGui::SetTooltipToLastWidgetOnHover("Saves the next frame as a PNG in the screenshots folder of the log folder, for a bug report. The image is the game's frame with its own interface, without this menu.");
 
-    if (ImGui::Button("Take Screenshot")) {
-      ctx->getCommonObjects()->metaScreenshot().request();
-    }
-    RemixGui::SetTooltipToLastWidgetOnHover("Saves the next frame as a PNG, with the game's interface and without this menu. "
-                                            "With HDR output active, an HDR PNG and an SDR PNG are saved.");
-    RemixGui::InputKeyBind("Screenshot Key", &RtxScreenshot::hotkeyObject());
+    ctx->getCommonObjects()->metaScreenshot().showButtons();
+    RtxScreenshot::showKeySettings();
     RemixGui::InputText("Screenshot Folder", &RtxScreenshot::folderObject());
 
     {
@@ -1787,6 +1987,9 @@ namespace dxvk {
       RemixGui::DragInt("GPU Timestamp Sample Every N Frames", &RtxPerfLog::detailedGpuSamplePeriodObject(), 1.f, 1, 120);
       RemixGui::Checkbox("Serialize GPU Stage Timestamps (exact attribution)", &RtxPerfLog::serializeGpuStageTimestampsObject());
       RemixGui::Checkbox("Split GBuffer Stage (sub-pass timings)", &RtxPerfLog::splitGBufferStagesObject());
+      RemixGui::Checkbox("Split Sky and Haze Stages (per-pass timings)", &RtxPerfLog::splitAtmosphereStagesObject());
+      RemixGui::Checkbox("Split Composition, Upscaling and Post Effects (per-pass timings)", &RtxPerfLog::splitPostStagesObject());
+      RemixGui::Checkbox("Count Indirect Rays That Reach the Sky", &RtxPerfLog::countIndirectMissesObject());
       RemixGui::DragFloat("Spike Threshold (ms)", &RtxPerfLog::spikeThresholdMsObject(), 1.f, 1.f, 10000.f, "%.0f");
       RemixGui::DragFloat("Spike x Rolling Median (0 = off)", &RtxPerfLog::spikeMedianMultiplierObject(), 0.1f, 0.f, 20.f, "%.1f");
       RemixGui::DragInt("Max Spike Lines per Interval", &RtxPerfLog::spikeMaxPerIntervalObject(), 1.f, 0, 1000);
@@ -1802,12 +2005,12 @@ namespace dxvk {
       RemixGui::DragInt("Log Present Pacing Every N Presents (0 = off)##pacing", &RtxPerfLog::pacingLogIntervalPresentsObject(), 1.f, 0, 100000);
       RemixGui::DragInt("Present GPU Queue Limit (0 = off, 1 = strictest)##pacing", &RtxPerfLog::gpuQueueLimitObject(), 0.05f, 0, 4);
       RemixGui::DragFloat("Present GPU Queue Limit Max Wait (ms, 200 = full)##pacing", &RtxPerfLog::gpuQueueLimitMaxWaitMsObject(), 0.1f, 0.1f, 200.f, "%.1f");
-      RemixGui::DragInt("Present-Wait Pacing (0 = off, 1 = hold RT work until previous present completes)##pacing", &RtxPerfLog::presentWaitPacingObject(), 0.05f, 0, 1);
+      RemixGui::DragInt("Present-Wait Pacing (0 = off, 1 = hold RT work until previous present completes, not under Wine, 2 = also under Wine)##pacing", &RtxPerfLog::presentWaitPacingObject(), 0.05f, 0, 2);
       RemixGui::DragInt("Present-Wait Lag (0 = previous present, 1 = one extra in flight)##pacing", &RtxPerfLog::presentWaitLagObject(), 0.05f, 0, 8);
       RemixGui::DragFloat("Present-Wait Timeout (ms)##pacing", &RtxPerfLog::presentWaitTimeoutMsObject(), 0.5f, 1.f, 1000.f, "%.0f");
       RemixGui::DragInt("Mid-Frame Flushes (bitmask: 1 GBuf, 2 pre-direct, 4 pre-indirect, 8 pre-denoise, 16 pre-upscale; 31 = all)##pacing", &RtxPerfLog::midFrameFlushesObject(), 0.1f, 0, 31);
       RemixGui::Separator();
-      ImGui::TextWrapped("Gap fill (needs Present-Wait Pacing = 1): submits the start of the frame before the pacing wait. 2 is recommended.");
+      ImGui::TextWrapped("Gap fill (needs Present-Wait Pacing): submits the start of the frame before the pacing wait. 2 is recommended.");
       RemixGui::DragInt("Gap Fill: Early Submit Point (0 off, 1 TLAS, 2 +atmosphere, 3 +volumetrics, 4 +G-buffer)##pacing", &RtxPerfLog::presentWaitPreGateFlushObject(), 0.05f, 0, 4);
       RemixGui::DragInt("Pre-Gate Guard: Max BLAS Builds per Frame (0 = no limit)##pacing", &RtxPerfLog::presentWaitPreGateMaxBlasBuildsObject(), 0.2f, 0, 10000);
       RemixGui::DragInt("Pre-Gate Guard: Max OMM Micro-Triangles per Frame (thousands, 0 = no limit)##pacing", &RtxPerfLog::presentWaitPreGateMaxOmmKTrisObject(), 1.f, 0, 1000000);
@@ -1984,7 +2187,10 @@ namespace dxvk {
     if (RemixGui::CollapsingHeader("Camera", collapsingHeaderFlags)) {
       ImGui::Indent();
 
-      RtCamera::showImguiSettings();
+      RtFreeCamera& freeCamera = ctx->getCommonObjects()->getSceneManager().getCameraManager().getFreeCamera();
+      if (freeCamera.showMenuSection()) {
+        openCameraWindow(freeCamera);
+      }
       WorldOrigin::showImguiSettings();  // rtx.worldOrigin.enable
 
       {
@@ -2110,10 +2316,16 @@ namespace dxvk {
         "rtx.pipelineCache.persist. Restart required: the cache file is opened at device creation, so a change takes effect\n"
         "at the next launch (save rtx.conf first). When on, the compiled compute and ray tracing pipelines are saved to\n"
         "<exe>.remix-pipeline-cache next to the DXVK state cache and loaded at the next start.");
+      RemixGui::Checkbox("Keep Compiled Pipelines Across Runtime Updates (restart required)", &DxvkPipelineCache::keepAcrossBuildsObject());
+      RemixGui::SetTooltipToLastWidgetOnHover(
+        "rtx.pipelineCache.keepAcrossBuilds. Off: a pipeline cache saved by another runtime build is discarded and every\n"
+        "pipeline compiles again. On: it loads as long as the GPU and driver match, so an update compiles only the shaders\n"
+        "it changed. Read when the device is created.");
       RemixGui::DragInt("Pipeline Cache Max Size (MB)", &DxvkPipelineCache::maxSizeMBObject(), 16.f, 64, 65536);
       RemixGui::SetTooltipToLastWidgetOnHover(
         "rtx.pipelineCache.maxSizeMB. A cache larger than this is not saved, and the old file is removed so the next run\n"
-        "starts a fresh one. Applies at the next save (when shader compiles settle, and at shutdown).");
+        "starts a fresh one. Applies at the next save: when shader compiles that changed the cache settle, or at\n"
+        "shutdown if the cache changed since the last save.");
 
       ImGui::Indent();
       showDeveloperSection(ctx);
@@ -2151,9 +2363,9 @@ namespace dxvk {
         } else {
           resourceAliasingQueryText += "NRD, ";
         }
-        if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache) {
+        if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache) {
           resourceAliasingQueryText += "NRC)";
-        } else if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::ReSTIRGI) {
+        } else if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::ReSTIRGI) {
           resourceAliasingQueryText += "ReSTIR-GI)";
         } else {
           resourceAliasingQueryText += "ImportanceSampled)";
@@ -2385,7 +2597,7 @@ namespace dxvk {
 
       RemixGui::Checkbox("Problem Notice", &FaultNotice::enableObject());
       ImGui::BeginDisabled(!FaultNotice::enable());
-      RemixGui::InputText("Problem Notice Help Text", &FaultNotice::supportTextObject());
+      RemixGui::InputText("Problem Notice Report Channel", &FaultNotice::supportChannelObject());
       RemixGui::InputText("Problem Notice Help Link", &FaultNotice::supportUrlObject());
       ImGui::EndDisabled();
 
@@ -2425,6 +2637,7 @@ namespace dxvk {
     }
 
     std::string makeTextureInfo(XXH64_hash_t texHash, bool isMaterialReplacement, bool includeLayerInfo = true) {
+      const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
       auto iter = g_imguiTextureMap.find(texHash);
       if (iter == g_imguiTextureMap.end()) {
         return {};
@@ -2647,6 +2860,7 @@ namespace dxvk {
         float texturePopupLabelColumnW = 0.0f;
         if (texHashForSizing != kEmptyHash) {
           uint32_t textureFeatureFlagsForSizing = 0;
+          const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
           const auto pairForSizing = g_imguiTextureMap.find(texHashForSizing);
           if (pairForSizing != g_imguiTextureMap.end()) {
             textureFeatureFlagsForSizing = pairForSizing->second.textureFeatureFlags;
@@ -2668,9 +2882,12 @@ namespace dxvk {
               ImGui::SetClipboardText(hashToString(texHash).c_str());
             }
             uint32_t textureFeatureFlags = 0;
-            const auto& pair = g_imguiTextureMap.find(texHash);
-            if (pair != g_imguiTextureMap.end()) {
-              textureFeatureFlags = pair->second.textureFeatureFlags;
+            {
+              const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
+              const auto& pair = g_imguiTextureMap.find(texHash);
+              if (pair != g_imguiTextureMap.end()) {
+                textureFeatureFlags = pair->second.textureFeatureFlags;
+              }
             }
             RemixGui::PushLabelColumnFixedWidth(texturePopupLabelColumnW);
             for (auto& rtxOption : rtxTextureOptions) {
@@ -2794,6 +3011,7 @@ namespace dxvk {
     auto foundTextureHash = std::optional<XXH64_hash_t> {};
     auto highlightColor = HighlightColor::World;
 
+    const std::lock_guard<std::recursive_mutex> textureMapLock(g_imguiTextureMapMutex);
     for (auto& [texHash, texImgui] : g_imguiTextureMap) {
       bool textureHasSelection = false;
 
@@ -2865,10 +3083,13 @@ namespace dxvk {
       ImGui::SetCursorPosX(x + startX + (thumbnailSize - extent.x) / 2.f);
       ImGui::SetCursorPosY(y + (thumbnailSize - extent.y) / 2.f);
 
+      // An ImageButton's ID is its texID alone, so thumbnails that share an image view would share one widget.
+      ImGui::PushID(reinterpret_cast<const void*>(static_cast<uintptr_t>(texHash)));
       if (ImGui::ImageButton(texImgui.texID, extent)) {
         clickedOnTextureButton = true;
         texture_popup::g_wasLeftClick = true;
       }
+      ImGui::PopID();
 
       if (!showLegacyTextureGui() || uniqueId == texture_popup::lastOpenCategoryId) {
         if (g_jumpto.load() == texHash) {
@@ -3096,6 +3317,7 @@ namespace dxvk {
       RemixGui::Checkbox("Enable Enhanced Materials", &RtxOptions::enableReplacementMaterialsObject());
       RemixGui::Checkbox("Enable Enhanced Meshes", &RtxOptions::enableReplacementMeshesObject());
       RemixGui::Checkbox("Enable Enhanced Lights", &RtxOptions::enableReplacementLightsObject());
+      RemixGui::DragInt("Max Lights per Instanced Draw (0 = all)", &RtxOptions::maxReplacementLightsPerInstancedDrawObject(), 4.f, 0, 65536);
 
       ImGui::EndDisabled();
       ImGui::Unindent();
@@ -3104,6 +3326,11 @@ namespace dxvk {
     RemixGui::Checkbox("Reload Enhancements on mod.usda change", &UsdMod::reloadOnChangedObject());
     ImGui::BeginDisabled(!UsdMod::reloadOnChanged());
     RemixGui::Checkbox("  Reload on any usd file change", &UsdMod::watchDependenciesObject());
+    ImGui::EndDisabled();
+
+    RemixGui::Checkbox("Read meshes when they are first drawn (from the next reload or start)", &UsdMod::loadMeshesOnDemandObject());
+    ImGui::BeginDisabled(!UsdMod::loadMeshesOnDemand());
+    RemixGui::DragFloat("Show the game's mesh after (seconds)", &UsdMod::loadMeshesOnDemandTimeLimitObject(), 0.1f, 0.f, 60.f, "%.1f");
     ImGui::EndDisabled();
 
     if (!states.empty() && RemixGui::CollapsingHeader("Mod Conflicts", collapsingHeaderClosedFlags)) {
@@ -3140,6 +3367,7 @@ namespace dxvk {
 
       float height = -1;
       uint32_t textureCount = 0;
+      const std::lock_guard<std::recursive_mutex> textureMapLock(g_imguiTextureMapMutex);
       for (const auto& [texHash, texImgui] : g_imguiTextureMap) {
         if (selected) {
           if (!selected->containsHash(texHash)) {
@@ -3906,42 +4134,6 @@ namespace dxvk {
     }
   }
 
-  void ImGUI::showDLFGOptions(const Rc<DxvkContext>& ctx) {
-    const bool supportsDLFG = ctx->getCommonObjects()->metaNGXContext().supportsDLFG() && !ctx->getCommonObjects()->metaDLFG().hasDLFGFailed();
-    const uint32_t maxInterpolatedFrames = ctx->getCommonObjects()->metaNGXContext().dlfgMaxInterpolatedFrames();
-    const bool supportsMultiFrame = maxInterpolatedFrames > 1;
-
-    if (!supportsDLFG) {
-      ImGui::BeginDisabled();
-    }
-
-    bool dlfgChanged = RemixGui::Checkbox("Enable DLSS Frame Generation", &DxvkDLFG::enableObject());
-    if (supportsMultiFrame) {
-      dlfgMfgModeCombo.getKey(&DxvkDLFG::maxInterpolatedFramesObject());
-    }
-
-    const auto& reason = ctx->getCommonObjects()->metaNGXContext().getDLFGNotSupportedReason();
-    if (reason.size()) {
-      RemixGui::SetTooltipToLastWidgetOnHover(reason.c_str());
-      ImGui::TextWrapped(reason.c_str());
-    }
-
-    if (!supportsDLFG) {
-      ImGui::EndDisabled();
-    }
-
-    // Need to change Reflex in sync with DLFG, not on the next frame.
-    if (dlfgChanged) {
-      if (!supportsDLFG) {
-        DxvkDLFG::enable.setDeferred(false);
-      } else if (!DxvkDLFG::enable()){
-        // DLFG was just enabled.  force Reflex to Low Latency.
-        RtxOptions::reflexMode.setDeferred(ReflexMode::LowLatency);
-      }
-    }
-
-  }
-
   void ImGUI::showReflexOptions(const Rc<DxvkContext>& ctx, bool displayStatsWindowToggle) {
     RtxReflex& reflex = m_device->getCommon()->metaReflex();
 
@@ -4118,8 +4310,6 @@ namespace dxvk {
         ImGui::TreePop();
       }
       if (ImGui::TreeNode("Scene Interface")) {
-        RemixGui::Checkbox("Scene: Origin Shift as One Event", &scene::Options::originShiftEventObject());
-        RemixGui::Checkbox("Scene: Origin Shift Translates Merged BLAS (no rebuild)", &RtxOptions::originTranslationObject());
         RemixGui::Checkbox("API: External Preserve Path", &RtxOptions::enableExternalPreservePathObject());
         ImGui::TreePop();
       }
@@ -4133,7 +4323,8 @@ namespace dxvk {
       RemixGui::Checkbox("Indirect Ray Query Mode Runs the Compute Kernel on NVIDIA", &DxvkPathtracerIntegrateIndirect::rayQueryComputeKernelObject());
       RemixGui::SetTooltipToLastWidgetOnHover(
         "rtx.integrateIndirect.rayQueryComputeKernel. Off, Ray Query mode traces the ray query kernel as a ray generation shader\n"
-        "on NVIDIA GPUs, where the compute dispatch of this kernel faults the device. Other GPUs always run the compute kernel.");
+        "on NVIDIA GPUs, where the compute dispatch of this kernel faults the device, and the SHARC update and query run through\n"
+        "their ray tracing pipelines there. Other GPUs always run the compute kernels.");
       showVariantTablesImguiSettings();
       showFrameFeaturesImguiSettings();
       RemixGui::Checkbox("Log Pipeline Shader Stats (restart required)", &RtxPipelineStats::logPipelineStatsObject());
@@ -4434,6 +4625,8 @@ namespace dxvk {
 
     RemixGui::Separator();
 
+    showPerformanceTools(ctx);
+
     if (RemixGui::CollapsingHeader("General", collapsingHeaderFlags)) {
       auto& dlss = common->metaDLSS();
       auto& rayReconstruction = common->metaRayReconstruction();
@@ -4445,6 +4638,7 @@ namespace dxvk {
         renderPassGBufferRaytraceModeCombo.getKey(&RtxOptions::renderPassGBufferRaytraceModeObject());
         renderPassIntegrateDirectRaytraceModeCombo.getKey(&RtxOptions::renderPassIntegrateDirectRaytraceModeObject());
         renderPassIntegrateIndirectRaytraceModeCombo.getKey(&RtxOptions::renderPassIntegrateIndirectRaytraceModeObject());
+        RtxWaveSize::showImguiSettings();
 
         RemixGui::Separator();
       }
@@ -4478,9 +4672,9 @@ namespace dxvk {
 
       RtxOptions::updatePresetFromUpscaler();
 
-      if (RtxOptions::upscalerType() == UpscalerType::DLSS && !ctx->getCommonObjects()->metaDLSS().supportsDLSS()) {
-        RtxOptions::upscalerType.setDeferred(UpscalerType::TAAU);
-      }
+      RtxOptions::replaceUnsupportedUpscaler(ctx->getDevice().ptr());
+
+      fork_hooks::showUpscalerFailure(ctx);
 
       if (RtxOptions::isRayReconstructionEnabled()) {
         dlssProfileCombo.getKey(&RtxOptions::qualityDLSSObject());
@@ -4547,6 +4741,110 @@ namespace dxvk {
       RemixGui::Checkbox("RNG: seed with frame index", &RtxOptions::rngSeedWithFrameIndexObject());
       RemixGui::Checkbox("Advance time", &RtxOptions::advanceTimeObject());
 
+      if (RemixGui::CollapsingHeader("Performance##ptPerformanceSection", collapsingHeaderClosedFlags)) {
+        ImGui::Indent();
+        RemixGui::Checkbox("Path Tracing: Performance", &PtPerformance::enableObject());
+        ImGui::Indent();
+        ImGui::BeginDisabled(!PtPerformance::active());
+        ImGui::TextSeparator("Sampling");
+        // Sparse rendering applies while DLSS Ray Reconstruction is on.
+        RemixGui::DragFloat("Sparse Sampling Rate##ptPerformance", &PtPerformance::samplingRateObject(), 0.005f, 1.0f / 16.0f, 1.0f, "%.3f");
+        RemixGui::DragFloat("Sparse Resolution Scaling Exponent##ptPerformance", &PtPerformance::samplingRateResolutionExponentObject(), 0.01f, 0.0f, 1.0f, "%.2f");
+
+        ImGui::TextSeparator("First Hit");
+        ptPerformanceFirstHitCombo.getKey(&PtPerformance::firstHitObject());
+        if (PtPerformance::active() && PtPerformance::firstHit() == PtPerformanceFirstHit::Auto) {
+          const RtxRasterFirstHit& rasterFirstHit = common->metaRasterFirstHit();
+          auto msText = [](float ms) {
+            std::array<char, 32> text = {};
+            if (ms < 0.0f) {
+              std::snprintf(text.data(), text.size(), "-");
+            } else {
+              std::snprintf(text.data(), text.size(), "%.2f ms", ms);
+            }
+            return text;
+          };
+          ImGui::Text("Auto: %s%s", PtPerformance::firstHitRaster() ? "Raster" : "Trace", rasterFirstHit.autoMeasuring() ? " (measuring)" : "");
+          ImGui::Text("Raster %s, Trace %s", msText(rasterFirstHit.autoRasterMs()).data(), msText(rasterFirstHit.autoTraceMs()).data());
+        }
+        ImGui::BeginDisabled(PtPerformance::firstHit() == PtPerformanceFirstHit::Trace);
+        RemixGui::Checkbox("Raster Alpha Test", &PtPerformance::rasterAlphaTestObject());
+        RemixGui::Checkbox("Raster Blended Surfaces as Cutouts", &PtPerformance::rasterBlendedAsCutoutObject());
+        RemixGui::Checkbox("Raster Occlusion Culling", &PtPerformance::rasterOcclusionCullingObject());
+        RemixGui::DragInt("Raster Log Interval (frames)", &PtPerformance::rasterLogIntervalFramesObject(), 1.0f, 0, 3600);
+        ImGui::EndDisabled();
+
+        ImGui::TextSeparator("Indirect");
+        RemixGui::DragInt("Indirect Bounces##ptPerformance", &PtPerformance::indirectBouncesObject(), 0.05f, 1, 2);
+        RemixGui::Checkbox("Extra Bounce on Cache Miss", &PtPerformance::cacheMissExtraBounceObject());
+        if (PtPerformance::active()) {
+          const char* missingFeature = RtxSharc::missingFeature(m_device);
+          if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::Sharc) {
+            ImGui::TextUnformatted("Indirect light: SHARC radiance cache");
+          } else if (missingFeature != nullptr) {
+            ImGui::TextWrapped("Indirect light: preset mode, the device lacks %s", missingFeature);
+          } else {
+            ImGui::TextUnformatted("Indirect light: preset mode");
+          }
+        }
+        RemixGui::Checkbox("Indirect Rays Treat Alpha-Tested as Opaque", &PtPerformance::indirectAlphaAsOpaqueObject());
+        {
+          const bool nvidiaGpu = m_device->adapter()->deviceProperties().vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
+          ImGui::BeginDisabled(PtPerformance::indirectAlphaAsOpaque() || nvidiaGpu);
+          RemixGui::DragFloat("Indirect Alpha-Tested Opaque Beyond (m)", &PtPerformance::indirectAlphaOpaqueDistanceObject(), 0.1f, 0.0f, 100000.0f, "%.1f");
+          ImGui::EndDisabled();
+        }
+        RemixGui::Checkbox("Indirect Simple Shading", &PtPerformance::indirectSimpleShadingObject());
+        ImGui::BeginDisabled(!PtPerformance::indirectSimpleShading());
+        RemixGui::DragFloat("Indirect Mip Bias", &PtPerformance::secondaryMipBiasObject(), 0.1f, 0.0f, 6.0f, "%.1f");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Indirect Ray Max Distance (m)", &PtPerformance::indirectRayMaxDistanceObject(), 1.0f, 0.0f, 100000.0f, "%.0f");
+
+        ImGui::TextSeparator("Direct");
+        RemixGui::DragFloat("Local Shadow Cull Ratio##ptPerformance", &PtPerformance::localShadowCullRatioObject(), 0.001f, 0.0f, 1.0f, "%.3f");
+        RemixGui::DragInt("Light BVH Candidates##ptPerformance", &PtPerformance::lightCandidatesObject(), 0.05f, 1, 32);
+        RemixGui::Checkbox("Reduced Direct Lighting", &PtPerformance::reducedDirectLightObject());
+
+        ImGui::TextSeparator("Volumetrics and Denoising");
+        RemixGui::Checkbox("Reduced Volumetrics", &PtPerformance::reducedVolumetricsObject());
+        RemixGui::Checkbox("Combined Denoiser", &PtPerformance::combinedDenoiserObject());
+        RemixGui::Checkbox("Reduced Denoiser", &PtPerformance::reducedDenoiserObject());
+
+        ImGui::TextSeparator("Cache");
+        RemixGui::Checkbox("Adaptive Cache Update Interval", &PtPerformance::cacheUpdateAdaptiveObject());
+        ImGui::BeginDisabled(!PtPerformance::cacheUpdateAdaptive());
+        RemixGui::DragFloat("Relax Above Resolvable Hit Ratio", &PtPerformance::cacheUpdateRelaxHitRatioObject(), 0.005f, 0.5f, 1.0f, "%.3f");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(PtPerformance::cacheUpdateAdaptive());
+        RemixGui::DragInt("Cache Update Interval (frames)##ptPerformance", &PtPerformance::cacheUpdateIntervalObject(), 0.05f, 1, 4);
+        ImGui::EndDisabled();
+        if (PtPerformance::active()) {
+          const RtxSharc& sharc = common->metaSharc();
+          const float hitRatio = sharc.getPtPerformanceResolvableHitRatio();
+          if (hitRatio < 0.0f) {
+            ImGui::Text("Cache update interval %u, resolvable hit ratio -", sharc.getUpdateInterval());
+          } else {
+            ImGui::Text("Cache update interval %u, resolvable hit ratio %.3f", sharc.getUpdateInterval(), hitRatio);
+          }
+          RemixGui::SetTooltipToLastWidgetOnHover("The adaptive interval compares this ratio with the setting above: cache hits over the first "
+                                                  "indirect hits, without the rejected, too close and footprint misses, which no update can fix.");
+          // Shares of the first indirect hits, from the recent read back frames.
+          const auto& rc = common->metaPathtracerIntegrateIndirect().getRecentPtPerformanceCounters();
+          const double queries = rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES];
+          if (queries > 0.0) {
+            ImGui::Text("Cache hit ratio over all first hits %.3f", rc[PT_PERFORMANCE_COUNTER_CACHE_HITS] / queries);
+            ImGui::Text("Misses: rejected %.3f, too close %.3f, footprint %.3f", rc[PT_PERFORMANCE_COUNTER_MISS_REJECTED] / queries,
+                        rc[PT_PERFORMANCE_COUNTER_MISS_TOO_CLOSE] / queries, rc[PT_PERFORMANCE_COUNTER_MISS_FOOTPRINT] / queries);
+            ImGui::Text("Misses: no entry %.3f, unfilled %.3f; sky %.3f", rc[PT_PERFORMANCE_COUNTER_MISS_NO_ENTRY] / queries,
+                        rc[PT_PERFORMANCE_COUNTER_MISS_UNFILLED] / queries,
+                        rc[PT_PERFORMANCE_COUNTER_SKY] / (queries + rc[PT_PERFORMANCE_COUNTER_SKY]));
+          }
+        }
+        ImGui::EndDisabled();
+        ImGui::Unindent();
+        ImGui::Unindent();
+      }
+
       if (RemixGui::CollapsingHeader("Resolver", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
 
@@ -4585,6 +4883,7 @@ namespace dxvk {
         RemixGui::DragInt("Max Transmission PSR Bounces", &RtxOptions::pstrMaxBouncesObject(), 1.0f, 1, 254, "%d", sliderFlags);
         // Skip PSR on far primary hits (distant water planes).
         RemixGui::DragFloat("PSR Max Distance (m, 0 off)", &RtxOptions::psrMaxDistanceMetersObject(), 1.0f, 0.0f, 100000.0f, "%.0f");
+        RemixGui::DragFloat("PSR Fades Out From (m, 0 hard border)", &RtxOptions::psrFadeStartMetersObject(), 1.0f, 0.0f, 100000.0f, "%.0f");
         RemixGui::Checkbox("Outgoing Transmission Approx Enabled", &RtxOptions::enablePSTROutgoingSplitApproximationObject());
         RemixGui::Checkbox("Incident Transmission Approx Enabled", &RtxOptions::enablePSTRSecondaryIncidentSplitApproximationObject());
         RemixGui::DragFloat("Reflection PSR Normal Detail Threshold", &RtxOptions::psrrNormalDetailThresholdObject(), 0.001f, 0.f, 1.f);
@@ -4724,7 +5023,13 @@ namespace dxvk {
         ImGui::Indent();
         integrateIndirectModeCombo.getKey(&RtxOptions::integrateIndirectModeObject());
 
-        if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::ReSTIRGI) {
+        // The cache needs device features some GPUs lack, so the control is disabled there, and performance mode
+        // selects the cache on its own, so the control is disabled while the mode is on.
+        ImGui::BeginDisabled(!RtxSharc::checkIsSupported(m_device) || PtPerformance::active());
+        RemixGui::Checkbox("Indirect Light From Radiance Cache", &RtxSharc::indirectFromCacheObject());
+        ImGui::EndDisabled();
+
+        if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::ReSTIRGI) {
           if (RemixGui::CollapsingHeader("ReSTIR GI", collapsingHeaderClosedFlags)) {
             ImGui::Indent();
             ImGui::PushID("ReSTIR GI");
@@ -4733,7 +5038,7 @@ namespace dxvk {
             ImGui::PopID();
             ImGui::Unindent();
           }
-        } else if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache) {
+        } else if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache) {
           if (RemixGui::CollapsingHeader("RTX Neural Radiance Cache", collapsingHeaderClosedFlags)) {
 
             ImGui::Indent();
@@ -4743,11 +5048,12 @@ namespace dxvk {
             ImGui::PopID();
             ImGui::Unindent();
           }
-        } else if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::Sharc) {
+        } else if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::Sharc) {
           if (RemixGui::CollapsingHeader("SHARC", collapsingHeaderClosedFlags)) {
             ImGui::Indent();
             ImGui::PushID("SHARC");
             common->metaSharc().showImguiSettings();
+            common->metaPathtracerIntegrateIndirect().showSplitQueryImguiSettings();
             ImGui::PopID();
             ImGui::Unindent();
           }
@@ -4784,6 +5090,11 @@ namespace dxvk {
       common->metaGlobalVolumetrics().showImguiSettings();
 
       common->metaDustParticles().showImguiSettings();
+
+      common->metaRasterParticles().showImguiSettings();
+
+      common->metaWetness().showImguiSettings();
+      common->metaAirShadow().showImguiSettings();
 
       ImGui::Unindent();
     }
@@ -4829,6 +5140,20 @@ namespace dxvk {
 
       RemixGui::Separator();
       RemixGui::SliderFloat("Particle Softness", &RtxOptions::particleSoftnessFactorObject(), 0.f, 0.5f);
+      RemixGui::DragFloat("Particle Softness: Longest Fade (m)", &RtxOptions::particleSoftnessMaxMetersObject(), 0.01f, 0.0f, 10.0f, "%.2f", sliderFlags);
+      RemixGui::SetTooltipToLastWidgetOnHover("Particles fade out in front of the surface behind them, over a share of the view distance. This limits how far that "
+                                              "reaches, so distant fires keep their brightness. 0 = no limit.");
+      RemixGui::Checkbox("Skip See-Through Particle Spots", &RtxOptions::skipTransparentHitsObject());
+      RemixGui::SetTooltipToLastWidgetOnHover("Skips the lighting work where a ray crosses a fully see-through part of a particle (smoke sprite corners and edges). "
+                                              "Faster in thick smoke, with no change to the image at a threshold of 0.");
+      ImGui::BeginDisabled(!RtxOptions::skipTransparentHits());
+      RemixGui::SliderFloat("Skip Below Opacity", &RtxOptions::skipOpacityThresholdObject(), 0.f, 0.05f, "%.4f");
+      RemixGui::SetTooltipToLastWidgetOnHover("Also skips particle spots at or below this opacity. 0 changes nothing in the image; "
+                                              "0.004 (1/255) skips more in thick smoke but can thin out many very faint layers slightly.");
+      ImGui::EndDisabled();
+      RemixGui::SliderInt("Particle Layers in Reflections", &RtxOptions::psrMaxStepsObject(), 1, 128);
+      RemixGui::SetTooltipToLastWidgetOnHover("The most particle and decal layers a mirror, glass or water reflection looks through. "
+                                              "Lower is faster in thick smoke; a host plugin may set this itself.");
       RemixGui::Separator();
       if (RemixGui::CollapsingHeader("Weighted Blended OIT", collapsingHeaderClosedFlags)) {
         RemixGui::Checkbox("Enable", &RtxOptions::wboitEnabledObject());
@@ -4867,7 +5192,7 @@ namespace dxvk {
         common->metaComposite().showDenoiseImguiSettings();
         ImGui::Unindent();
       }
-      bool useDoubleDenoisers = RtxOptions::denoiseDirectAndIndirectLightingSeparately();
+      bool useDoubleDenoisers = RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately();
       if (isRayReconstructionEnabled) {
         if (RemixGui::CollapsingHeader("DLSS-RR", collapsingHeaderClosedFlags)) {
           ImGui::Indent();
@@ -4959,6 +5284,7 @@ namespace dxvk {
         RemixGui::DragInt("Own BLAS for Hidden/Shown Geometry, Frames (0 = off)", &RtxOptions::ownBlasForToggledInstancesFramesObject(), 1.f, 0, 100000);
         RemixGui::DragInt("Own BLAS for Chronically Dirty Geometry After N Frames (0 = off)", &RtxOptions::ownBlasForChronicallyDirtyFramesObject(), 1.f, 0, 1000);
         RemixGui::DragInt("Chronically Dirty Geometry: Keep Own BLAS for N Frames", &RtxOptions::ownBlasChronicallyDirtyHoldFramesObject(), 1.f, 1, 100000);
+        RemixGui::DragInt("Keep Recently Changed Geometry Apart for N Frames (0 = off)", &AccelManager::volatileGeometryFramesObject(), 1.f, 0, 100000);
         RemixGui::DragInt("Max Prims per Merged BLAS Bucket (0 = unlimited)", &RtxOptions::maxPrimsPerMergedBucketObject(), 1024.f, 0, 16777216);
         RemixGui::DragFloat("Merged BLAS World Cell Size (0 = auto)", &RtxOptions::mergedBucketCellSizeObject(), 64.f, 0.f, 1000000.f, "%.0f");
         RemixGui::Checkbox("Auto Cell Size from Scene Scale (when size is 0)", &RtxOptions::autoCellSizeObject());
@@ -4968,6 +5294,8 @@ namespace dxvk {
         RemixGui::Checkbox("Compact Stable BLAS", &RtxOptions::compactStableBlasObject());
         RemixGui::DragInt("Compact BLAS Unchanged for N Frames", &RtxOptions::compactStableBlasFramesObject(), 1.f, 1, 100000);
         RemixGui::DragInt("Rebuild BLAS After N Refits (0 = never)", &RtxOptions::maxBlasRefitsBeforeRebuildObject(), 1.f, 0, 100000);
+        RemixGui::Checkbox("Refit Changed Merged BLAS Buckets in Place", &RtxOptions::refitMergedBucketsInPlaceObject());
+        RemixGui::Checkbox("Rebuild Particle BLASes Instead of Refitting", &RtxOptions::rebuildParticleBlasObject());
         RemixGui::Checkbox("Temporal Passes Trace the Previous Frame's TLAS", &AccelManager::usePreviousTlasObject());
         RemixGui::Checkbox("Refit TLAS While Instances Are Unchanged", &AccelManager::tlasRefitObject());
         RemixGui::DragInt("TLAS: Full Build After N Refits", &AccelManager::tlasRefitRebuildFramesObject(), 1.f, 1, 1000);
@@ -4993,6 +5321,7 @@ namespace dxvk {
       ImGui::TextWrapped("NOTE: The options below are metric (ensure a correct scene scale).");
       RemixGui::DragFloat("Area Threshold (in meters^2)", &RtxOptions::ShadowTerminator::maxAreaObject(), 0.01f, 0.f, 100.f);
       RemixGui::DragFloat("Max Offset Length (in meters)", &RtxOptions::ShadowTerminator::maxLengthObject(), 0.01f, 0.f, 1.f);
+      RemixGui::Checkbox("End Offset At Surfaces", &RtxOptions::ShadowTerminator::stopAtSurfacesObject());
       ImGui::EndDisabled();
       ImGui::Unindent();
 
@@ -5007,6 +5336,73 @@ namespace dxvk {
       RemixGui::DragInt("Max Imported Texture Dimension (0 = host cap only)", &RtxOptions::HostImport::maxCopiedTextureDimensionObject(), 16.f, 0, 16384);
       ImGui::TextWrapped("This applies to textures imported after the change.");
       RemixGui::Checkbox("Device-Local Static Meshes, No Second Copy (new meshes)", &RtxOptions::HostImport::deviceLocalStaticMeshesObject());
+      RemixGui::Checkbox("Refresh Meshes in Their Own Buffers", &RtxOptions::HostImport::refreshGeometryInPlaceObject());
+      RemixGui::Checkbox("Copy Only the New Colors of Meshes That Did Not Move", &RtxOptions::HostImport::keepBlasOnContentRefreshObject());
+      RemixGui::Checkbox("Trees Sway in the Wind (when the game sends wind)", &RtxOptions::WindDeform::enableObject());
+      ImGui::BeginDisabled(!RtxOptions::WindDeform::enable());
+      ImGui::Indent();
+      RemixGui::Checkbox("Move All Trees in One Pass", &RtxOptions::Wind::batchedDeformObject());
+      ImGui::BeginDisabled(!RtxOptions::Wind::batchedDeform());
+      RemixGui::Checkbox("Update Only the Wind of Unchanged Trees", &RtxOptions::Wind::retainedUpdateObject());
+      ImGui::EndDisabled();
+      RemixGui::Checkbox("Build Swaying Trees for Fast Tracing (new trees)", &RtxOptions::Wind::fastTraceBlasObject());
+      ImGui::Unindent();
+      ImGui::EndDisabled();
+      RemixGui::Checkbox("Grass Sways in the Wind (when the game sends wind)", &RtxOptions::WindDeform::instanceShearObject());
+      RemixGui::Checkbox("Material Dielectric Specular", &RtxOptions::HostImport::enableMaterialDielectricSpecularObject());
+      RemixGui::Checkbox("Material Dielectric Specular: Highlights Only Where Declared", &RtxOptions::HostImport::enableDielectricSpecularDirectOnlyObject());
+      RemixGui::SliderFloat("Spec/Gloss Metal: Non-Metal Below Gloss", &OpaqueMaterialOptions::specularMetalGlossLowObject(), 0.0f, 1.0f, "%.2f");
+      RemixGui::SliderFloat("Spec/Gloss Metal: Full Metal Above Gloss (0 = off)", &OpaqueMaterialOptions::specularMetalGlossHighObject(), 0.0f, 1.0f, "%.2f");
+      if (SpecularOcclusionOptions::enable()) {
+        // Specular occlusion forces the grazing rule on (OpaqueMaterialOptions::fillShaderParams): show it so.
+        bool forcedOn = true;
+        ImGui::BeginDisabled();
+        ImGui::Checkbox("Grazing Reflection Follows Material F0", &forcedOn);
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("On while Specular Occlusion is on: the occluded F0 also lowers the grazing reflection.\n"
+                            "rtx.opaqueMaterial.grazingFollowsBaseReflectivity applies again when Specular Occlusion is off.");
+        }
+      } else {
+        RemixGui::Checkbox("Grazing Reflection Follows Material F0", &OpaqueMaterialOptions::grazingFollowsBaseReflectivityObject());
+      }
+      RemixGui::Checkbox("Specular Occlusion", &SpecularOcclusionOptions::enableObject());
+      if (SpecularOcclusionOptions::enable()) {
+        ImGui::Indent();
+        RemixGui::SliderFloat("Specular Occlusion Strength", &SpecularOcclusionOptions::strengthObject(), 0.0f, 1.0f, "%.2f");
+        RemixGui::Combo("Specular Occlusion Estimator", &SpecularOcclusionOptions::estimatorObject(), "Cone-Cone\0Lagarde (comparison)\0");
+        ImGui::Unindent();
+      }
+      {
+        // One switch for comparisons: on sets the mode to All with coat and fuzz, off sets Legacy.
+        bool newBsdf = EnergyConservingBsdfOptions::mode() == EnergyConservingBsdfMode::All &&
+                       EnergyConservingBsdfOptions::enableCoat() && EnergyConservingBsdfOptions::enableFuzz();
+        if (ImGui::Checkbox("New BSDF (All Materials, Coat and Fuzz)", &newBsdf)) {
+          EnergyConservingBsdfOptions::modeObject().setDeferred(newBsdf ? EnergyConservingBsdfMode::All : EnergyConservingBsdfMode::Legacy);
+          EnergyConservingBsdfOptions::enableCoatObject().setDeferred(newBsdf);
+          EnergyConservingBsdfOptions::enableFuzzObject().setDeferred(newBsdf);
+        }
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetTooltip("Turns the energy-conserving BSDF on for every opaque material, with the OpenPBR coat and fuzz.\n"
+                            "Off returns to the legacy BSDF. The controls below set each part separately.");
+        }
+      }
+      energyConservingBsdfModeCombo.getKey(&EnergyConservingBsdfOptions::modeObject());
+      if (EnergyConservingBsdfOptions::mode() != EnergyConservingBsdfMode::Legacy) {
+        ImGui::Indent();
+        RemixGui::SliderFloat("Energy-Conserving BSDF Diffuse Roughness", &EnergyConservingBsdfOptions::diffuseRoughnessScaleObject(), 0.0f, 1.0f, "%.2f");
+        RemixGui::Checkbox("OpenPBR Coat", &EnergyConservingBsdfOptions::enableCoatObject());
+        RemixGui::Checkbox("OpenPBR Coat Split PSR", &EnergyConservingBsdfOptions::enableSplitCoatPsrObject());
+        if (EnergyConservingBsdfOptions::enableSplitCoatPsr()) {
+          ImGui::Indent();
+          RemixGui::Checkbox("Split PSR: ReSTIR GI Specular Only on PSR Frames (A/B)",
+                             &EnergyConservingBsdfOptions::splitCoatPsrReSTIRGISpecularSelectedOnlyObject());
+          ImGui::Unindent();
+        }
+        RemixGui::Checkbox("OpenPBR Fuzz", &EnergyConservingBsdfOptions::enableFuzzObject());
+        RemixGui::Checkbox("OpenPBR Metal Tint (F82)", &EnergyConservingBsdfOptions::enableMetalTintObject());
+        ImGui::Unindent();
+      }
       ImGui::Unindent();
     }
 
@@ -5020,7 +5416,7 @@ namespace dxvk {
         const uint32_t level = vram_budget::level();
         ImGui::Text("Level: %u (%s)%s", level, kLevelNames[std::min(level, 3u)],
                     info.requestHostRelease ? ", host asked to release" : "");
-        ImGui::Text("Demand (driver usage minus free space inside chunks): %llu / %llu MiB (%.1f%%), to release %llu MiB",
+        ImGui::Text("Demand (driver usage minus usable free space inside chunks): %llu / %llu MiB (%.1f%%), to release %llu MiB",
                     (unsigned long long) (info.usageBytes >> 20), (unsigned long long) (info.budgetBytes >> 20), pct,
                     (unsigned long long) (info.bytesToRelease >> 20));
         ImGui::Text("Freed so far: pooled BLAS %llu MiB, scratch %llu MiB, empty chunks %llu MiB, import mips ~%llu MiB (%u level changes)",
@@ -5043,6 +5439,9 @@ namespace dxvk {
         RemixGui::DragInt("Released Import Copy Size (px, 0 = keep game image)", &VramBudget::releasedImportMaxSizeObject(), 16.f, 0, 16384);
         RemixGui::DragFloat("Drain Chunks Used Below (%)", &VramBudget::drainOccupancyPercentObject(), 0.5f, 1.f, 100.f, "%.0f");
         RemixGui::Checkbox("Move Textures Out of Draining Chunks", &VramBudget::relocateDrainingTexturesObject());
+        ImGui::EndDisabled();
+        RemixGui::DragInt("Own Memory for Textures From MiB (0 = 32 MiB and up)", &VramBudget::ownMemoryMinSizeMBObject(), 0.1f, 0, 32);
+        ImGui::BeginDisabled(!VramBudget::enable());
         RemixGui::DragInt("Drop Mips Unsampled for Frames (0 = never)", &VramBudget::idleMipFramesObject(), 10.f, 0, 100000);
         RemixGui::DragInt("Evict Micromaps Unused for Frames (0 = at limit only)", &VramBudget::idleMicromapFramesObject(), 10.f, 0, 100000);
         RemixGui::DragInt("Log Interval Frames (0 = changes only)", &VramBudget::logIntervalFramesObject(), 1.f, 0, 100000);
@@ -5227,6 +5626,20 @@ namespace dxvk {
       ImGui::Unindent();
     }
 
+    if (RemixGui::CollapsingHeader("Room Light", collapsingHeaderClosedFlags)) {
+      ImGui::Indent();
+      ImGui::TextWrapped("The light without a source that a game gives its rooms. It arrives over indirect rays, only as far as they see free space, so corners stay dark. The host sets the colours.");
+      RemixGui::DragFloat("Strength (0 = off)", &RtxOptions::RoomLight::strengthObject(), 0.01f, 0.0f, 10.0f);
+      RemixGui::DragFloat("Reach (world units, 0 = 1.5 metres)", &RtxOptions::RoomLight::reachObject(), 1.0f, 0.0f, 10000.0f);
+      RemixGui::DragFloat3("Light From +X", &RtxOptions::RoomLight::posXObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -X", &RtxOptions::RoomLight::negXObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From +Y", &RtxOptions::RoomLight::posYObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -Y", &RtxOptions::RoomLight::negYObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From +Z", &RtxOptions::RoomLight::posZObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -Z", &RtxOptions::RoomLight::negZObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      ImGui::Unindent();
+    }
+
     // After Mochabeanproto/dxvk-remix legacyrt ef6f42f, used with permission.
     if (RemixGui::CollapsingHeader("Underwater", collapsingHeaderClosedFlags)) {
       ImGui::Indent();
@@ -5293,7 +5706,7 @@ namespace dxvk {
 
       ImGui::Indent();
 
-      if (RtCamera::enableFreeCamera()) {
+      if (RtCamera::isFreeCameraEnabled()) {
         ImGui::TextUnformatted("Off while the free camera is on.");
       } else if (ctx->getCommonObjects()->getSceneManager().isAntiCullingSupported()) {
         RemixGui::Checkbox("Anti-Culling Objects", &RtxOptions::AntiCulling::Object::enableObject());
@@ -5500,6 +5913,20 @@ namespace dxvk {
     io.Fonts->SetTexID(ImGui_ImplDxvk::AddTexture(sampler, m_fontTextureView));
   }
 
+  namespace {
+    // Returns ImGuiMouseButton_COUNT for a key of the keyboard.
+    ImGuiMouseButton toImGuiMouseButton(int virtualKey) {
+      switch (virtualKey) {
+      case VK_LBUTTON: return ImGuiMouseButton_Left;
+      case VK_RBUTTON: return ImGuiMouseButton_Right;
+      case VK_MBUTTON: return ImGuiMouseButton_Middle;
+      case VK_XBUTTON1: return 3;
+      case VK_XBUTTON2: return 4;
+      default: return ImGuiMouseButton_COUNT;
+      }
+    }
+  }
+
   bool ImGUI::checkHotkeyState(const VirtualKeys& virtKeys, const bool allowContinuousPress) {
     bool result = false;
     if(virtKeys.size() > 0) {
@@ -5512,6 +5939,8 @@ namespace dxvk {
           result = result && io.KeyCtrl;
         } else if(vk.val == VK_MENU) {
           result = result && io.KeyAlt;
+        } else if (const ImGuiMouseButton button = toImGuiMouseButton(vk.val); button != ImGuiMouseButton_COUNT) {
+          result = result && (allowContinuousPress ? ImGui::IsMouseDown(button) : ImGui::IsMouseClicked(button));
         } else {
           ImGuiKey key = ImGui::GetKeyIndex(ImGui_ImplWin32_VirtualKeyToImGuiKey(vk.val));
           if (allowContinuousPress) {
@@ -5531,7 +5960,6 @@ namespace dxvk {
     //  inflation.
     freeUnusedMemory();
 
-    ::ShowCursor(m_prevCursorVisible);
     if (RtxOptions::restoreCursorPosition()) {
       ::SetPhysicalCursorPos(m_cachedGameCursorX, m_cachedGameCursorY);
     }
@@ -5542,10 +5970,6 @@ namespace dxvk {
     //  user may want to make some changes to various settings and so they
     //  should have all available memory to do so.
     freeUnusedMemory();
-
-    CURSORINFO info;
-    GetCursorInfo(&info);
-    m_prevCursorVisible = info.flags == CURSOR_SHOWING;
 
     // Use physical cursor position to avoid DPI scaling issues
     POINT pt;

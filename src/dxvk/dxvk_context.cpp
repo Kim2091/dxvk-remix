@@ -24,10 +24,12 @@
 #include <utility>
 
 #include "dxvk_device.h"
+#include "dxvk_frame_time.h"
 #include "dxvk_context.h"
 
 // NV-DXVK start: FSR FG integration
 #include "rtx_render/rtx_fork_hooks.h"
+#include "rtx_render/rtx_options.h"
 // NV-DXVK end
 
 namespace dxvk {
@@ -60,7 +62,8 @@ namespace dxvk {
   // NV-DXVK start: DLFG integration
   bool DxvkContext::isDLFGEnabled() const {
     ScopedCpuProfileZone();
-    return m_common->metaNGXContext().supportsDLFG() && DxvkDLFG::enable() && !m_common->metaDLFG().hasDLFGFailed();
+    return RtxOptions::frameGenerationType() == FrameGenerationType::DLSS
+        && m_common->metaNGXContext().supportsDLFG() && !m_common->metaDLFG().hasDLFGFailed();
   }
 
   uint32_t DxvkContext::dlfgInterpolatedFrameCount() const {
@@ -82,6 +85,7 @@ namespace dxvk {
     ScopedCpuProfileZone();
     m_cmd = cmdList;
     m_cmd->beginRecording();
+    onListStart();
 
     // Mark all resources as untracked
     m_vbTracked.clear();
@@ -124,11 +128,53 @@ namespace dxvk {
     this->flushSharedImages();
 
     m_sdmaBarriers.recordCommands(m_cmd);
+    onInitWork(perf::GpuWork::ListInit, 0);
     m_initBarriers.recordCommands(m_cmd);
     m_execBarriers.recordCommands(m_cmd);
+    onListEnd();
 
     m_cmd->endRecording();
     return std::exchange(m_cmd, nullptr);
+  }
+
+
+  // NV-DXVK start: Discard a partially recorded command list
+  void DxvkContext::discardRecording() {
+    ScopedCpuProfileZone();
+    m_sdmaAcquires.reset();
+    m_sdmaBarriers.reset();
+    m_initBarriers.reset();
+    m_execAcquires.reset();
+    m_execBarriers.reset();
+    m_gfxBarriers.reset();
+
+    m_listBegin = nullptr;
+    m_cmd = nullptr;
+  }
+  // NV-DXVK end
+
+
+  void DxvkContext::onListStart() {
+    m_listBegin = nullptr;
+    if (m_listWork == perf::GpuWork::Count || !perf::g_perfDetailed.load(std::memory_order_relaxed)) {
+      return;
+    }
+    m_listBegin = m_device->createGpuQuery(VK_QUERY_TYPE_TIMESTAMP, 0, 0);
+    writeTimestamp(m_listBegin, DxvkCmdBuffer::InitBuffer);
+  }
+
+
+  void DxvkContext::onListEnd() {
+    if (m_listBegin == nullptr) {
+      return;
+    }
+    DxvkGpuListTime time;
+    time.begin = std::exchange(m_listBegin, nullptr);
+    time.end = m_device->createGpuQuery(VK_QUERY_TYPE_TIMESTAMP, 0, 0);
+    time.work = m_listWork;
+    time.frameId = m_device->getCurrentFrameId();
+    writeTimestamp(time.end);
+    m_common->gpuListTimes().add(std::move(time));
   }
 
 
@@ -629,13 +675,36 @@ namespace dxvk {
 
     VkImageLayout layout = image->pickLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
+    // NV-DXVK start: Allocate the zero buffer before recording barriers on the image
+    // Allocation can throw, and the image is only tracked at the end of this function.
+    // The per-aspect createZeroBuffer calls below then reuse this buffer.
+    auto formatInfo = image->formatInfo();
+    VkDeviceSize zeroBufferSize = 0;
+
+    for (auto aspects = formatInfo->aspectMask; aspects; ) {
+      auto aspect = vk::getNextAspect(aspects);
+      auto extent = image->mipLevelExtent(subresources.baseMipLevel);
+      auto elementSize = formatInfo->elementSize;
+
+      if (formatInfo->flags.test(DxvkFormatFlag::MultiPlane)) {
+        auto plane = &formatInfo->planes[vk::getPlaneIndex(aspect)];
+        extent.width  /= plane->blockSize.width;
+        extent.height /= plane->blockSize.height;
+        elementSize = plane->elementSize;
+      }
+
+      VkExtent3D blockCount = util::computeBlockCount(extent, formatInfo->blockSize);
+      zeroBufferSize = std::max(zeroBufferSize, util::flattenImageExtent(blockCount) * elementSize);
+    }
+
+    createZeroBuffer(zeroBufferSize);
+
     this->initializeImage(image, subresources, layout,
       VK_PIPELINE_STAGE_TRANSFER_BIT,
       VK_ACCESS_TRANSFER_WRITE_BIT);
 
     m_execAcquires.recordCommands(m_cmd);
-
-    auto formatInfo = image->formatInfo();
+    // NV-DXVK end
 
     for (auto aspects = formatInfo->aspectMask; aspects; ) {
       auto aspect = vk::getNextAspect(aspects);
@@ -811,6 +880,9 @@ namespace dxvk {
     bufferRegion.dstOffset = dstSlice.offset;
     bufferRegion.size = dstSlice.length;
 
+    if (replaceBuffer) {
+      onInitWork(perf::GpuWork::InitCopy, bufferRegion.size);
+    }
     m_cmd->cmdCopyBuffer(cmdBuffer,
       srcSlice.handle, dstSlice.handle, 1, &bufferRegion);
 
@@ -1964,6 +2036,10 @@ namespace dxvk {
     const Rc<DxvkBuffer>& buffer,
     const DxvkBufferSliceHandle& slice) {
     ScopedCpuProfileZone();
+    if (unlikely(buffer->isBackingPinned())) {
+      ONCE(Logger::err("Renaming a buffer whose backing is pinned leaves its descriptors stale."));
+    }
+
     // Allocate new backing resource
     DxvkBufferSliceHandle prevSlice = buffer->rename(slice);
     m_cmd->freeBufferSlice(buffer, prevSlice);
@@ -2377,6 +2453,9 @@ namespace dxvk {
       ? DxvkCmdBuffer::InitBuffer
       : DxvkCmdBuffer::ExecBuffer;
 
+    if (replaceBuffer) {
+      onInitWork(perf::GpuWork::InitUpdate, bufferSlice.length);
+    }
     m_cmd->cmdUpdateBuffer(cmdBuffer,
       bufferSlice.handle,
       bufferSlice.offset,
@@ -3032,9 +3111,9 @@ namespace dxvk {
   }
 
 
-  void DxvkContext::writeTimestamp(const Rc<DxvkGpuQuery>& query) {
+  void DxvkContext::writeTimestamp(const Rc<DxvkGpuQuery>& query, DxvkCmdBuffer cmdBuffer) {
     ScopedCpuProfileZone();
-    m_queryManager.writeTimestamp(m_cmd, query);
+    m_queryManager.writeTimestamp(m_cmd, query, cmdBuffer);
   }
 
 
@@ -6042,6 +6121,10 @@ namespace dxvk {
     if (buffer->info().usage & VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
       return false;
     // NV-DXVK end
+
+    if (buffer->isBackingPinned()) {
+      return false;
+    }
 
     // Suspend the current render pass if transform feedback is active prior to
     // invalidating the buffer, since otherwise we may invalidate a bound buffer.

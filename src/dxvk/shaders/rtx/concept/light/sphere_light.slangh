@@ -23,6 +23,12 @@
 
 // Sphere Light Helper Functions
 
+// Returns the share of the light that is left at a squared distance from a light with a reach: 1 near the light, 0 from the reach on.
+float sphereLightCalcReachWindow(SphereLight sphereLight, float lightDistance2)
+{
+  return square(saturate(1.0f - square(lightDistance2 * sphereLight.inverseReach2)));
+}
+
 // Note: Light vector information outputted to allow for no duplicate math for visibility weighting.
 float sphereLightCalcPositionalWeight(SphereLight sphereLight, vec3 position, inout vec3 lightVector)
 {
@@ -31,9 +37,9 @@ float sphereLightCalcPositionalWeight(SphereLight sphereLight, vec3 position, in
   const float lightDistance2 = squareLength(lightVector);
 
   // Note: Treat the light as a point light and get the incoming luminance to the viewer
-  return safePositiveDivide(
+  return sphereLightCalcReachWindow(sphereLight, lightDistance2) * safePositiveDivide(
     calcBt709Luminance(sphereLightCalcPower(sphereLight) / (4.0f * pi)),
-    lightDistance2,
+    lightDistance2 + sphereLight.nearSoftening2,
     lightWeightEpsilon
   );
 }
@@ -64,6 +70,17 @@ SphereLight sphereLightCreate(DecodedPolymorphicLight decodedPolymorphicLight)
   sphereLight.radius = uint16BitsToF32(data03.x);
   sphereLight.radiance = decodedPolymorphicLight.radiance;
   sphereLight.shaping = decodedPolymorphicLight.shaping;
+  // Note: A gobo is projected along the shaping axis, so it requires shaping.
+  sphereLight.gobo = lightGoboCreate(
+    sphereLight.shaping.enabled && (decodedPolymorphicLight.data3.w & lightFlagGobo) != 0u,
+    data03.y, decodedPolymorphicLight.data2, decodedPolymorphicLight.data3);
+  // Note: A light with a gobo has the gobo's texture index in these bits.
+  sphereLight.nearSoftening2 = (decodedPolymorphicLight.data3.w & lightFlagGobo) != 0u
+    ? 0.0f : square(uint16BitsToF32(data03.y));
+  // Note: The same for the gobo's tangent and the light's reach.
+  const float reach = (decodedPolymorphicLight.data3.w & lightFlagGobo) != 0u
+    ? 0.0f : uint16BitsToF32(unpack16(decodedPolymorphicLight.data2.x).x);
+  sphereLight.inverseReach2 = reach > 0.0f ? 1.0f / square(reach) : 0.0f;
 
   return sphereLight;
 }
@@ -106,12 +123,21 @@ float sphereLightCalcWeight(SphereLight sphereLight, VolumeInteraction viewVolum
   return positionalWeight;
 }
 
-float sphereLightCalcShaping(SphereLight sphereLight, vec3 lightToViewDirection)
+vec3 sphereLightCalcShaping(SphereLight sphereLight, vec3 lightToViewDirection, vec3 position, LightGoboReceiver goboReceiver)
 {
-  return lightShapingCalcRadialFalloff(sphereLight.shaping, lightToViewDirection);
+  const float radialFalloff = lightShapingCalcRadialFalloff(sphereLight.shaping, lightToViewDirection);
+
+  // Note: The gobo texture is only fetched for positions inside the cone.
+  if (!sphereLight.gobo.enabled || radialFalloff <= 0.0f)
+  {
+    return vec3(radialFalloff);
+  }
+
+  return radialFalloff * lightGoboCalcAttenuation(
+    sphereLight.gobo, sphereLight.shaping.primaryAxis, sphereLight.position, sphereLight.radius, position, goboReceiver);
 }
 
-LightSample sphereLightSampleArea(SphereLight sphereLight, vec2 sampleCoordinates, vec3 position)
+LightSample sphereLightSampleArea(SphereLight sphereLight, vec2 sampleCoordinates, vec3 position, LightGoboReceiver goboReceiver)
 {
   const vec3 lightVector = sphereLight.position - position;
   const float lightDistance2 = squareLength(lightVector);
@@ -165,7 +191,7 @@ LightSample sphereLightSampleArea(SphereLight sphereLight, vec2 sampleCoordinate
   // Calculate light shaping
 
   const vec3 lightToViewDirection = vec3(normalize(position - spherePositionSample));
-  const float lightShaping = sphereLightCalcShaping(sphereLight, lightToViewDirection);
+  const vec3 lightShaping = sphereLightCalcShaping(sphereLight, lightToViewDirection, position, goboReceiver);
 
   // Create the light sample
 
@@ -173,7 +199,10 @@ LightSample sphereLightSampleArea(SphereLight sphereLight, vec2 sampleCoordinate
 
   lightSample.position = spherePositionSample;
   lightSample.normal = sphereNormalSample;
-  lightSample.radiance = sphereLight.radiance * lightShaping;
+  // Note: The factor turns the falloff 1 / d^2 into 1 / (d^2 + s^2), so the irradiance has an upper bound.
+  lightSample.radiance = sphereLight.radiance * lightShaping
+    * (lightDistance2 / max(lightDistance2 + sphereLight.nearSoftening2, lightSamplingEpsilon))
+    * sphereLightCalcReachWindow(sphereLight, lightDistance2);
   lightSample.solidAnglePdf = solidAnglePdf;
 
   return lightSample;
@@ -183,16 +212,24 @@ LightSample sphereLightSampleArea(
   SphereLight sphereLight, vec2 sampleCoordinates,
   MinimalSurfaceInteraction viewSurfaceInteraction)
 {
+  LightGoboReceiver goboReceiver;
+  goboReceiver.normal = viewSurfaceInteraction.geometryNormal;
+  goboReceiver.isVolume = false;
+
   return sphereLightSampleArea(
     sphereLight, sampleCoordinates,
-    viewSurfaceInteraction.position);
+    viewSurfaceInteraction.position, goboReceiver);
 }
 
 LightSample sphereLightSampleArea(
   SphereLight sphereLight, vec2 sampleCoordinates,
   VolumeInteraction viewVolumeInteraction)
 {
+  LightGoboReceiver goboReceiver;
+  goboReceiver.normal = vec3(0.0f);
+  goboReceiver.isVolume = true;
+
   return sphereLightSampleArea(
     sphereLight, sampleCoordinates,
-    viewVolumeInteraction.position);
+    viewVolumeInteraction.position, goboReceiver);
 }

@@ -37,6 +37,7 @@
 #include "rtx/pass/volume_args.h"
 #include "rtx/pass/material_args.h"
 #include "rtx/pass/view_distance_args.h"
+#include "rtx/pass/sky_palette_args.h"
 #include "rtx/concept/light/light_types.h"
 #include "rtx/concept/surface/surface_shared.h"
 #include "rtx/algorithm/nee_cache_data.h"
@@ -88,7 +89,8 @@ struct NeeCacheArgs {
   float triangleExplorationProbability;
   float triangleExplorationAcceptRangeRatio;
 
-  uint padding;
+  // The number of surfaces in the previous frame's primitive ID prefix sum.
+  uint previousSurfaceCount;
   uint enableReshuffleResilience;
   uint reshuffleMaxAge;
   uint enableSpatialReuse;
@@ -102,6 +104,18 @@ struct DomeLightArgs {
 
   uint3 pad0;
   uint textureIndex;
+};
+
+struct LightGoboArgs {
+  // The sampler of each wrap mode, indexed by lightGoboWrapClamp to lightGoboWrapExtend.
+  uvec4 samplerIndices;
+  // False when the previous frame's lights may hold gobo texture indices from before a texture cache reset.
+  uint enablePreviousLightGobos;
+  uint animatedLightCount;
+  uint pad0;
+  uint pad1;
+  // The light buffer indices of the animated gobo lights that shorten the volumetric history.
+  uvec4 animatedLightIndices[lightGoboAnimatedLightCapacity / 4];
 };
 
 struct SssArgs {
@@ -133,6 +147,13 @@ struct ShadowTerminatorArgs
 
 #define OBJECT_PICKING_INVALID (cb.clearColorPicking)
 
+// RaytraceArgs::secondaryRayFlags.
+// Alpha-tested surfaces are solid to indirect, cache update and secondary shadow rays.
+#define SECONDARY_RAY_FLAG_ALPHA_AS_OPAQUE (1u << 0)
+// Opaque surfaces at indirect and cache update hits are shaded from the albedo, opacity and emission textures only
+// (resolveSimplifySecondaryHit).
+#define SECONDARY_RAY_FLAG_SIMPLE_SHADING (1u << 1)
+
 // Constant buffer
 struct RaytraceArgs {
   // NOTE: this class should be kept as all structs, then all non-structs.  This is because the padding rules are different between C++ and shaders.
@@ -155,6 +176,7 @@ struct RaytraceArgs {
   OpaqueMaterialArgs opaqueMaterialArgs;
   TranslucentMaterialArgs translucentMaterialArgs;
   ViewDistanceArgs viewDistanceArgs;
+  SkyPaletteArgs skyPalette;  // rtx.skyProvider.palette*
 
   LightRangeInfo lightRanges[lightTypeCount];
 
@@ -170,6 +192,8 @@ struct RaytraceArgs {
   Camera renderTargetCamera;
 
   SparseRenderingArgs sparseRenderingArgs;
+
+  LightGoboArgs lightGoboArgs;
 
   // ------------------------- Structs above this line, non structs below this line -----------------------------------
 
@@ -560,6 +584,148 @@ struct RaytraceArgs {
   // softOmmFlags: SOFT_OMM_FLAG_* (software_omm_shared.h).
   uint surfaceSoftOmmTable;
   uint softOmmFlags;
+
+  // The cheaper rays after the primary hit (rtx.ptPerformance.indirect*), see resolveVertex and
+  // evalNEESecondary. secondaryRayFlags holds SECONDARY_RAY_FLAG_*. secondaryRayMaxDistance is floatMax while no
+  // length limit applies, and secondaryGradientScale is 1 without SECONDARY_RAY_FLAG_SIMPLE_SHADING.
+  // With SECONDARY_RAY_FLAG_ALPHA_AS_OPAQUE, an alpha-tested hit is solid when the ray leg that reaches it is at least
+  // secondaryAlphaOpaqueDistance long (world units, 0 makes every alpha-tested hit solid).
+  uint secondaryRayFlags;
+  float secondaryRayMaxDistance;
+  float secondaryGradientScale;
+  float secondaryAlphaOpaqueDistance;
+
+  // 1 while performance mode's cache counters count (rtx/pass/pt_performance_counters.h).
+  uint ptPerformanceCounters;
+
+  // LightBvh::resolvedLocalShadowCullRatio() while the dedicated sun sample is used, 0 otherwise. A primary local light
+  // sample whose unshadowed luminance is below this share of the visible sun luminance skips its shadow ray and adds no
+  // light (integrator_direct.slangh).
+  float lightBvhLocalShadowCullRatio;
+
+  // The render origin (rtx_render_origin.h). renderToCacheOffset turns a render position into a cache-space position,
+  // which does not move when the origin does (renderToCachePosition). Zero without a render origin.
+  vec3 renderToCacheOffset;
+  // The largest bucket-local coordinate of this frame's merged BLASes, a floor of every position error the ray offset
+  // is sized by (calculateRayOffset). Zero without a render origin.
+  float blasPositionErrorFloor;
+  // render position + renderOrigin = absolute world position, for patterns that are laid on in world space (a material's
+  // cover). Too coarse for positions themselves: far from the world's centre a float keeps a texture pattern's phase, not
+  // a position. Zero without a render origin.
+  vec3 renderOrigin;
+
+  // rtx.hostCalibration.exposureRelativeEmissiveBlends: the brightest channel of a blended, non-multiplicative surface's
+  // emission is capped at emissiveBlendExposureScale (emissiveBlendDisplayLevel / exposure) times the pre-exposure, the
+  // other channels scaled with it. 0 = off.
+  float emissiveBlendExposureScale;
+  // rtx.hostCalibration.emissiveBlendMinDisplayLevel and MaxDisplayLevel: the factor on the emission of the same surfaces,
+  // before that cap. 1 = off.
+  float emissiveBlendGain;
+  // rtx.hostCalibration.emissiveBlendAddedOver (added_glow.slangh), 0 = off, and the radiance of a blended emitter of intensity
+  // and color 1, without the pre-exposure.
+  float emissiveBlendAddedOver;
+  float emissiveBlendOne;
+  // rtx.hostCalibration.glowingSurfaceMaxDisplayLevel as a radiance of this frame, without the pre-exposure (cappedGlow). 0 = off.
+  float glowingSurfaceMost;
+  // rtx.emissiveFollowsAlphaBlend: 1 makes a standard or reverse alpha-blended surface's emission follow its opacity.
+  uint emissiveFollowsAlphaBlend;
+
+  // Surface wetness (rtx_wetness.h, rtx/algorithm/wetness.slangh). wetnessAmount 0 = off. The cover map's axes are
+  // world space, its cell size and bias world units.
+  float wetnessAmount;
+  float wetnessDarkening;
+  float wetnessRoughness;
+  float wetnessVerticalShare;
+  vec3 wetnessAxisU;
+  float wetnessCellSize;
+  vec3 wetnessAxisV;
+  float wetnessBias;
+  vec3 wetnessUp;
+  // The water coat (WETNESS_COAT_* in rtx/utility/bsdf_water_coat.h, documentation/Wetness.md, "Wetness as a coat").
+  uint wetnessCoat;
+
+  // rtx.skyProvider.sunReflectionFogPower, see skyProviderSunReflectionShare (sky_provider.slangh). 1 = off.
+  float sunReflectionFogPower;
+  // rtx.skyProvider.belowHorizonLight, see skyProviderBelowHorizonShare (sky_provider.slangh). 1 = all of it.
+  float skyBelowHorizonLight;
+  // __sky.shadeLight (docs/RemixSkyAPI.md): the colour the sky's diffuse light on surfaces takes, with a luminance of 1,
+  // and how much of it (0 = the sky's own colour), see skyProviderShadeLight (sky_provider.slangh).
+  vec3 skyShadeColor;
+  float skyShadeAmount;
+  // rtx.skyProvider.displayGain: multiplies the sky the camera sees, before its limit (sky_display_limit.slangh). 1 = as it is.
+  vec3 skyDisplayGain;
+  // rtx.skyProvider.waterLight: the share of the sky light that a medium's in-scatter gets (translucent_medium.slangh).
+  float waterSkyLight;
+  // rtx.skyProvider.waterShade: how much shade over the water dims that light (translucentMediumSkyShare). 0 = not at all.
+  float waterSkyShade;
+  // rtx.skyProvider.displayFloor as a radiance of this frame (skyDisplayLifted). 0 = none.
+  vec3 skyDisplayFloor;
+  // rtx.shadowRays.startFootprints: a direct shadow ray starts this many pixel footprints away from its surface, see
+  // traceVisibilityRay (visibility.slangh). 0 = at the surface.
+  float shadowRayStartFootprints;
+  // rtx.skyProvider.visibleToCamera: 0 = a camera ray that leaves the scene sees the backdrop, not the sky.
+  uint skyVisibleToCamera;
+  // rtx.skyProvider.backdrop*: the colours of the backdrop (gamma space, 0 to 1), and the radiance of its white with the
+  // pre-exposure in it.
+  vec3 skyBackdropZenith;
+  float skyBackdropRadiance;
+  vec3 skyBackdropMiddle;
+  vec3 skyBackdropHorizon;
+  // rtx.skyProvider.backdropLayerDistanceMeters in world units, 0 = off or the sky is shown: blended emitters farther from
+  // the camera are layers of the backdrop, their emission is multiplied by skyBackdropLayerGain.
+  float skyBackdropLayerDistance;
+  float skyBackdropLayerGain;
+
+  // The weight of the v3 haze's fog on the sky light of indirect rays (rtx.skyProvider.indirectHaze), see
+  // skyProviderHazeSky (sky_provider.slangh). 0 skips the fog, 1 is the full fog.
+  float indirectHazeWeight;
+
+  // rtx.hostCalibration.exposureRelativeViewModelEmissive: the emission of view model surfaces is multiplied by this
+  // (viewModelEmissiveReferenceExposure / exposure), see resolve.slangh. 0 = off.
+  float viewModelEmissiveExposureScale;
+
+  // rtx.hostCalibration.glowTextureFollowsSurface: 1 = a glow texture is multiplied by the glow colour, and a glow map also
+  // by the surface's colour (opaqueSurfaceMaterialInteractionCreate).
+  uint glowTextureFollowsSurface;
+
+  // rtx.unorderedResolve.skipTransparentHits: an unordered (particle) hit whose opacity times soft-particle fade is at or
+  // below this value is skipped before its material is fully evaluated (resolve.slangh, unorderedHitIsTransparent).
+  // Negative = off.
+  float unorderedSkipHitOpacity;
+
+  // rtx.unorderedResolve.psrMaxSteps: the most unordered (particle and decal) hits a PSR reflection or transmission ray
+  // walks, 1 to 128 (resolveVertexUnordered). 128, the camera rays' limit, keeps the old behaviour.
+  uint psrUnorderedResolveMaxSteps;
+
+  // rtx.displacement.enableIndirectHit: 1 = the rays of the indirect passes march the relief of the displaced surfaces
+  // they hit (opaqueSurfaceMaterialInteractionCreate). 0 while pomMode is Off.
+  uint pomEnableIndirectHit;
+
+  // rtx.roomLight.*, see rtx/algorithm/room_light.slangh. The colours are world space and already hold the strength.
+  uint roomLightActive;
+  float roomLightInverseReach;
+  vec3 roomLightPosX;
+  vec3 roomLightNegX;
+  vec3 roomLightPosY;
+  vec3 roomLightNegY;
+  vec3 roomLightPosZ;
+  vec3 roomLightNegZ;
+
+  // Mean linear scale of the view-model correction applied this frame (1 without view models), for distances
+  // authored at the original size, such as subsurface radii.
+  float viewModelDistanceScale;
+
+  // rtx.psrFadeStartMeters in world units: between this and psrMaxDistance the share of pixels with PSR falls from all
+  // to none. Equal to psrMaxDistance = a hard border. Unused while psrMaxDistance is 0.
+  float psrFadeStart;
+
+  // rtx.particleSoftnessMaxMeters in world units: the longest distance over which a particle fades in front of a surface
+  // (particleSoftBlendFactor, resolve.slangh). 0 = no limit.
+  float particleSoftnessMaxDistance;
+
+  // rtx.hostCalibration.viewerLight: the radiance of a white surface that faces the camera, without the pre-exposure
+  // (opaqueSurfaceMaterialInteractionCreate). 0 = off.
+  float viewerLight;
 
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.

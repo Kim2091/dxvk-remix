@@ -22,6 +22,8 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
+#include <string>
 
 #include "../dxvk_include.h"
 #include "rtx_resources.h"
@@ -84,7 +86,8 @@ namespace dxvk {
     }
     
     // Submits to the queue chosen at creation.
-    void submit();
+    // Returns the vkQueueSubmit result.
+    VkResult submit();
 
     template<DxvkAccess Access>
     void trackResource(Rc<DxvkResource> rc) {
@@ -147,9 +150,16 @@ namespace dxvk {
                       const Rc<vk::InstanceFn>& vki,
                       const Rc<vk::DeviceFn>& vkd,
                       vk::PresenterDevice presenterDevice,
-                      const vk::PresenterDesc& desc);
+                      const vk::PresenterDesc& desc,
+                      // NV-DXVK start: presenter switches hand the window over
+                      vk::PresenterHandoff handoff = { });
+                      // NV-DXVK end
 
     ~DxvkDLFGPresenter();
+
+    // NV-DXVK start: presenter switches hand the window over
+    vk::PresenterHandoff releaseWindow() override;
+    // NV-DXVK end
 
     vk::PresenterImage getImage(uint32_t index) const override;
 
@@ -243,7 +253,12 @@ namespace dxvk {
                        presentMetering);
     void runPresentThread();
     void runPacerThread();
-    void createBackbuffers();
+    VkResult createBackbuffers();
+    // Returns false when the submission fails. See handleQueueFailure() for what a failure does.
+    bool submitCommandList(DxvkDLFGCommandList* commandList);
+    // Turns frame generation off and stores the error as the present status, so frames are dropped
+    // and the CS thread is not handed semaphores that a failed submission never signals.
+    void handleQueueFailure(VkResult result);
     
     Rc<RtxSemaphore> m_dlfgPacerSemaphore = nullptr;
     uint64_t m_dlfgPacerSemaphoreValue = 0;
@@ -309,6 +324,13 @@ namespace dxvk {
 
     bool hasDLFGFailed() const;
 
+    // Returns the error that made hasDLFGFailed true, as the log prints it.
+    std::string getFailureReason() const;
+
+    // Logs the error, records it as the failure reason and stops frame generation until a preset is selected.
+    // The swapchain replaces the frame generation presenter on its next present.
+    void setFailed(const std::string& reason);
+
     bool supportsPresentMetering() const;
 
     // returns the maximum number of interpolated frames we can generate on the current system
@@ -316,9 +338,6 @@ namespace dxvk {
     // returns the currently configured number of interpolated frames
     uint32_t getInterpolatedFrameCount();
 
-    RTX_OPTION_ARGS("rtx.dlfg", bool, enable, true, "Enables DLSS 3.0 frame generation which generates interpolated frames to increase framerate at the cost of slightly more latency.",
-                    args.environment = "RTX_DLFG_ENABLE",
-                    args.flags = RtxOptionFlags::UserSetting); // note: always use DxvkDevice::isDLFGEnabled() to check if DLFG is enabled, not this option directly
     RTX_OPTION_ARGS("rtx.dlfg", uint32_t, maxInterpolatedFrames, 2, "For DLSS 4.5 frame generation, controls the number of interpolated frames for each rendered frame. Ignored for DLSS 3.0.",
                     args.minValue = 1, args.maxValue = 6,
                     args.flags = RtxOptionFlags::UserSetting);
@@ -331,6 +350,8 @@ namespace dxvk {
   private:
     std::unique_ptr<NGXDLFGContext> m_dlfgContext = nullptr;
     std::atomic<bool> m_hasDLFGFailed = { false };
+    mutable std::mutex m_failureMutex;
+    std::string m_failureReason;
     uint32_t m_currentDisplaySize[2] = { 0,0 };
     bool m_contextDirty = true;
     

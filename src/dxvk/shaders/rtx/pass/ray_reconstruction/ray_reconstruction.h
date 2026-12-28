@@ -74,6 +74,6 @@ struct RayReconstructionArgs {
 
   uint disocclusionMaskBlurRadius;
   uint enableReSTIRGI;
-  uint pad0;
-  uint pad1;
+  uint skyGuides;  // rtx.rayreconstruction.skyGuides
+  float albedoGuideFloor;  // rtx.rayreconstruction.albedoGuideFloor
 };

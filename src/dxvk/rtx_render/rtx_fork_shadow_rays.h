@@ -7,6 +7,7 @@
 //   opaque hit instead of searching for the closest one, as every other visibility query does.
 // - coarseAlphaMip: cutout (alpha-test) reads on any visibility ray use a fixed coarse mip instead of the
 //   ray-cone footprint (which is zero, i.e. mip 0, on RTXDI's visibility rays).
+// And one for the look: startFootprints lets rays start past thin cards that are lit from both sides (not on RTXDI's rays).
 
 #include <cstdint>
 
@@ -33,6 +34,12 @@ namespace dxvk {
                "With rtx.shadowRays.coarseAlphaMip: visibility alpha tests read the mip whose larger side has this many "
                "texels (a 1024 texture reads mip 3, a 256 texture mip 1, and textures at or below it mip 0). A coarser "
                "ray-cone mip is kept. Lower values are cheaper and give softer cutout shadows. 4 to 4096.");
+
+    RTX_OPTION("rtx.shadowRays", float, startFootprints, 0.0f,
+               "Shadow rays of direct light start this many pixel footprints away from the surface, towards the light. Far "
+               "tree and grass cards whose normals point up are lit from both sides alike, and without this the half that "
+               "faces away from the light shades itself. 1 is enough. Shadows inside one pixel are lost. 0 = rays start at "
+               "the surface. 0 to 16.");
 
     static void setRaytraceArgs(RaytraceArgs& args, bool nrdDenoises);
     static void showImguiSettings();

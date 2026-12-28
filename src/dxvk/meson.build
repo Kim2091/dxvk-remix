@@ -90,10 +90,13 @@ dxvk_src = files([
   'dxvk_extensions.h',
   'dxvk_format.cpp',
   'dxvk_format.h',
+  'dxvk_frame_time.h',
+  'dxvk_frame_timeline.h',
   'dxvk_framebuffer.cpp',
   'dxvk_framebuffer.h',
   'dxvk_gpu_event.cpp',
   'dxvk_gpu_event.h',
+  'dxvk_gpu_list_times.h',
   'dxvk_gpu_query.cpp',
   'dxvk_gpu_query.h',
   'dxvk_graphics.cpp',
@@ -110,6 +113,7 @@ dxvk_src = files([
   'dxvk_limits.h',
   'dxvk_memory.cpp',
   'dxvk_memory.h',
+  'dxvk_memory_policy.h',
   'dxvk_meta_blit.cpp',
   'dxvk_meta_blit.h',
   'dxvk_meta_clear.cpp',
@@ -131,6 +135,7 @@ dxvk_src = files([
   'dxvk_options.h',
   'dxvk_pipecache.cpp',
   'dxvk_pipecache.h',
+  'dxvk_pipecache_save_policy.h',
   'dxvk_pipelayout.cpp',
   'dxvk_pipelayout.h',
   'dxvk_pipemanager.cpp',
@@ -196,6 +201,7 @@ dxvk_src = files([
   'rtx_render/rtx_pre_exposure.cpp',
   'rtx_render/rtx_photometer.cpp',
   'rtx_render/rtx_auto_exposure.h',
+  'rtx_render/rtx_bindless_buffer_mirror.h',
   'rtx_render/rtx_bindless_resource_manager.cpp',
   'rtx_render/rtx_bindless_resource_manager.h',
   'rtx_render/rtx_bloom.cpp',
@@ -203,8 +209,16 @@ dxvk_src = files([
   'rtx_render/rtx_bridge_message_channel.h',
   'rtx_render/rtx_camera.cpp',
   'rtx_render/rtx_camera.h',
+  'rtx_render/rtx_camera_files.cpp',
+  'rtx_render/rtx_camera_files.h',
+  'rtx_render/rtx_camera_gamepad.cpp',
+  'rtx_render/rtx_camera_gamepad.h',
   'rtx_render/rtx_camera_manager.cpp',
   'rtx_render/rtx_camera_manager.h',
+  'rtx_render/rtx_camera_path.h',
+  'rtx_render/rtx_camera_path_editor.cpp',
+  'rtx_render/rtx_camera_path_editor.h',
+  'rtx_render/rtx_camera_shot.h',
   'rtx_render/rtx_composite.cpp',
   'rtx_render/rtx_composite.h',
   'rtx_render/rtx_context.cpp',
@@ -212,6 +226,9 @@ dxvk_src = files([
   'rtx_render/rtx_perf_log.cpp',
   'rtx_render/rtx_session_log.cpp',
   'rtx_render/rtx_perf_log.h',
+  'rtx_render/rtx_perf_overlay.cpp',
+  'rtx_render/rtx_perf_overlay.h',
+  'rtx_render/rtx_perf_overlay_data.h',
   'rtx_render/rtx_pipeline_stats.cpp',
   'rtx_render/rtx_pipeline_stats.h',
   'rtx_render/rtx_stress.cpp',
@@ -256,16 +273,25 @@ dxvk_src = files([
   'rtx_render/rtx_fork_d3d9_alpha.h',
   'rtx_render/rtx_frame_export.cpp',
   'rtx_render/rtx_frame_export.h',
+  'rtx_render/rtx_frame_generation_status.cpp',
+  'rtx_render/rtx_frame_generation_status.h',
   'rtx_render/rtx_frontend_interface.cpp',
   'rtx_render/rtx_frontend_interface.h',
   'rtx_render/rtx_frontend_ui.cpp',
   'rtx_render/rtx_frontend_ui.h',
+  'rtx_render/rtx_free_camera.cpp',
+  'rtx_render/rtx_free_camera.h',
+  'rtx_render/rtx_free_camera_math.h',
+  'rtx_render/rtx_free_camera_window.cpp',
   'rtx_render/rtx_fork_fsr.cpp',
   'rtx_render/rtx_fork_fsr.h',
   'rtx_render/rtx_fork_fsr_framegen.cpp',
   'rtx_render/rtx_fork_fsr_framegen.h',
   'rtx_render/rtx_fork_camera_origin.cpp',
   'rtx_render/rtx_fork_camera_origin.h',
+  'rtx_render/rtx_origin_shift_history.cpp',
+  'rtx_render/rtx_render_origin.cpp',
+  'rtx_render/rtx_render_origin.h',
   'rtx_render/rtx_fork_game_state.h',
   'rtx_render/rtx_fork_hooks.h',
   'rtx_render/rtx_fork_light.cpp',
@@ -279,6 +305,7 @@ dxvk_src = files([
   'rtx_render/rtx_fork_sccr_shell.h',
   'rtx_render/rtx_fork_shadow_rays.cpp',
   'rtx_render/rtx_fork_shadow_rays.h',
+  'rtx_render/rtx_fork_soft_edge.h',
   'rtx_render/rtx_fork_material_derivation.cpp',
   'rtx_render/rtx_fork_material_derivation.h',
   'rtx_render/rtx_fork_frame_features.cpp',
@@ -310,12 +337,16 @@ dxvk_src = files([
   'rtx_render/rtx_hashing.h',
   'rtx_render/rtx_hash_collision_detection.cpp',
   'rtx_render/rtx_hash_collision_detection.h',
+  'rtx_render/rtx_host_particles.h',
+  'rtx_render/rtx_image_clipboard.h',
   'rtx_render/rtx_image_utils.cpp',
   'rtx_render/rtx_image_utils.h',
   'rtx_render/rtx_imgui.cpp',
   'rtx_render/rtx_imgui.h',
   'rtx_render/rtx_initializer.cpp',
   'rtx_render/rtx_initializer.h',
+  'rtx_render/rtx_shader_status.cpp',
+  'rtx_render/rtx_shader_status.h',
   'rtx_render/rtx_instance_manager.cpp',
   'rtx_render/rtx_instance_manager.h',
   'rtx_render/rtx_intersection_test.h',
@@ -335,6 +366,7 @@ dxvk_src = files([
   'rtx_render/rtx_materials.h',
   'rtx_render/rtx_material_data.h',
   'rtx_render/rtx_matrix_helpers.h',
+  'rtx_render/rtx_mesh_refresh.h',
   'rtx_render/rtx_mipmap.cpp',
   'rtx_render/rtx_mipmap.h',
   'rtx_render/rtx_mod_manager.cpp',
@@ -361,6 +393,11 @@ dxvk_src = files([
   'rtx_render/rtx_nsight_capture.h',
   'rtx_render/rtx_objectpicking.h',
   'rtx_render/rtx_objectpicking.cpp',
+  'rtx_render/rtx_omm_coverage_rules.h',
+  'rtx_render/rtx_omm_request_lifetime.h',
+  'rtx_render/rtx_omm_request_stats_purge.h',
+  'rtx_render/rtx_opacity_chain_pool.cpp',
+  'rtx_render/rtx_opacity_chain_pool.h',
   'rtx_render/rtx_opacity_micromap_manager.cpp',
   'rtx_render/rtx_opacity_micromap_manager.h',
   'rtx_render/rtx_option.cpp',
@@ -381,27 +418,41 @@ dxvk_src = files([
   'rtx_render/rtx_pathtracer_integrate_direct.h',
   'rtx_render/rtx_pathtracer_integrate_indirect.cpp',
   'rtx_render/rtx_pathtracer_integrate_indirect.h',
+  'rtx_render/rtx_pending_slot_queues.h',
   'rtx_render/rtx_postFx.cpp',
   'rtx_render/rtx_postFx.h',
   'rtx_render/rtx_preserved_object_picking.h',
   'rtx_render/rtx_srgb_dither.cpp',
   'rtx_render/rtx_srgb_dither.h',
+  'rtx_render/rtx_raster_first_hit.cpp',
+  'rtx_render/rtx_raster_first_hit.h',
+  'rtx_render/rtx_raster_particles.cpp',
+  'rtx_render/rtx_raster_particles.h',
   'rtx_render/rtx_ray_portal_manager.cpp',
   'rtx_render/rtx_ray_portal_manager.h',
   'rtx_render/rtx_ray_reconstruction.cpp',
   'rtx_render/rtx_ray_reconstruction.h',
+  'rtx_render/rtx_ray_scene.cpp',
+  'rtx_render/rtx_ray_scene_boxes.h',
+  'rtx_render/rtx_ray_view_data.h',
+  'rtx_render/rtx_ray_views.cpp',
+  'rtx_render/rtx_ray_views.h',
   'rtx_render/rtx_reflex.cpp',
   'rtx_render/rtx_reflex.h',
   'rtx_render/rtx_remix_api.cpp',
   'rtx_render/rtx_host_settings.cpp',
   'rtx_render/rtx_host_settings.h',
   'rtx_render/rtx_remix_api_device.h',
+  'rtx_render/rtx_remix_api_layers.cpp',
+  'rtx_render/rtx_remix_api_material.cpp',
+  'rtx_render/rtx_remix_api_material.h',
   'rtx_render/rtx_resources.cpp',
   'rtx_render/rtx_resources.h',
   'rtx_render/rtx_restir_gi_rayquery.cpp',
   'rtx_render/rtx_restir_gi_rayquery.h',
   'rtx_render/rtx_retained_scene.cpp',
   'rtx_render/rtx_retained_scene.h',
+  'rtx_render/rtx_pt_performance.h',
   'rtx_render/rtx_rtxdi_rayquery.cpp',
   'rtx_render/rtx_rtxdi_rayquery.h',
   'rtx_render/rtx_scene_command_queue.h',
@@ -415,6 +466,7 @@ dxvk_src = files([
   'rtx_render/rtx_screenshot.h',
   'rtx_render/rtx_sky_ui.cpp',
   'rtx_render/rtx_sky_ui.h',
+  'rtx_render/rtx_numos_game_fog.h',
   'rtx_render/rtx_numos_gpu.cpp',
   'rtx_render/rtx_numos_gpu.h',
   'rtx_render/rtx_numos_settings.cpp',
@@ -431,11 +483,17 @@ dxvk_src = files([
   'rtx_render/rtx_semaphore.h',
   'rtx_render/rtx_settings_sweep.cpp',
   'rtx_render/rtx_settings_sweep.h',
+  'rtx_render/rtx_sky_haze_timing.cpp',
+  'rtx_render/rtx_sky_haze_timing.h',
+  'rtx_render/rtx_sky_haze_timing_plan.cpp',
+  'rtx_render/rtx_sky_haze_timing_plan.h',
   'rtx_render/rtx_shader_manager.cpp',
   'rtx_render/rtx_shader_manager.h',
   'rtx_render/rtx_sharc.cpp',
   'rtx_render/rtx_sharc.h',
+  'rtx_render/rtx_slot_ranges.h',
   'rtx_render/rtx_sparse_unique_cache.h',
+  'rtx_render/rtx_split_sharc_query_choice.h',
   'rtx_render/rtx_staging.h',
   'rtx_render/rtx_staging.cpp',
   'rtx_render/rtx_taa.cpp',
@@ -446,15 +504,25 @@ dxvk_src = files([
   'rtx_render/rtx_texture.h',
   'rtx_render/rtx_texture_manager.cpp',
   'rtx_render/rtx_texture_manager.h',
+  'rtx_render/rtx_texture_slot_uses.h',
   'rtx_render/rtx_vram_budget.cpp',
   'rtx_render/rtx_vram_budget.h',
+  'rtx_render/rtx_vram_budget_policy.h',
   'rtx_render/rtx_color_grade.cpp',
   'rtx_render/rtx_tone_mapping.cpp',
   'rtx_render/rtx_tone_mapping.h',
   'rtx_render/rtx_types.cpp',
   'rtx_render/rtx_scene_types.h',
   'rtx_render/rtx_types.h',
+  'rtx_render/rtx_upscaler_fallback.h',
   'rtx_render/rtx_utils.h',
+  'rtx_render/rtx_wave_size.cpp',
+  'rtx_render/rtx_wave_size.h',
+  'rtx_render/rtx_wave_size_choice.h',
+  'rtx_render/rtx_air_shadow.cpp',
+  'rtx_render/rtx_air_shadow.h',
+  'rtx_render/rtx_wetness.cpp',
+  'rtx_render/rtx_wetness.h',
   'rtx_render/rtx_xess.cpp',
   'rtx_render/rtx_xess.h',
 
@@ -464,6 +532,7 @@ dxvk_src = files([
   'rtx_render/rtx_fork_particle_spawn.cpp',
   'rtx_render/rtx_particle_system.cpp',
   'rtx_render/rtx_particle_system.h',
+  'rtx_render/rtx_particle_system_key.h',
 
   'rtx_render/rtx_point_instancer_system.cpp',
   'rtx_render/rtx_point_instancer_system.h',
@@ -525,6 +594,7 @@ dxvk_src = files([
   'imgui/dxvk_imgui_first_use_guide.h',
   'imgui/dxvk_imgui_splash.cpp',
   'imgui/dxvk_imgui_splash.h',
+  'imgui/dxvk_imgui_performance.cpp',
   'imgui/imgui_remix_exports.cpp',
   'imgui/imgui_remix_exports.h',
   'imgui/rtx_fault_notice.cpp',
@@ -564,9 +634,9 @@ if dxvk_is_woa
   nrc_lib_path = join_paths(meson.global_source_root(), 'external/nrc_arm64/lib/')
   nrc_include_path = include_directories(join_paths('../../', 'external/nrc_arm64/include'))
 else
-  nrc_dll_path = join_paths(meson.global_source_root(), 'submodules/nrc/bin/')
-  nrc_lib_path = join_paths(meson.global_source_root(), 'submodules/nrc/lib/')
-  nrc_include_path = include_directories(join_paths('../../', 'submodules/nrc/include'))
+  nrc_dll_path = join_paths(meson.global_source_root(), 'submodules/nrc/Bin/')
+  nrc_lib_path = join_paths(meson.global_source_root(), 'submodules/nrc/Lib/')
+  nrc_include_path = include_directories(join_paths('../../', 'submodules/nrc/Include'))
 endif
 
 # XeSS dependency
@@ -613,19 +683,24 @@ generated_dxvk_shaders = glsl_generator.process(dxvk_shaders)
 rtx_shaders = custom_target(
   'rtx_shaders',
   build_by_default: true,
-  output: ['_built_shaders.txt'],
-  command: [ python_interpreter ] + rtx_shaders_command_arguments
+  build_always_stale: true,
+  output: ['_built_shaders.txt', 'rtx_shaders_data.obj'],
+  command: [ python_interpreter ] + rtx_shaders_command_arguments + [ '-object', '@OUTPUT1@' ]
 )
 
 # NV-DXVK start: NUMOS sky provider (submodules/numos): the CPU library, and its passes built with
-# this tree's slangc and checked against the library's pass table (passes.inc changes whenever a
-# submodule bump changes a shader, which re-runs the build).
+# this tree's slangc and checked against the library's pass table. numos_shaders.py writes a depfile
+# naming every file under NUMOS's shaders/ (the passes and their includes, plus the directories, for
+# added or removed files), so any NUMOS shader edit re-runs the build, not only one that also changes
+# passes.inc. Backends without depfiles (vs) still re-run it on a passes.inc or script change.
 numos_shaders = custom_target(
   'numos_shaders',
   build_by_default: true,
   output: ['_numos_shaders.txt'],
-  depend_files: files('../../submodules/numos/src/generated/passes.inc'),
-  command: [ python_interpreter, numos_shader_script, 'build', numos_root, slang_compiler.full_path(), numos_spirv_dir, '@OUTPUT@' ]
+  depfile: 'numos_shaders.d',
+  depend_files: files('../../submodules/numos/src/generated/passes.inc', '../../scripts-common/numos_shaders.py'),
+  command: [ python_interpreter, numos_shader_script, 'build', numos_root, slang_compiler.full_path(), numos_spirv_dir, '@OUTPUT@',
+             '--depfile', '@DEPFILE@' ]
 )
 
 numos_lib = static_library('numos', files([
@@ -697,13 +772,21 @@ build_tag_conf = configuration_data()
 build_tag_conf.set_quoted('REMIX_BUILD_TAG', build_tag)
 configure_file(output : 'build_tag.h', configuration : build_tag_conf)
 
+# Force switch statements over enums to either cover all cases or have a default case.
+# clang-cl accepts /we4062 and ignores it, so it gets the same rule as an error through -Werror=switch.
+dxvk_switch_args = ['-Wswitch']
+if dxvk_compiler.get_id() == 'clang-cl'
+  dxvk_switch_args = ['/clang:-Werror=switch']
+elif dxvk_is_msvc
+  dxvk_switch_args = ['/we4062']
+endif
+
 dxvk_lib = static_library('dxvk', dxvk_src, dxvk_version, [generated_dxvk_shaders, rtx_shaders, numos_shaders, dxvk_generated_embedded_files],
   link_with           : [ util_lib, spirv_lib, usd_plugins ], 
   dependencies        : [ dxvk_deps ],
   include_directories : [ dxvk_include_path, dxvk_shader_include_path, rtxdi_include_path, remix_api_include_path, rtxcr_include_path, submodules_include_path ],
   override_options    : ['cpp_std='+dxvk_cpp_std],
-  # Force switch statements over enums to either cover all cases or have a default case.
-  cpp_args            : dxvk_is_msvc ? ['/we4062'] : ['-Wswitch'],
+  cpp_args            : dxvk_switch_args,
   cpp_pch             : ['pch/dxvk.pch.h']
   )
 

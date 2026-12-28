@@ -24,12 +24,12 @@
 #include "../util/util_vector.h"
 #include "../util/util_error.h"
 #include "../util/util_string.h"
-#include "../util/util_fast_cache.h"
 #include "../util/log/log.h"
 #include "../tracy/Tracy.hpp"
 #include "hd/usd_mesh_util.h"
 #include "usd_mesh_samplers.h"
 #include "usd_mesh_importer.h"
+#include "vertex_welder.h"
 #include "game_exporter_common.h"
 
 #include "usd_include_begin.h"
@@ -96,12 +96,13 @@ namespace lss {
   }
 
 
-  const std::vector<uint32_t> UsdMeshImporter::generateSubsetIndices(const UsdGeomSubset& subset, const std::vector<uint32_t>& indices, const UsdMeshImporter::FaceToTriangleMap& triangleMap) {
+  std::vector<uint32_t> UsdMeshImporter::generateSubsetIndices(const UsdGeomSubset& subset, const std::vector<uint32_t>& indices, const UsdMeshImporter::FaceToTriangleMap& triangleMap) {
     ZoneScoped;
     std::vector<uint32_t> subsetIndices;
 
     VtIntArray faceIndices;
     subset.GetIndicesAttr().Get(&faceIndices);
+    subsetIndices.reserve(faceIndices.size() * 3);
     for (const int& faceIdx : faceIndices) {
       for (uint32_t i = triangleMap[faceIdx].start; i < triangleMap[faceIdx].end; i++) {
         subsetIndices.emplace_back(indices[i]);
@@ -169,7 +170,7 @@ namespace lss {
       m_meshes.emplace_back(std::move(indices), meshPrim);
     } else {
       for (const UsdGeomSubset& subset : geomSubsets) {
-        m_meshes.emplace_back(std::move(generateSubsetIndices(subset, indices, faceToTriangles)), subset.GetPrim());
+        m_meshes.emplace_back(generateSubsetIndices(subset, indices, faceToTriangles), subset.GetPrim());
       }
     }
 
@@ -428,23 +429,20 @@ namespace lss {
                                     FaceToTriangleMap& triangleMapOut) {
     ZoneScoped;
     const uint32_t numIndices = numTriangles * 3;
-    const uint32_t numVertexElements = numIndices * elementStride;
     indicesOut.resize(numIndices);
-    m_vertexData.resize(numVertexElements);
 
-    fast_unordered_cache<uint32_t> uniqueVertexToIndex;
+    // Most meshes have about one vertex for every two triangles.
+    VertexWelder welder(m_vertexData, elementStride, numTriangles / 2);
+    std::vector<float> vertex(elementStride);
 
     IndexRange currentFaceMapRange;
-    uint32_t uniqueVertexIndex = 0;
     uint32_t prevFaceIdx = 0;
-    uint32_t totalOffset = 0;
     for (uint32_t triIdx = 0; triIdx < numTriangles; triIdx++) {
       for (uint32_t vertIdx = 0; vertIdx < 3; vertIdx++) {
         const uint32_t idx = triIdx * 3 + vertIdx;
 
-        const uint32_t vertexOffset = totalOffset;
-
         // Sample the vertex attributes to get all the data for this vertex.
+        std::fill(vertex.begin(), vertex.end(), 0.0f);
         for (const VertexDeclaration& decl : m_vertexDecl) {
           switch (decl.attribute) {
           case Attributes::BlendWeights:
@@ -472,7 +470,7 @@ namespace lss {
                 for (int k = 0; k < 4 && (j + k) < m_limitedNumBonesPerVertex; ++k) {
                   vertIndices |= blendIndices[j + k] << (8 * k);
                 }
-                *(uint32_t*) (&m_vertexData[vertexOffset + decl.offset / 4 + j / 4]) = vertIndices;
+                *(uint32_t*) (&vertex[decl.offset / 4 + j / 4]) = vertIndices;
               }
 
               // Write the weights
@@ -484,7 +482,7 @@ namespace lss {
                 }
               }
               assert(blendWeightsDecl != nullptr);
-              memcpy(&m_vertexData[vertexOffset + blendWeightsDecl->offset / 4], &blendWeights[0], blendWeightsDecl->size);
+              memcpy(&vertex[blendWeightsDecl->offset / 4], &blendWeights[0], blendWeightsDecl->size);
             };
 
             // Limit the influences
@@ -500,7 +498,7 @@ namespace lss {
           }
           case Attributes::Colors:
           {
-            uint32_t& vertexColor = *(uint32_t*) &m_vertexData[vertexOffset + decl.offset / 4];
+            uint32_t& vertexColor = *(uint32_t*) &vertex[decl.offset / 4];
             float opacity = 1.0f;  // default to opaque
             if (ppMeshSamplers[Attributes::Opacity]) {
               ppMeshSamplers[Attributes::Opacity]->SampleBuffer(idx, &opacity);
@@ -518,15 +516,15 @@ namespace lss {
             break;
           }
           case Attributes::Texcoords: {
-            ppMeshSamplers[decl.attribute]->SampleBuffer(idx, &m_vertexData[vertexOffset + decl.offset / 4]);
+            ppMeshSamplers[decl.attribute]->SampleBuffer(idx, &vertex[decl.offset / 4]);
             // Invert texcoord.y for Remix
-            m_vertexData[vertexOffset + decl.offset / 4 + 1] = 1.f - m_vertexData[vertexOffset + decl.offset / 4 + 1];
+            vertex[decl.offset / 4 + 1] = 1.f - vertex[decl.offset / 4 + 1];
             break;
           }
           case Attributes::Normals: {
             GfVec3f normal(0.0f);
             ppMeshSamplers[decl.attribute]->SampleBuffer(idx, &normal);
-            uint32_t& normalStorage = *reinterpret_cast<uint32_t*>(&m_vertexData[vertexOffset + decl.offset / 4]);
+            uint32_t& normalStorage = *reinterpret_cast<uint32_t*>(&vertex[decl.offset / 4]);
 
             const float maxMag = std::abs(normal[0]) + std::abs(normal[1]) + std::abs(normal[2]);
             const float inverseMag = maxMag == 0.0f ? 0.0f : (1.0f / maxMag);
@@ -552,28 +550,14 @@ namespace lss {
             break;
           }
           default: {
-            ppMeshSamplers[decl.attribute]->SampleBuffer(idx, &m_vertexData[vertexOffset + decl.offset / 4]);
+            ppMeshSamplers[decl.attribute]->SampleBuffer(idx, &vertex[decl.offset / 4]);
             break;
           }
           }
         }
 
         // If we've indexed this vertex before, no need to waste memory
-        const XXH64_hash_t vHash = XXH3_64bits(&m_vertexData[totalOffset], m_vertexStride);
-
-        const auto& existingVertex = uniqueVertexToIndex.find(vHash);
-        if (existingVertex == uniqueVertexToIndex.end()) {
-          std::memcpy(&m_vertexData[uniqueVertexIndex * elementStride], &m_vertexData[totalOffset], m_vertexStride);
-          uniqueVertexToIndex[vHash] = indicesOut[idx] = uniqueVertexIndex++;
-          // if this was unique, then offset the vertex data write pointer, if not, overwrite the last vertex entry
-          totalOffset += elementStride;
-        } else {
-#ifndef NDEBUG
-          // Check for hash collisions
-          assert(memcmp(&m_vertexData[existingVertex->second * elementStride], &m_vertexData[totalOffset], m_vertexStride) == 0);
-#endif
-          indicesOut[idx] = existingVertex->second;
-        }
+        indicesOut[idx] = welder.add(vertex.data());
       }
 
       // Build the face to index mapping for geom subsets
@@ -593,7 +577,5 @@ namespace lss {
       currentFaceMapRange.end = numTriangles * 3;
       triangleMapOut[prevFaceIdx] = currentFaceMapRange;
     }
-
-    m_vertexData.resize(uniqueVertexIndex * elementStride);
   }
 }

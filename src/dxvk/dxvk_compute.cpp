@@ -26,10 +26,12 @@
 
 #include "dxvk_compute.h"
 #include "dxvk_device.h"
+#include "dxvk_frame_time.h"
 #include "dxvk_pipemanager.h"
 #include "dxvk_spec_const.h"
 #include "dxvk_state_cache.h"
 #include "rtx_render/rtx_pipeline_stats.h"
+#include "rtx_render/rtx_wave_size.h"
 
 namespace dxvk {
   
@@ -65,7 +67,10 @@ namespace dxvk {
     const DxvkComputePipelineStateInfo& state) {
     DxvkComputePipelineInstance* instance = nullptr;
 
-    { std::lock_guard<sync::Spinlock> lock(m_mutex);
+    // Another thread holds the lock while it builds an instance.
+    perf::lockAndBook(m_mutex, perf::Spent::Shaders);
+
+    { std::lock_guard<sync::Spinlock> lock(m_mutex, std::adopt_lock);
 
       instance = this->findInstance(state);
 
@@ -115,6 +120,7 @@ namespace dxvk {
   
   DxvkComputePipelineInstance* DxvkComputePipeline::createInstance(
     const DxvkComputePipelineStateInfo& state) {
+    const perf::SpentScope spent { perf::Spent::Shaders };
     VkPipeline newPipelineHandle = this->createPipeline(state);
 
     m_pipeMgr->m_numComputePipelines += 1;
@@ -199,6 +205,12 @@ namespace dxvk {
     if (m_pipeMgr->m_cache->feedbackSupported()) {
       feedbackInfo.pNext = info.pNext;
       info.pNext = &feedbackInfo;
+    }
+
+    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo waveSizeInfo = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO };
+    waveSizeInfo.requiredSubgroupSize = RtxWaveSize::requiredSize(*m_pipeMgr->m_device, *m_shaders.cs);
+    if (waveSizeInfo.requiredSubgroupSize != 0) {
+      waveSizeInfo.pNext = const_cast<void*>(std::exchange(info.stage.pNext, &waveSizeInfo));
     }
 
     VkPipeline pipeline = VK_NULL_HANDLE;

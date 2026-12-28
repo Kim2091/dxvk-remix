@@ -1,0 +1,45 @@
+/*
+* Copyright (c) 2026, Remix Plus contributors.
+*
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in
+* all copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+* DEALINGS IN THE SOFTWARE.
+*/
+#pragma once
+
+// rtx.hostCalibration.glowingSurfaceMaxDisplayLevel: a glowing surface as the camera sees it. Its brightest channel is at most `most`,
+// the others keep their ratio to it. most = 0: no limit.
+vec3 cappedGlow(vec3 emission, float most)
+{
+  const float peak = max(emission.r, max(emission.g, emission.b));
+  return most > 0.0f && peak > most ? emission * (most / peak) : emission;
+}
+
+// rtx.hostCalibration.emissiveBlendAddedOver: the light of an additive effect, so that it looks as if its color had been added to the
+// finished picture. emission: its radiance without the opacity, one: the radiance of emission 1, over: the display level (0 to 1)
+// of what is taken to lie behind it. A sum of display values lifts a dark picture far more than a sum of light: (over + c)^2.2 - over^2.2
+// is the light it takes. Emission 1 at full opacity stays what it is, faint colors get brighter and paler.
+vec3 addedGlow(vec3 emission, float opacity, float one, float over)
+{
+  if (over <= 0.0f || one <= 0.0f)
+  {
+    return emission * opacity;
+  }
+  const vec3 color = pow(max(emission, vec3(0.0f)) / one, vec3(1.0f / 2.2f)) * opacity;
+  const float below = pow(over, 2.2f);
+  return max(pow(over + color, vec3(2.2f)) - below, vec3(0.0f)) * (one / (pow(1.0f + over, 2.2f) - below));
+}

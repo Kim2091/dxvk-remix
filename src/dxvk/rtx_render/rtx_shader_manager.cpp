@@ -20,6 +20,7 @@
 * DEALINGS IN THE SOFTWARE.
 */
 #include <cassert>
+#include <cstring>
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -30,6 +31,10 @@
 
 #include "rtx_shader_manager.h"
 #include "rtx_options.h"
+
+#define SHADER_TWIN_INCLUDES
+#include <rtx_shaders/shader_twins.h>
+#undef SHADER_TWIN_INCLUDES
 
 namespace dxvk {
   namespace {
@@ -60,6 +65,24 @@ namespace dxvk {
 #endif
   }
 
+  namespace {
+    struct ShaderTwin {
+      const char* suffix;
+      const char* base;
+      const char* name;
+      const uint32_t* code;
+      size_t codeSize;
+    };
+
+    // Every //!twin of the shader sources. The last entry is an end marker.
+    const ShaderTwin kShaderTwins[] = {
+#define SHADER_TWIN(suffix, base, twin) { #suffix, #base, #twin, twin, sizeof(twin) },
+#include <rtx_shaders/shader_twins.h>
+#undef SHADER_TWIN
+      { nullptr, nullptr, nullptr, nullptr, 0 },
+    };
+  }
+
   ShaderManager* ShaderManager::s_instance = nullptr;
 
   ShaderManager::ShaderManager() :
@@ -78,6 +101,33 @@ namespace dxvk {
       terminateSpirVRecompilation();
     }
 #endif
+  }
+
+  void ShaderManager::setTwinsEnabled(TwinKind kind, bool enabled) {
+    m_twinsEnabled[uint32_t(kind)].store(enabled, std::memory_order_relaxed);
+  }
+
+  bool ShaderManager::hasTwins(const char* suffix) {
+    for (const ShaderTwin& twin : kShaderTwins) {
+      if (twin.suffix != nullptr && std::strcmp(twin.suffix, suffix) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void ShaderManager::findTwin(TwinKind kind, const char*& name, size_t& codeSize, const uint32_t*& staticCode) {
+    static constexpr const char* kSuffixes[] = { "relief", "unordered", "layers" };
+    static_assert(std::size(kSuffixes) == size_t(TwinKind::Count));
+    const char* suffix = kSuffixes[uint32_t(kind)];
+    for (const ShaderTwin& twin : kShaderTwins) {
+      if (twin.base != nullptr && std::strcmp(twin.base, name) == 0 && std::strcmp(twin.suffix, suffix) == 0) {
+        name = twin.name;
+        codeSize = twin.codeSize;
+        staticCode = twin.code;
+        return;
+      }
+    }
   }
 
   ShaderManager* ShaderManager::getInstance() {

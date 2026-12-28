@@ -438,7 +438,7 @@ namespace dxvk {
     }
 
     const bool restirGIValidatesLighting = RtxOptions::useReSTIRGI() && DxvkReSTIRGIRayQuery::validateLightingChange();
-    return needsNrdDenoisingGuideResources() || restirGIValidatesLighting;
+    return (needsNrdDenoisingGuideResources() && DxvkRtxdiRayQuery::isDenoiserConfidenceRequested()) || restirGIValidatesLighting;
   }
 
   // Best-light sampling ranks lights by the current illuminance, so it needs the pair even without gradients.
@@ -628,7 +628,7 @@ namespace dxvk {
         m_raytracingOutput.m_primaryRtxdiTemporalPosition = AliasedResource(m_raytracingOutput.m_primaryVirtualWorldShadingNormalPerceptualRoughnessDenoising, ctx, m_downscaledExtent, VK_FORMAT_R32_UINT, "primary rtxdi temporal position", true);
       }
 
-      if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache && RtxOptions::captureDebugImage() == false) {
+      if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache && RtxOptions::captureDebugImage() == false) {
         m_raytracingOutput.m_indirectRadianceHitDistance = AliasedResource(m_raytracingOutput.m_primaryVirtualMotionVector, ctx, m_downscaledExtent, VK_FORMAT_R16G16B16A16_SFLOAT, "Indirect Radiance Hit Distance", true);
 
         // m_primaryRtxdiTemporalPosition and m_primaryVirtualWorldShadingNormalPerceptualRoughnessDenoising has different format, so they have different image views
@@ -1251,6 +1251,9 @@ namespace dxvk {
     if (m_raytracingOutput.m_primaryObjectPicking.isValid()) {
       m_raytracingOutput.m_primaryObjectPicking = createImageResource(ctx, "primary object picking", m_downscaledExtent, VK_FORMAT_R32_UINT);
     }
+    if (m_raytracingOutput.m_primaryLayers.isValid()) {
+      m_raytracingOutput.createLayerImages(ctx, m_downscaledExtent);
+    }
 
     // DLSSRR outputs (TODO: allocate only if used)
     m_raytracingOutput.m_primaryDepthDLSSRR = AliasedResource(ctx, m_downscaledExtent, VK_FORMAT_R32_SFLOAT, "Primary Depth DLSSRR", allowCompatibleFormatAliasing);
@@ -1410,9 +1413,10 @@ namespace dxvk {
           feedInfo.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
           feedInfo.size = sizeInBytes;
         }
+        // Host-cached: the texture manager copies it out every frame, and reads from uncached memory are slow
         readbackBuf = m_device->createBuffer(
           feedInfo,
-          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
           DxvkMemoryStats::Category::RTXBuffer, "Sampler Feedback Readback Buffer");
 
         // initial reset, as if all textures accessed last mip

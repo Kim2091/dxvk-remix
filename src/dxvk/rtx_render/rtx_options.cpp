@@ -25,7 +25,6 @@
 #include <mutex>
 #include <nvapi.h>
 #include "../imgui/imgui.h"
-#include "rtx_bridge_message_channel.h"
 #include "rtx_terrain_baker.h"
 #include "rtx_nee_cache.h"
 #include "rtx_rtxdi_rayquery.h"
@@ -33,6 +32,7 @@
 #include "rtx_composite.h"
 #include "rtx_demodulate.h"
 #include "rtx_dlfg.h"
+#include "rtx_fork_fsr.h"
 #include "rtx_neural_radiance_cache.h"
 #include "rtx_ray_reconstruction.h"
 #include "../util/util_global_time.h"
@@ -41,12 +41,20 @@
 #include "rtx_global_volumetrics.h"
 #include "rtx_scene_manager.h"
 #include "rtx_sharc.h"
+#include "rtx_pt_performance.h"
 #include "rtx_fork_sccr_shell.h"
 #include "rtx_sparse_rendering.h"
 #include "rtx_numos_settings.h"
+#include "rtx_raster_particles.h"
 #include "rtx_vram_budget.h"
+#include "rtx_xess.h"
 
 namespace dxvk {
+  // Declared in rtx_fork_hooks.h, which is too heavy to include here. Implemented in rtx_fork_fsr.cpp.
+  namespace fork_hooks {
+    bool fsrUpscalerAvailable();
+  }
+
   namespace {
     // Sets the sky's GPU cost level (rtx.atmosphere.qualityLevel): 0 is High, 1 Medium, 2 Low.
     void setNumosQualityLevel(int32_t level) {
@@ -76,6 +84,8 @@ namespace dxvk {
       const RtxOptionLayer* userLayer = RtxOptionLayer::getUserLayer();
       
       if (qualityLayer && userLayer) {
+        // Runtime fallbacks are not the user's choice, so they are dropped rather than saved with the user settings.
+        dropFallbacksFromQualityLayer();
         // Migrate ALL options from Quality layer to User layer (not just those with the flag)
         for (auto& [hash, optionPtr] : RtxOptionImpl::getGlobalOptionMap()) {
           optionPtr->moveLayerValue(qualityLayer, userLayer);
@@ -104,19 +114,11 @@ namespace dxvk {
     GlobalTime::get().setAdvanceTime(RtxOptions::advanceTime());
   }
 
-  void RtxOptions::blockInputToGameInUIOnChange(DxvkDevice* device) {
-    const bool doBlock = RtxOptions::blockInputToGameInUI() && RtxOptions::showUI() != UIType::None;
-
-    BridgeMessageChannel::get().send("UWM_REMIX_UIACTIVE_MSG", doBlock ? 1 : 0, 0);
-  }
-
   void RtxOptions::ViewModel::enableOnChange(DxvkDevice* device) {
     if (device) {
-      // applyPendingValues (which invokes this callback) runs after onFrameEnd,
-      // so no rendering is in flight and we can clear the scene immediately
-      // without a WFI or deferred clear.  Using a delayed clear here would cause
-      // a frame to render with the old scene but the new view model setting.
-      device->getCommon()->getSceneManager().clear(nullptr, false);
+      // The GPU can still be rendering earlier frames with the scene, so the clear runs right after this callback,
+      // where it has a context to flush and waits for the GPU (SceneManager::clearIfRequested).
+      device->getCommon()->getSceneManager().requestClear();
     }
   }
 
@@ -324,6 +326,31 @@ namespace dxvk {
     return archInfo.implementation_id;
   }
 
+  IntegrateIndirectMode RtxOptions::resolvedIntegrateIndirectMode() {
+    return (RtxSharc::indirectFromCache() || PtPerformance::indirectFromCache()) ? IntegrateIndirectMode::Sharc : integrateIndirectMode();
+  }
+
+  bool RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately() {
+    const bool performanceCombines = PtPerformance::active() && PtPerformance::combinedDenoiser() && !isRayReconstructionEnabled();
+    return denoiseDirectAndIndirectLightingSeparately() && !performanceCombines;
+  }
+
+  uint8_t RtxOptions::resolvedPathMinBounces() {
+    // A first bounce ended by Russian roulette would leave the shaded pixel without indirect light this frame,
+    // and the SHARC update would lose the path.
+    return PtPerformance::active() ? uint8_t(1) : pathMinBounces();
+  }
+
+  uint8_t RtxOptions::resolvedPathMaxBounces() {
+    if (!PtPerformance::active()) {
+      return pathMaxBounces();
+    }
+
+    // A SHARC hit ends the path whatever the limit, so the extra bounce is only taken by rays that miss the cache.
+    const bool extraBounce = PtPerformance::cacheMissExtraBounce() && resolvedIntegrateIndirectMode() == IntegrateIndirectMode::Sharc;
+    return uint8_t(PtPerformance::resolvedIndirectBounces() + (extraBounce ? 1 : 0));
+  }
+
   void RtxOptions::updatePathTracerPreset(PathTracerPreset preset) {
     // Code-driven changes for path tracer preset (automatically routes to User layer when preset is Custom)
     RtxOptionLayerTarget layerTarget(RtxOptionEditTarget::Derived);
@@ -340,7 +367,7 @@ namespace dxvk {
       DxvkRtxdiRayQuery::enableSampleStealing.setDeferred(false);
 
       // ReSTIR GI
-      if (RtxOptions::useReSTIRGI()) {
+      if (integrateIndirectMode() == IntegrateIndirectMode::ReSTIRGI) {
         DxvkReSTIRGIRayQuery::setToRayReconstructionPreset();
       }
 
@@ -373,7 +400,7 @@ namespace dxvk {
       DxvkRtxdiRayQuery::enableSampleStealingObject().resetToDefault();
 
       // ReSTIR GI
-      if (RtxOptions::useReSTIRGI()) {
+      if (integrateIndirectMode() == IntegrateIndirectMode::ReSTIRGI) {
         DxvkReSTIRGIRayQuery::setToNRDPreset();
       }
 
@@ -447,11 +474,11 @@ namespace dxvk {
           preferredDefault = GraphicsPreset::Medium;
         } else if (archId < NV_GPU_ARCHITECTURE_GB200) {
           // Ada
-          Logger::info("NVIDIA Ada architecture detected, setting default graphics settings to High");
+          Logger::info("NVIDIA Ada architecture detected, setting default graphics settings to Medium");
           preferredDefault = GraphicsPreset::High;
         } else {
           // Blackwell and beyond
-          Logger::info("NVIDIA Blackwell architecture detected, setting default graphics settings to High");
+          Logger::info("NVIDIA Blackwell architecture detected, setting default graphics settings to Medium");
           preferredDefault = GraphicsPreset::High;
         }
       } else {
@@ -468,6 +495,9 @@ namespace dxvk {
         // updatePresetFromUpscaler just needs to be called in the right places).
         RtxOptions::nisPreset.setDeferred(NisPreset::Performance);
         RtxOptions::taauPreset.setDeferred(TaauPreset::Performance);
+        // Without DLSS, replaceUnsupportedUpscaler selects FSR or XeSS, so their presets match the resolution scale.
+        DxvkFSR::FSROptions::preset.setDeferred(FSRPreset::Performance);
+        DxvkXeSS::XessOptions::preset.setDeferred(XeSSPreset::Performance);
       }
 
       // figure out how much vidmem we have
@@ -487,6 +517,11 @@ namespace dxvk {
         RtxOptions::lowMemoryGpu.setDeferred(true);
       } else {
         RtxOptions::lowMemoryGpu.setDeferred(false);
+      }
+
+      // Auto selects Medium at most. The High tier above only keeps 8 GB Ada and newer GPUs on Medium.
+      if (static_cast<int>(preferredDefault) < static_cast<int>(GraphicsPreset::Medium)) {
+        preferredDefault = GraphicsPreset::Medium;
       }
 
       // graphicsPreset itself should go to User layer, not Quality layer
@@ -516,16 +551,16 @@ namespace dxvk {
       rtxdiRayQuery.enableRayTracedBiasCorrection.setDeferred(false);
       restirGiRayQuery.biasCorrectionMode.setDeferred(ReSTIRGIBiasCorrection::BRDF);
       restirGiRayQuery.useReflectionReprojection.setDeferred(false);
-      common->metaComposite().enableStochasticAlphaBlend.setDeferred(false);
+      // Note: Blended surfaces such as window glass resolve as opaque hits without stochastic alpha blending.
+      common->metaComposite().enableStochasticAlphaBlend.setDeferred(true);
       postFx.enable.setDeferred(false);
     };
 
     const uint32_t deviceVendorID = device->adapter()->devicePropertiesExt().core.properties.vendorID;
     const bool isNvidiaGpu = deviceVendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
-    const bool isSharcVendor = isNvidiaGpu;
 
-    // Every preset selects SHARC on NVIDIA GPUs that support it, and ReSTIR GI everywhere else.
-    // The SHARC update is a ray tracing pipeline, and other GPUs run only Ray Query passes (see updateRaytraceModePresets).
+    // Every preset selects SHARC on GPUs that support it, and ReSTIR GI on the others.
+    // Off NVIDIA, SHARC runs as compute kernels with inline ray queries (DxvkPathtracerIntegrateIndirect::sharcUsesCompute).
     // NRC runs only on NVIDIA GPUs, so it is chosen by hand with the Custom preset. Its tier still follows the preset.
     auto setIndirectPreset = [&](RtxSharc::QualityPreset sharcPreset, NeuralRadianceCache::QualityPreset nrcPreset) {
       NeuralRadianceCache& nrc = common->metaNeuralRadianceCache();
@@ -534,14 +569,15 @@ namespace dxvk {
       }
       // TODO[REMIX-4105] a frame that uses NRC where it isn't supported crashes, and a lower layer may select NRC,
       // so this needs to be setImmediately.
-      if (isSharcVendor && RtxSharc::checkIsSupported(device)) {
+      const char* sharcMissingFeature = RtxSharc::missingFeature(device);
+      if (sharcMissingFeature == nullptr) {
         RtxOptions::integrateIndirectMode.setImmediately(IntegrateIndirectMode::Sharc);
         common->metaSharc().setQualityPreset(sharcPreset);
-        Logger::info("[RTX] Graphics preset indirect lighting: SHARC (NVIDIA GPU).");
+        Logger::info(str::format("[RTX] Graphics preset indirect lighting: SHARC (",
+                                 isNvidiaGpu ? "NVIDIA GPU" : "compute kernels", ", vendor ID 0x", std::hex, deviceVendorID, ")."));
       } else {
         RtxOptions::integrateIndirectMode.setImmediately(IntegrateIndirectMode::ReSTIRGI);
-        Logger::info(str::format("[RTX] Graphics preset indirect lighting: ReSTIR GI (",
-                                 isSharcVendor ? "SHARC is not supported" : "SHARC is off on this GPU vendor",
+        Logger::info(str::format("[RTX] Graphics preset indirect lighting: ReSTIR GI (SHARC needs ", sharcMissingFeature,
                                  ", vendor ID 0x", std::hex, deviceVendorID, ")."));
       }
     };
@@ -560,10 +596,17 @@ namespace dxvk {
 
     RtxGlobalVolumetrics& volumetrics = device->getCommon()->metaGlobalVolumetrics();
 
-    // The previous preset's frame generation preset is cleared, so only Medium and Low select the lightweight model.
+    // The previous preset's frame generation preset is cleared, so only Medium, Low and Very Low select the
+    // lightweight model.
     {
       std::lock_guard<std::mutex> lock(RtxOptionImpl::getUpdateMutex());
       DxvkDLFG::litePreset.disableLayerValue(RtxOptionLayer::getQualityLayer());
+    }
+
+    // Performance mode runs on Medium, Low and Very Low, and is off on Ultra and High. Its rtx.ptPerformance.* tuning keeps its defaults.
+    if (graphicsPreset() != GraphicsPreset::Custom) {
+      PtPerformance::enable.setDeferred(graphicsPreset() == GraphicsPreset::Medium || graphicsPreset() == GraphicsPreset::Low ||
+                                 graphicsPreset() == GraphicsPreset::VeryLow);
     }
 
     // How long idle replacement-texture mips and micromaps stay in memory. Lower presets target cards with less of it.
@@ -573,7 +616,8 @@ namespace dxvk {
     } else if (graphicsPreset() == GraphicsPreset::High) {
       VramBudget::idleMipFrames.setDeferred(3600);
       VramBudget::idleMicromapFrames.setDeferred(1800);
-    } else if (graphicsPreset() == GraphicsPreset::Medium || graphicsPreset() == GraphicsPreset::Low) {
+    } else if (graphicsPreset() == GraphicsPreset::Medium || graphicsPreset() == GraphicsPreset::Low ||
+               graphicsPreset() == GraphicsPreset::VeryLow) {
       VramBudget::idleMipFrames.setDeferred(1800);
       VramBudget::idleMicromapFrames.setDeferred(900);
     }
@@ -600,6 +644,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Ultra);
       setIndirectPreset(RtxSharc::QualityPreset::Ultra, NeuralRadianceCache::QualityPreset::Ultra);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::High);
+      RtxRasterParticles::setQualityLevel(3);
       setNumosQualityLevel(0);
       SparseRendering::Options::enableSparseRendering.setDeferred(false);
 
@@ -626,6 +671,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Ultra);
       setIndirectPreset(RtxSharc::QualityPreset::High, NeuralRadianceCache::QualityPreset::Ultra);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::High);
+      RtxRasterParticles::setQualityLevel(2);
       setNumosQualityLevel(1);
       // Sparse rendering needs Ray Reconstruction to fill in the pixels it skips.
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
@@ -643,11 +689,12 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Medium);
       setIndirectPreset(RtxSharc::QualityPreset::Medium, NeuralRadianceCache::QualityPreset::Medium);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::Medium);
+      RtxRasterParticles::setQualityLevel(1);
       setNumosQualityLevel(2);
       // Sparse rendering needs Ray Reconstruction to fill in the pixels it skips.
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
       applySparseRenderingPreset(0.228f, 0.83f, true);
-    } else if (graphicsPreset() == GraphicsPreset::Low) {
+    } else if (graphicsPreset() == GraphicsPreset::Low || graphicsPreset() == GraphicsPreset::VeryLow) {
       DxvkDLFG::litePreset.setDeferred(true);
 
       lowGraphicsPresetCommonSettings();
@@ -662,6 +709,7 @@ namespace dxvk {
       volumetrics.setConsumerCacheQualityLevel(RtxGlobalVolumetrics::Low);
       setIndirectPreset(RtxSharc::QualityPreset::Medium, NeuralRadianceCache::QualityPreset::Medium);
       SccrShellManager::setQualityLevel(SccrShellManager::Quality::Low);
+      RtxRasterParticles::setQualityLevel(0);
       setNumosQualityLevel(2);
       SparseRendering::Options::enableSparseRendering.setDeferred(isRayReconstruction);
       applySparseRenderingPreset(0.125f, 0.83f, false);
@@ -714,6 +762,183 @@ namespace dxvk {
     
     RtxOptions::upscalerType.setDeferred(UpscalerType::DLSS);
     reflexMode.setDeferred(ReflexMode::LowLatency);
+  }
+
+  void RtxOptions::replaceUnsupportedUpscaler(DxvkDevice* device) {
+    DxvkObjects* common = device->getCommon();
+    DxvkFSR& fsr = common->metaFSR();
+
+    UpscalerFallback::Selected selected = UpscalerFallback::Selected::Other;
+    if (upscalerType() == UpscalerType::DLSS) {
+      selected = UpscalerFallback::Selected::DLSS;
+    } else if (upscalerType() == UpscalerType::FSR) {
+      selected = UpscalerFallback::Selected::FSR;
+    } else if (upscalerType() == UpscalerType::XeSS) {
+      selected = UpscalerFallback::Selected::XeSS;
+    } else if (upscalerType() == UpscalerType::TAAU) {
+      selected = UpscalerFallback::Selected::TAAU;
+    }
+
+    // Only the selected upscaler's support is queried, so a supported DLSS never loads the FSR DLLs.
+    UpscalerFallback::Device support {};
+    support.dlssSupported = selected == UpscalerFallback::Selected::DLSS && common->metaDLSS().supportsDLSS();
+    if (selected == UpscalerFallback::Selected::FSR || (selected == UpscalerFallback::Selected::DLSS && !support.dlssSupported)) {
+      support.fsrCanUpscale = fork_hooks::fsrUpscalerAvailable() && fsr.canUpscale();
+      support.xessSupported = !support.fsrCanUpscale && common->metaXeSS().supportsXeSS();
+    }
+
+    // DLSS-SR only runs while the Ray Reconstruction option is off, so without this nothing would upscale the image.
+    if (support.dlssSupported && enableRayReconstruction() && !common->metaRayReconstruction().supportsRayReconstruction()) {
+      ONCE(Logger::warn("[RTX] DLSS Ray Reconstruction is not supported on this device or its DLL is missing, so DLSS runs without it."));
+      setFallback(enableRayReconstruction, false);
+      // The upscaler and the lighting settings below read the option in this frame.
+      enableRayReconstruction.setImmediately(false, fallbackLayer());
+      updateLightingSetting();
+    }
+
+    const bool fsrWasFallback = fsr.upscalerFallback().fsrChosenAsFallback();
+    const bool wasReplacingFailedDlss = fsr.upscalerFallback().replacingFailedDlss();
+    const UpscalerFallback::Action action = fsr.upscalerFallback().update(selected, support);
+    const UpscalerFallback::Failure* failure = fsr.upscalerFallback().replacedFailure();
+
+    // The replacement may denoise with NRD instead of Ray Reconstruction, which needs other sampling settings.
+    if (wasReplacingFailedDlss && failure != nullptr) {
+      updateLightingSetting();
+    }
+
+    UpscalerType replacement = UpscalerType::TAAU;
+    const char* replacementName = "TAA-U";
+    switch (action) {
+    case UpscalerFallback::Action::Keep:
+      return;
+    case UpscalerFallback::Action::KeepUserFsrThatCannotStart:
+      ONCE(Logger::warn("[RTX] FSR was selected but could not start on this device, so the image is not upscaled. Select another upscaler."));
+      return;
+    case UpscalerFallback::Action::UseFSR:
+      replacement = UpscalerType::FSR;
+      replacementName = "FSR";
+      break;
+    case UpscalerFallback::Action::UseXeSS:
+      replacement = UpscalerType::XeSS;
+      replacementName = "XeSS";
+      break;
+    case UpscalerFallback::Action::UseTAAU:
+      break;
+    }
+
+    if (fsrWasFallback) {
+      Logger::info(str::format("[RTX] FSR, picked because ", failure != nullptr ? failure->featureName : "DLSS",
+        failure != nullptr ? " failed" : " is not supported", ", could not start on this device, so the upscaler is ", replacementName, "."));
+    } else {
+      ONCE(Logger::info(str::format("[RTX] DLSS is not supported on this device, so the upscaler is ", replacementName, ".")));
+    }
+    // A fallback is not the user's choice, so it stays out of the saved user settings.
+    setFallback(upscalerType, replacement);
+  }
+
+  namespace {
+    // Returns the free part of the driver's budget for the largest device-local heap, in MiB.
+    uint64_t freeVideoMemoryMib(const DxvkDevice* device) {
+      const DxvkAdapterMemoryInfo memoryInfo = device->adapter()->getMemoryHeapInfo();
+      VkDeviceSize largestBudget = 0;
+      VkDeviceSize free = 0;
+      for (uint32_t i = 0; i < memoryInfo.heapCount; i++) {
+        const DxvkAdapterMemoryHeapInfo& heap = memoryInfo.heaps[i];
+        if ((heap.heapFlags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && heap.memoryBudget > largestBudget) {
+          largestBudget = heap.memoryBudget;
+          free = heap.memoryBudget - std::min(heap.memoryAllocated, heap.memoryBudget);
+        }
+      }
+      return free >> 20;
+    }
+  }
+
+  void RtxOptions::replaceFailedUpscaler(DxvkDevice* device, UpscalerType failed, const char* failedName, bool hadStarted, bool outOfVideoMemory) {
+    // An upscaler at a high output resolution needs several hundred MiB.
+    constexpr uint64_t kLowVideoMemoryMib = 512;
+
+    assert(failed == UpscalerType::DLSS || failed == UpscalerType::XeSS);
+
+    DxvkObjects* common = device->getCommon();
+    DxvkFSR& fsr = common->metaFSR();
+
+    // The same order as for an unsupported DLSS. Going through the fallback state also lets
+    // replaceUnsupportedUpscaler replace a fallback FSR that cannot start.
+    UpscalerFallback::Device support {};
+    if (failed == UpscalerType::DLSS) {
+      support.fsrCanUpscale = fork_hooks::fsrUpscalerAvailable() && fsr.canUpscale();
+      support.xessSupported = !support.fsrCanUpscale && common->metaXeSS().supportsXeSS();
+    }
+
+    const uint64_t freeMib = freeVideoMemoryMib(device);
+    const UpscalerFallback::Failure failure {
+      failed == UpscalerType::XeSS ? UpscalerFallback::Selected::XeSS : UpscalerFallback::Selected::DLSS,
+      failedName, hadStarted, outOfVideoMemory || freeMib < kLowVideoMemoryMib };
+    const bool alreadyLogged = fsr.upscalerFallback().replacingFailure();
+    const UpscalerFallback::Action action = fsr.upscalerFallback().updateFailed(failure, support);
+
+    UpscalerType replacement = UpscalerType::TAAU;
+    const char* replacementName = "TAA-U";
+    if (action == UpscalerFallback::Action::UseFSR) {
+      replacement = UpscalerType::FSR;
+      replacementName = "FSR";
+    } else if (action == UpscalerFallback::Action::UseXeSS) {
+      replacement = UpscalerType::XeSS;
+      replacementName = "XeSS";
+    }
+
+    if (!alreadyLogged) {
+      const std::string cause = describeUpscalerFailureCause(failure);
+      Logger::err(str::format("[RTX] ", describeUpscalerFailure(failure, replacementName), cause.empty() ? "" : " ", cause,
+        " Free video memory now: ", freeMib, " MiB."));
+    }
+    setFallback(upscalerType, replacement);
+  }
+
+  const RtxOptionLayer* RtxOptions::fallbackLayer() {
+    return RtxOptionLayer::getQualityLayer();
+  }
+
+  namespace {
+    struct RecordedFallback {
+      RtxOptionImpl* option;
+      int value;
+    };
+    std::mutex s_fallbackMutex;
+    std::vector<RecordedFallback> s_fallbacks;
+  }
+
+  void RtxOptions::recordFallback(RtxOptionImpl& option, int value) {
+    std::lock_guard<std::mutex> lock(s_fallbackMutex);
+    for (RecordedFallback& fallback : s_fallbacks) {
+      if (fallback.option == &option) {
+        fallback.value = value;
+        return;
+      }
+    }
+    s_fallbacks.push_back({ &option, value });
+  }
+
+  void RtxOptions::dropFallbacksFromQualityLayer() {
+    const RtxOptionLayer* qualityLayer = RtxOptionLayer::getQualityLayer();
+    std::lock_guard<std::mutex> lock(s_fallbackMutex);
+    for (const RecordedFallback& fallback : s_fallbacks) {
+      // A value the preset or a later write put there since is not the fallback any more, so it is kept.
+      const GenericValue* value = fallback.option->getGenericValue(qualityLayer);
+      if (value == nullptr) {
+        continue;
+      }
+      const OptionType type = fallback.option->getType();
+      const bool isFallback =
+        (type == OptionType::Bool && value->b == (fallback.value != 0)) ||
+        (type == OptionType::Int && value->i == fallback.value);
+      if (isFallback) {
+        fallback.option->disableLayerValue(qualityLayer);
+        Logger::info(str::format("[RTX] Graphics preset switched to Custom: the fallback value of ",
+                                 fallback.option->getFullName(), " is not kept in the user settings."));
+      }
+    }
+    s_fallbacks.clear();
   }
 
   std::string RtxOptions::getCurrentDirectory() {

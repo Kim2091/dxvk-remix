@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "rtx_option.h"
+#include "../dxvk_frame_timeline.h"
 #include "../dxvk_perf_counters.h"
 
 namespace dxvk {
@@ -23,14 +24,22 @@ namespace dxvk {
   //   [PerfD3D9]   standard D3D9 draw path: D3D9 thread CPU, draw outcomes, memoization,
   //                preserve / dynamic path and preserve-rejection reasons, tracker outcomes, option mutex
   //   [SceneStats] TLAS/BLAS/triangle/OMM/light counts and the settings that scale GPU cost
-  // and a rate-limited [Spike] line for any frame over max(spikeThresholdMs, multiplier x median).
+  //   [PerfGpuOrder] one sampled frame of the interval, its GPU parts in the order they ran (dxvk_frame_timeline.h)
+  //   [FrameBalance] averages that add up to the frame, with what is left over as unexplained: side=card for the GPU,
+  //                from the end of one frame to the end of the next, and side=render for the render thread. Steps under
+  //                0.05 ms are summed as small. idle holds the waits.
+  // and a rate-limited [Spike] line for any frame over max(spikeThresholdMs, multiplier x median). A [SpikeRest] line
+  // after it says where the time went that no timed part covers (dxvk_frame_time.h).
   // Aggregation is in memory; nothing is logged per draw. Off by default.
   class RtxPerfLog {
   public:
     RTX_OPTION("rtx.profile", bool, detailedLogging, false,
                "Turns on detailed performance logging: every rtx.profile.detailedLogIntervalFrames ray traced frames, "
                "logs [PerfFrame], [PerfGpu], [PerfCpu], [PerfApi] and [SceneStats] lines with percentiles over the "
-               "interval, plus a limited number of [Spike] lines for slow frames. GPU stage timestamps are taken every "
+               "interval, plus a limited number of [Spike] lines for slow frames. A [SpikeRest] line after each says where the "
+               "time went that no timed part covers. Two [FrameBalance] lines per interval split the average frame of the "
+               "graphics card and of the render thread into steps that add up to it, and say how much is unexplained. "
+               "[PerfGpuOrder] shows one frame's GPU work in order. GPU stage timestamps are taken every "
                "rtx.profile.detailedGpuSamplePeriod frames. Writes a few KB per interval.");
     RTX_OPTION("rtx.profile", uint32_t, detailedLogIntervalFrames, 300, "Ray traced frames per detailed performance log interval.");
     RTX_OPTION("rtx.profile", uint32_t, detailedGpuSamplePeriod, 2,
@@ -45,6 +54,23 @@ namespace dxvk {
                "Splits the GBuffer [PerfGpu] stage into its sub-passes: GBufferPrimaryRays, GBufferDecals, "
                "GBufferPSRPrepare, GBufferReflectionPSR and GBufferTransmissionPSR. The GBuffer stage then reads about "
                "0. Costs a few timestamps on sampled frames.");
+    RTX_OPTION("rtx.profile", bool, splitAtmosphereStages, false,
+               "Splits the sky provider's [PerfGpu] stages (AtmosphereFinish and CloudScreen) into one stage per NUMOS "
+               "pass, named Numos followed by the pass, such as NumosAPFroxelLighting, NumosHazeV3LitMedium or "
+               "NumosCloudRenderNubisCubed. A pass's own time excludes the passes inside it. NumosOther holds the NUMOS "
+               "work outside any named pass, and AtmosphereFinish and CloudScreen then read about 0. Costs about two "
+               "timestamps per pass on sampled frames.");
+    RTX_OPTION("rtx.profile", bool, splitPostStages, false,
+               "Splits the [PerfGpu] stages after the path tracing into their passes. CompositionAlphaBlend leaves "
+               "Composition. RayReconstructionPrepare and RayReconstructionEvaluate leave UpscalingOrRayReconstruction, "
+               "which then holds the sharpening. Every effect of the post-processing stack gets a stage named PostFx "
+               "followed by the effect, such as PostFxBloom, and PostFxPreTonemap and PostProcessing then read about 0. "
+               "Costs a few timestamps on sampled frames.");
+    RTX_OPTION("rtx.profile", bool, countIndirectMisses, false,
+               "Counts the indirect ray segments that leave the scene (sky misses, every bounce, the cache update's "
+               "paths included) and logs them per frame in the [SceneStats] line as indirectSkyMissesPerFrame, with "
+               "the weight of the fog on the indirect sky light (rtx.skyProvider.indirectHaze). Also turns on the "
+               "performance mode cache counters outside performance mode. Costs a few atomic adds per wave.");
     RTX_OPTION("rtx.profile", float, spikeThresholdMs, 50.f,
                "A frame is logged as a [Spike] when it takes longer than this, in ms, and longer than "
                "rtx.profile.spikeMedianMultiplier times the median of the last 60 frames. At low frame rates the median "
@@ -114,7 +140,9 @@ namespace dxvk {
                "another queue. Costs GPU overlap, because the GPU idles during the wait.\n"
                "Each wait is limited by rtx.present.presentWaitTimeoutMs, and 16 timeouts in a row turn it off until "
                "the swapchain is recreated or the option is toggled. Does nothing, and logs so, when the driver lacks "
-               "the extensions.");
+               "the extensions.\n"
+               "1 does nothing under Wine and Proton: a present there completes when a screen refresh shows it, so the "
+               "wait would lock the frame rate to whole fractions of the refresh rate. 2 = also wait there.");
     RTX_OPTION("rtx.present", uint32_t, presentWaitLag, 0,
                "rtx.present.presentWaitPacing: how many presents may still be pending when the next frame's ray tracing work is\n"
                "submitted. 0 = wait for the immediately previous present, 1 = allow one more in flight (wait for the one before). Max 8.");
@@ -124,7 +152,8 @@ namespace dxvk {
                "With rtx.present.presentWaitPacing: submits the start of the frame separately, ahead of the present "
                "wait, so it runs while the GPU would otherwise idle. The rest of the frame still waits. 0 = off, 1 = "
                "scene preparation (BLAS and TLAS builds), 2 = also the atmosphere bake, 3 = also volumetrics, 4 = also "
-               "the G-buffer. Ignored in Tracy builds. The time shows as the PresentGateGap GPU stage.");
+               "the G-buffer. Ignored in Tracy builds. The GPU idle time left between the early submit and the rest of the "
+               "frame shows as PresentGateGap at the end of the [PerfGpu] line.");
     RTX_OPTION("rtx.present", uint32_t, presentWaitPreGateMaxBlasBuilds, 16,
                "With rtx.present.presentWaitPreGateFlush: skips the early submit on frames that fully build more than "
                "this many BLASes (refits do not count), so a burst of builds stays behind the present wait instead of "
@@ -167,10 +196,30 @@ namespace dxvk {
 
     static constexpr uint32_t kMaxPrepPhases = 28;
     static constexpr uint32_t kRing = 64;
+    // A gap between two ray traced frames longer than this, in ms, closes the window instead of counting as a frame.
+    static constexpr double kPauseMs = 5000.0;
+
+    // Milliseconds summed by name. Adding compares the pointers, so the names have to live on. The same name can have an
+    // entry per source file.
+    struct NamedMs {
+      std::vector<std::pair<const char*, double>> entries;
+
+      void add(const char* name, double ms) {
+        for (auto& entry : entries) {
+          if (entry.first == name) {
+            entry.second += ms;
+            return;
+          }
+        }
+        entries.emplace_back(name, ms);
+      }
+    };
 
     // CPU-side values of one ray traced frame, filled by RtxContext::injectRTX.
     struct CpuFrame {
       double injectMs = 0.0;       // whole injectRTX
+      NamedMs stageMs;             // injectMs by GPU stage label, without scenePrepMs
+      double commandMs[perf::kGpuWorkCount] = {};  // the render thread outside timed parts, by kind of command
       double scenePrepMs = 0.0;    // SceneManager::prepareSceneData
       double prepMs[kMaxPrepPhases] = {};
       uint32_t prepPhases = 0;
@@ -193,18 +242,26 @@ namespace dxvk {
       // micromap work.
       uint32_t sceneDirect = 0, sceneLegacy = 0, sceneCreated = 0, sceneSettled = 0, sceneOmmPending = 0;
       // The transient lane's DrawInstance draws kept, moved, re-posed, built, declined (external-draw path), and
-      // unseen entries kept / collected.
+      // unseen entries kept / collected; wind: only the wind changed (rtx.wind.retainedUpdate).
       uint32_t transientKept = 0, transientMoved = 0, transientPosed = 0, transientBuilt = 0, transientDeclined = 0;
+      uint32_t transientWind = 0;
+      uint32_t transientContent = 0;
       uint32_t transientUnseenKept = 0, transientCollected = 0;
       uint32_t transientBuiltNew = 0, transientBuiltMovedFull = 0, transientBuiltDescription = 0, transientBuiltAssets = 0, transientBuiltBlocked = 0;
       uint32_t sceneServiced = 0;
       uint32_t lightSlotsUploaded = 0;  // light buffer slots written (changed only while the layout is stable)
+      uint32_t apiLightsReplaced = 0;  // API lights rendered as their light replacement
       uint32_t renderW = 0, renderH = 0, outputW = 0, outputH = 0;
       bool dlssNr = false;
     };
 
-    // Mirrors the options into the process globals the dxvk/d3d layers read. Every injectRTX.
+    // Mirrors the options into the process globals the dxvk/d3d layers read. Called by RtxContext::endFrame.
     static void syncGlobals();
+    // The stage label "<prefix><name>", with the name in CamelCase, letters and digits only, so the log's key=value
+    // format holds. Labels are never freed, because the logs and the developer menu keep the pointers.
+    static const char* stageLabel(const char* prefix, const char* name);
+    // rtx.present.presentWaitPacing after the Wine rule: true when this frame's ray tracing work waits for a present.
+    static bool presentWaitPacingActive();
 
     bool active() const { return detailedLogging(); }
 
@@ -213,6 +270,10 @@ namespace dxvk {
 
     // One timestamped sample frame read back by the GPU stage timing (labels are string literals).
     void onGpuSample(uint32_t frameId, const char* const* labels, const double* ms, uint32_t count, double measuredMs);
+
+    // The same sample as a whole frame, cut into parts that add up to it, and its init commands by kind.
+    void onGpuFrame(uint32_t frameId, const perf::GpuFrameParts& parts,
+                    const std::array<perf::InitWorkCount, perf::kGpuWorkCount>& initWork);
 
   private:
     struct Changes {
@@ -228,11 +289,24 @@ namespace dxvk {
       uint32_t frameId = UINT32_MAX;
       float frameMs = 0.f, gpuBusyMs = 0.f, latencyWaitMs = 0.f, csExecMs = 0.f, csIdleMs = 0.f, appOnCsMs = 0.f, cpuOnGpuMs = 0.f;
       float medianMs = 0.f;
+      perf::FrameTimeSplit split;
       CpuFrame cpu;
       Changes changes;
       bool gpuValid = false;
       float gpuMeasuredMs = 0.f;
       std::vector<std::pair<uint16_t, float>> gpuStages;
+    };
+
+    // Counters that only grow, as they stood at one moment.
+    struct Totals {
+      uint64_t csThreadCpu = 0; // 100 ns
+      uint64_t d3d9CpuNs = 0, d3d9Frames = 0, optionLocks = 0;
+      uint64_t api[uint32_t(perf::Api::Count)][3] = {}; // calls, ns, items
+      uint64_t d3d9Ctr[uint32_t(perf::D3D9Ctr::Count)] = {};
+
+      static Totals read();
+      // Leaves out what happened between two moments: a window that started here then counts as if it had not.
+      void leaveOut(const Totals& from, const Totals& to);
     };
 
     struct Window {
@@ -242,33 +316,44 @@ namespace dxvk {
       std::vector<float> injectMs, scenePrepMs, retainedMs, apiDrawMs, texUploadMs, flushMs;
       std::vector<float> apiDrawGeometryMs, apiDrawInstanceMs;
       std::vector<float> flushEndMs, flushSubmitMs, flushBeginMs, retainedFullMs;
-      uint64_t d3d9CtrStart[uint32_t(perf::D3D9Ctr::Count)] = {};
-      uint64_t d3d9CpuNsStart = 0, d3d9FramesStart = 0, optionLocksStart = 0;
+      Totals start;
       uint64_t retainedFull = 0, retainedPreserved = 0, retainedSkipped = 0, retainedSteady = 0, retainedPinned = 0;
       uint64_t retainedMoved = 0;
       uint64_t sceneDirect = 0, sceneLegacy = 0, sceneCreated = 0, sceneSettled = 0, sceneOmmPending = 0;
       uint64_t transientKept = 0, transientMoved = 0, transientPosed = 0, transientBuilt = 0, transientDeclined = 0;
+      uint64_t transientWind = 0;
+      uint64_t transientContent = 0;
       uint64_t transientUnseenKept = 0, transientCollected = 0;
       uint64_t transientBuiltNew = 0, transientBuiltMovedFull = 0, transientBuiltDescription = 0, transientBuiltAssets = 0, transientBuiltBlocked = 0;
       uint64_t sceneServiced = 0;
       uint64_t lightSlotsUploaded = 0;
+      uint64_t apiLightsReplaced = 0;
       std::vector<float> prepMs[kMaxPrepPhases];
       uint64_t apiDraws = 0, flushes = 0;
       std::vector<float> gpuMeasuredMs;
       std::vector<std::vector<float>> gpuStageMs; // by label index, one entry per sample frame
       uint32_t gpuSamples = 0;
       uint32_t spikes = 0, spikesLogged = 0;
-      uint64_t csThreadCpuStart = 0;
-      uint64_t apiStart[uint32_t(perf::Api::Count)][3] = {}; // calls, ns, items
       uint64_t apiMaxNsStart[uint32_t(perf::Api::Count)] = {};
       uint32_t stallCountStart = 0;
       Changes changes;
+      // Sums for [FrameBalance].
+      perf::FrameTimeSplit split;
+      NamedMs stageCpuMs;
+      double commandMs[perf::kGpuWorkCount] = {};
+      NamedMs gpuFrameMs;
+      double gpuFrameTotalMs = 0.0;
+      uint32_t gpuFrames = 0;
+      std::string gpuOrder;  // the text of [PerfGpuOrder]
     };
 
     uint16_t labelIndex(const char* label);
     void logInterval(RtxContext& ctx);
     void logSceneStats(RtxContext& ctx);
+    void logCardBalance();
+    void logRenderThreadBalance();
     void emitSpike(const FrameRec& r, const std::vector<const char*>& labels);
+    void emitSpikeRest(const FrameRec& r);
     void readChanges(RtxContext& ctx, Changes& out);
 
     bool m_started = false;
@@ -276,9 +361,11 @@ namespace dxvk {
     uint64_t m_lastFrameNs = 0;
     uint64_t m_prevGpuIdleUs = 0, m_prevCsExecUs = 0, m_prevCsIdleUs = 0, m_prevCsSyncUs = 0, m_prevGpuSyncUs = 0;
     uint64_t m_prevLatencyNs = 0;
+    perf::FrameTimeTotals m_prevTotals;
     // Cumulative counters from the previous frame (for per-frame deltas)
     uint64_t m_prevBuild[8] = {};
     uint64_t m_prevApi[uint32_t(perf::Api::Count)][3] = {};
+    Totals m_prevCounters;
     std::vector<const char*> m_labels;
     std::array<FrameRec, kRing> m_ring;
     std::array<float, 61> m_recentMs = {};

@@ -19,6 +19,13 @@
 * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 * DEALINGS IN THE SOFTWARE.
 */
+//!variant restir_gi_final_shading.comp
+// The kernels the default settings bind get a `layers` twin: the variant itself compiles out the OpenPBR layer code
+// (OPAQUE_MATERIAL_LAYERS=0) and is bound until a layered material exists (RtFrameFeatures::layers). The other
+// kernels carry the layer code always.
+//!twin layers OPAQUE_MATERIAL_LAYERS=0 restir_gi_final_shading
+//!end-variants
+
 #define RAB_HAS_CURRENT_GBUFFER 1
 #define RAB_HAS_RESTIR_GI_RESERVOIRS 1
 #define OPAQUE_MATERIAL_USE_POM 1
@@ -157,6 +164,10 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 LocalIndex : SV_GroupTh
     polymorphicSurfaceMaterialInteraction = polymorphicSurfaceMaterialInteractionReadFromGBuffer(
       threadIndex, PrimaryWorldShadingNormal, PrimaryPerceptualRoughness, PrimaryAlbedo, PrimaryBaseReflectivity,
       SharedMaterialData0, SharedMaterialData1, SharedSurfaceIndex, SharedSubsurfaceData, SharedSubsurfaceDiffusionProfileData);
+#if OPAQUE_MATERIAL_LAYERS && defined(HAS_LAYER_IMAGES)
+    // The pixel's coat weight and roughness (the layer image).
+    polymorphicSurfaceMaterialInteractionApplyLayerTexel(polymorphicSurfaceMaterialInteraction, PrimaryLayers[threadIndex]);
+#endif
 
     spatialReservoir = RAB_LoadGIReservoir(threadIndex, ReSTIRGI_GetSpatialOutputPage());
   }
@@ -198,11 +209,21 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 LocalIndex : SV_GroupTh
         tMaxFactor = validSampleMaxRange;
       }
 
-      // TODO: Why ignore SSS here?
+      // A thin-opaque surface (thin-walled transmission or thin-opaque SSS) starts the ray on the sample's side, as
+      // RAB_TraceLightSampleVisibility does, so a sample behind it is not shadowed by the surface itself.
+      bool isThinOpaqueSubsurface = false;
+      vec3 shadingNormal = vec3(0.0f);
+      if (polymorphicSurfaceMaterialInteractionGetTypeHelper(polymorphicSurfaceMaterialInteraction) == surfaceMaterialTypeOpaque)
+      {
+        const OpaqueSurfaceMaterialInteraction primaryMaterial = opaqueSurfaceMaterialInteractionCreate(polymorphicSurfaceMaterialInteraction);
+        isThinOpaqueSubsurface = isThinOpaqueSubsurfaceMaterial(primaryMaterial);
+        shadingNormal = primaryMaterial.shadingNormal;
+      }
+
       VisibilityResult visibility = traceVisibilityRay<visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModePomIndirect>(minimalSurfaceInteraction,
         samplePosition, rayMask, portalID,
         geometryFlags.portalSpace, geometryFlags.pomOpaqueSurfaceEncountered, 0, coneSpreadAngle, tMaxFactor, geometryFlags.isViewModel, 
-        false, primarySurfaceIndex, SharedTextureCoord[threadIndex], /*isThinOpaqueSubsurface*/ false, /*shadingNormal*/ vec3(0.0f), /*clearOpaqueHitAttenuation*/ !validateSamples);
+        false, primarySurfaceIndex, SharedTextureCoord[threadIndex], isThinOpaqueSubsurface, shadingNormal, /*clearOpaqueHitAttenuation*/ !validateSamples);
 
       filterColor = visibility.attenuation;      
       if (validateSamples && !visibility.hasPOMHit)
@@ -260,7 +281,18 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 LocalIndex : SV_GroupTh
       specularLight = spatialReservoir.radiance * brdf.specularReflectionWeight * spatialReservoir.avgWeight;
 
       // Calculate MIS weight
+#if OPAQUE_MATERIAL_LAYERS
+      // A split coat PSR pixel shades its PSR surface's ReSTIR GI specular on every frame, also on frames that
+      // integrate the kept surface. On those frames the initial output holds no path sample, only the NEE cache's
+      // sample when there is one, which is also in the initial reservoir and gets its MIS weight
+      // (documentation/EnergyConservingBsdf.md, "Split coat PSR").
+      const bool splitPSRKeptFrame =
+        cb.opaqueMaterialArgs.enableSplitCoatPsr && geometryFlags.splitPSR && !geometryFlags.primarySelectedIntegrationSurface &&
+        (cb.opaqueMaterialArgs.enableSplitCoatPsr & SPLIT_COAT_PSR_FLAG_RESTIR_GI_SPECULAR_SELECTED_ONLY) == 0;
+      if ((geometryFlags.primarySelectedIntegrationSurface || splitPSRKeptFrame) && cb.reSTIRGIMISMode != misDisabledMode)
+#else
       if (geometryFlags.primarySelectedIntegrationSurface && cb.reSTIRGIMISMode != misDisabledMode)
+#endif
       {
         ReSTIRGI_Reservoir initialReservoir = RAB_LoadGIReservoir(threadIndex, ReSTIRGI_GetInitSamplePage());
 
@@ -290,7 +322,11 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 LocalIndex : SV_GroupTh
 
         // Calculate MIS weight for initial sample.
         // ReSTIR GI cannot handle transmissive rays. In that case, the initialWeight is 1.
+#if OPAQUE_MATERIAL_LAYERS
+        if ((!splitPSRKeptFrame || initialReservoir.M > 0) && dot(parallaxL0, material.shadingNormal) > 0)
+#else
         if (dot(parallaxL0, material.shadingNormal) > 0)
+#endif
         {
           SurfaceMaterialInteractionSplitWeight roughBrdf0 = opaqueSurfaceMaterialInteractionCalcProjectedWeight(material, minimalRayInteraction, parallaxL0);
           initialWeight = RAB_GetInitialSampleMISWeight(roughBrdf0.specularReflectionWeight, brdf0.specularReflectionWeight);

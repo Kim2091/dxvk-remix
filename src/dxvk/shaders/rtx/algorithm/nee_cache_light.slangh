@@ -62,9 +62,10 @@ struct NEECacheUtils
     return primitiveIndex + prefixSum;
   }
 
-  static bool convertPrefixSumIDToID(int prefixSumID, StructuredBuffer<uint> PrimitiveIDPrefixSumBuffer, out int surfaceID, out int primitiveID)
+  // surfaceCount is the number of surfaces the prefix sum was made with. The buffer holds undefined values past them.
+  static bool convertPrefixSumIDToID(int prefixSumID, StructuredBuffer<uint> PrimitiveIDPrefixSumBuffer, uint surfaceCount, out int surfaceID, out int primitiveID)
   {
-    if (cb.surfaceCount == 0 || prefixSumID == -1)
+    if (surfaceCount == 0 || prefixSumID == -1)
     {
       surfaceID = NEE_CACHE_INVALID_ID;
       primitiveID = NEE_CACHE_INVALID_ID;
@@ -72,7 +73,7 @@ struct NEECacheUtils
     }
 
     int minSurfaceID = 0;
-    int maxSurfaceID = cb.surfaceCount - 1;
+    int maxSurfaceID = surfaceCount - 1;
     while (minSurfaceID < maxSurfaceID)
     {
       int midSurfaceID = (minSurfaceID + maxSurfaceID) / 2 + 1;
@@ -201,7 +202,7 @@ struct NEECacheUtils
       lightSample.radiance = sanitize(opaqueSurfaceMaterialInteraction.emissiveRadiance, 0.0);
 
       // Special handling for emissive particles with opaque material, see the opaque material branch in resolveVertex()
-      bool separateUnorderedApproximations = cb.enableSeparateUnorderedApproximations && cb.enableUnorderedResolveInIndirectRays;
+      bool separateUnorderedApproximations = INDIRECT_UNORDERED_RESOLVE && cb.enableSeparateUnorderedApproximations && cb.enableUnorderedResolveInIndirectRays;
       const uint8_t resolveMode =
         resolveModeEmissiveOpacityTransmissionApprox |
         (cb.enableTransmissionApproximationInIndirectRays ? resolveModeTranslucencyTransmissionApprox : 0) |
@@ -451,6 +452,15 @@ struct NEECacheUtils
 
     MinimalRayInteraction minimalRayInteraction;
     minimalRayInteraction.viewDirection = viewDirection;
+#if OPAQUE_MATERIAL_LAYERS
+    // With an OpenPBR coat or fuzz a first lobe may be one of several specular or diffuse lobes, so the PDF of every lobe
+    // is evaluated instead of reusing the sampled one.
+    if (opaqueSurfaceMaterialInteractionHasCoat(opaqueSurfaceMaterialInteraction) ||
+        opaqueSurfaceMaterialInteractionHasFuzz(opaqueSurfaceMaterialInteraction))
+    {
+      return opaqueSurfaceMaterialInteractionCalcSolidAnglePdf(opaqueSurfaceMaterialInteraction, minimalRayInteraction, sampleDirection);
+    }
+#endif
     float totalPdf = 0;
     if (firstSampledLobeIsSpecular)
     {

@@ -29,6 +29,7 @@
 #include "rtx_options.h"
 #include "rtx/pass/tonemap/tonemapping.h"
 #include "rtx/pass/ray_reconstruction/ray_reconstruction.h"
+#include "rtx/pass/ray_reconstruction/ray_reconstruction_scale.h"
 #include "dxvk_device.h"
 #include "rtx_dlss.h"
 #include "dxvk_scoped_annotation.h"
@@ -42,6 +43,7 @@
 #include "rtx_ngx_wrapper.h"
 
 #include "rtx_shaders/prepare_ray_reconstruction.h"
+#include "rtx_shaders/ray_reconstruction_scale.h"
 #include "rtx_shader_manager.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_restir_gi_rayquery.h"
@@ -81,6 +83,28 @@ namespace dxvk {
 
         END_PARAMETER()
     };
+
+    class RayReconstructionScaleShader : public ManagedShader {
+      SHADER_SOURCE(RayReconstructionScaleShader, VK_SHADER_STAGE_COMPUTE_BIT, ray_reconstruction_scale)
+
+      PUSH_CONSTANTS(RayReconstructionScaleArgs)
+
+      BEGIN_PARAMETER()
+        RW_TEXTURE2D(RAY_RECONSTRUCTION_SCALE_COLOR_INPUT_OUTPUT)
+      END_PARAMETER()
+    };
+
+    void scaleColor(const Rc<RtxContext>& ctx, const Rc<DxvkImageView>& view, const VkExtent3D& extent, float scale) {
+      RayReconstructionScaleArgs args = {};
+      args.extent = { extent.width, extent.height };
+      args.scale = scale;
+      ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
+      ctx->pushConstants(0, sizeof(args), &args);
+      ctx->bindResourceView(RAY_RECONSTRUCTION_SCALE_COLOR_INPUT_OUTPUT, view, nullptr);
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, RayReconstructionScaleShader::getShader());
+      const VkExtent3D workgroups = util::computeBlockCount(extent, VkExtent3D { 16, 16, 1 });
+      ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
+    }
   }
 
   // Preset combo shared with dxvk_imgui.cpp.
@@ -104,6 +128,27 @@ namespace dxvk {
     }
 
     PrepareRayReconstructionShader::getShader();
+    RayReconstructionScaleShader::getShader();
+  }
+
+  float DxvkRayReconstruction::updateInputScale(bool resetHistory) {
+    // The input may stay this far from P: 16-bit floats have the range, and P often steps back soon after.
+    constexpr float kHeldStops = 6.0f;
+    if (resetHistory || !smoothPreExposureSteps()) {
+      m_inputScaleStops = 0.0f;
+      return 1.0f;
+    }
+    if (PreExposure::stepped()) {
+      // P moved by a power of two: this frame's input stays at the scale of the history.
+      m_inputScaleStops -= std::log2(PreExposure::historyRatio());
+    } else if (std::fabs(m_inputScaleStops) > kHeldStops) {
+      // Too far from P: back to the edge of the held range. To DLSS-RR every move is a change of all light, and a faster
+      // one (0.05 stops per frame) visibly darkens the image and wears the history down.
+      constexpr float kStopsPerFrame = 0.004f;
+      const float excess = std::fabs(m_inputScaleStops) - kHeldStops;
+      m_inputScaleStops -= std::copysign(std::min(kStopsPerFrame, excess), m_inputScaleStops);
+    }
+    return std::exp2(m_inputScaleStops);
   }
 
   bool DxvkRayReconstruction::supportsRayReconstruction() const {
@@ -144,7 +189,18 @@ namespace dxvk {
 
     if (mRecreate) {
       mRecreate = false;
+      resetHistory = true;
+      Logger::info(str::format("[HistoryReset] frame ", device()->getCurrentFrameId(), ": DLSS-RR created again"));
       initializeRayReconstruction(ctx);
+    }
+
+    if (!m_rayReconstructionContext) {
+      // A pending recreation tries again with other settings on the next frame.
+      if (!mRecreate) {
+        RtxOptions::replaceFailedUpscaler(device(), UpscalerType::DLSS, "DLSS Ray Reconstruction", /* hadStarted */ false, m_startRanOutOfVideoMemory);
+      }
+      RtxContext::stretchCompositeToOutput(ctx.ptr(), rtOutput);
+      return;
     }
 
     SceneManager& sceneManager = device()->getCommon()->getSceneManager();
@@ -174,6 +230,8 @@ namespace dxvk {
       constants.disocclusionMaskBlurRadius = disocclusionMaskBlurRadius();
       constants.rcpSquaredDisocclusionMaskBlurGaussianWeightSigma = 1.0f / (disocclusionMaskBlurNormalizedGaussianWeightSigma() * disocclusionMaskBlurNormalizedGaussianWeightSigma());
       constants.enableReSTIRGI = RtxOptions::useReSTIRGI();
+      constants.skyGuides = skyGuides() ? 1 : 0;
+      constants.albedoGuideFloor = albedoGuideFloor();
 
       ctx->updateBuffer(m_constants, 0, sizeof(constants), &constants);
       ctx->getCommandList()->trackResource<DxvkAccess::Read>(m_constants);
@@ -217,6 +275,12 @@ namespace dxvk {
       ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, PrepareRayReconstructionShader::getShader());
 
       ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
+    }
+
+    const float inputScale = updateInputScale(resetHistory);
+    if (inputScale != 1.0f) {
+      ScopedGpuProfileZone(ctx, "Scale DLSS-RR Input");
+      scaleColor(ctx, rtOutput.m_compositeOutput.view(Resources::AccessType::ReadWrite), rtOutput.m_compositeOutputExtent, inputScale);
     }
 
     {
@@ -290,13 +354,13 @@ namespace dxvk {
 
       barriers.recordCommands(ctx->getCommandList());
 
-
       // Note: DLSS-RR currently uses DLSS's depth input for "linear view depth", which is what our virtual linear view Z represents (not quite depth in the
       // technical sense but this is likely what they mean).
       auto normalsInput = &rtOutput.m_primaryWorldShadingNormalDLSSRR.resource(Resources::AccessType::Read);
       // Note: Texture contains specular albedo in this case as DLSS happens after demodulation
       auto specularAlbedoInput = &rtOutput.m_primarySpecularAlbedo.resource(Resources::AccessType::Read);
-      m_rayReconstructionContext->setWorldToViewMatrix(camera.getWorldToView());
+      // The camera in cache space, so a render origin shift is no camera move for DLSS-RR (rtx_render_origin.h).
+      m_rayReconstructionContext->setWorldToViewMatrix(camera.getCacheWorldToView());
       m_rayReconstructionContext->setViewToProjectionMatrix(camera.getViewToProjection());
 
       // Note: Add texture inputs added here to the pInputs array above to properly access the images.
@@ -318,12 +382,11 @@ namespace dxvk {
         : &rtOutput.m_primaryDisocclusionThresholdMix;
 
       NGXRayReconstructionContext::NGXSettings settings;
-      // DLSS-RR takes no exposure input, so it reads the colour at the scale it is given. The colour stays
-      // pre-exposed (rtx_pre_exposure.h), which keeps it near display range whatever the scene's physical level,
-      // and NGX is not told about P. Its history is reset on the rare frames P steps.
-      settings.resetAccumulation = resetHistory || PreExposure::stepped();
+      // DLSS-RR supports neither exposure nor pre-exposure (DLSS-RR Integration Guide, 3.7), so a step of P would look
+      // like all light changing at once and drop its history. updateInputScale keeps the input's scale continuous.
+      settings.resetAccumulation = resetHistory;
       settings.antiGhost = m_biasCurrentColorEnabled || device()->getCommon()->metaNumos().writesUpscalerBiasMask();
-      settings.preExposure = mPreExposure;
+      settings.preExposure = mPreExposure * PreExposure::get() * inputScale;
       settings.jitterOffset[0] = jitterOffset[0];
       settings.jitterOffset[1] = jitterOffset[1];
       settings.motionVectorScale[0] = motionVectorScale[0];
@@ -331,7 +394,11 @@ namespace dxvk {
       settings.autoExposure = mAutoExposure;
       settings.frameTimeMilliseconds = frameTimeMilliseconds;
 
-      m_rayReconstructionContext->evaluateRayReconstruction(ctx, buffers, settings);
+      const bool splitStages = RtxPerfLog::splitPostStages();
+      if (splitStages) {
+        ctx->recordGpuStageTiming("RayReconstructionPrepare");
+      }
+      const bool evaluated = m_rayReconstructionContext->evaluateRayReconstruction(ctx, buffers, settings);
 
       for (auto output : pOutputs) {
         barriers.accessImage(
@@ -348,6 +415,19 @@ namespace dxvk {
         ctx->getCommandList()->trackResource<DxvkAccess::Write>(output->image());
       }
       barriers.recordCommands(ctx->getCommandList());
+      if (splitStages) {
+        ctx->recordGpuStageTiming("RayReconstructionEvaluate");
+      }
+
+      if (!evaluated) {
+        RtxOptions::replaceFailedUpscaler(device(), UpscalerType::DLSS, "DLSS Ray Reconstruction", /* hadStarted */ true, m_rayReconstructionContext->ranOutOfVideoMemory());
+        RtxContext::stretchCompositeToOutput(ctx.ptr(), rtOutput);
+      }
+    }
+
+    if (inputScale != 1.0f) {
+      ScopedGpuProfileZone(ctx, "Scale DLSS-RR Output");
+      scaleColor(ctx, rtOutput.m_finalOutput.view(Resources::AccessType::ReadWrite), rtOutput.m_finalOutputExtent, 1.0f / inputScale);
     }
   }
 
@@ -365,6 +445,8 @@ namespace dxvk {
       RemixGui::Checkbox("Use Specular Hit Distance", &useSpecularHitDistanceObject());
       RemixGui::Checkbox("Preserve Settings in Native Mode", &preserveSettingsInNativeModeObject());
       RemixGui::Checkbox("Combine Specular Albedo", &combineSpecularAlbedoObject());
+      RemixGui::Checkbox("Sky Guides as Recommended", &skyGuidesObject());
+      RemixGui::DragFloat("Darkest Surface Guide", &albedoGuideFloorObject(), 0.001f, 0.0f, 1.0f, "%.3f");
       RemixGui::Checkbox("DLSS-RR Detail Enhancement", &enableDetailEnhancementObject());
       RemixGui::Checkbox("DLSS-RR Demodulate Roughness", &demodulateRoughnessObject());
       RemixGui::DragFloat("DLSS-RR Roughness Sensitivity", &upscalerRoughnessDemodulationOffsetObject(), 0.01f, 0.0f, 2.0f, "%.3f");
@@ -412,12 +494,21 @@ namespace dxvk {
     if (!m_rayReconstructionContext) {
       m_rayReconstructionContext = m_device->getCommon()->metaNGXContext().createRayReconstructionContext();
     }
-    if (m_rayReconstructionContext) {
-      const auto optimalSettings = m_rayReconstructionContext->queryOptimalSettings(displaySize, perfQuality);
 
-      mInputSize[0] = outRenderSize[0] = optimalSettings.optimalRenderSize[0];
-      mInputSize[1] = outRenderSize[1] = optimalSettings.optimalRenderSize[1];
+    NGXRayReconstructionContext::QuerySettings optimalSettings;
+    if (m_rayReconstructionContext && m_rayReconstructionContext->queryOptimalSettings(displaySize, perfQuality, optimalSettings)) {
+      logRenderSize("DLSS-RR", mActualProfile, displaySize, optimalSettings.optimalRenderSize,
+                    optimalSettings.minRenderSize, optimalSettings.maxRenderSize);
+      mInputSize[0] = optimalSettings.optimalRenderSize[0];
+      mInputSize[1] = optimalSettings.optimalRenderSize[1];
+    } else {
+      // The display size is always a valid DLSS-RR input size.
+      mInputSize[0] = displaySize[0];
+      mInputSize[1] = displaySize[1];
     }
+
+    outRenderSize[0] = mInputSize[0];
+    outRenderSize[1] = mInputSize[1];
 
     mDLSSOutputSize[0] = displaySize[0];
     mDLSSOutputSize[1] = displaySize[1];
@@ -427,6 +518,8 @@ namespace dxvk {
   }
 
   void DxvkRayReconstruction::initializeRayReconstruction(Rc<DxvkContext> renderContext) {
+    m_startRanOutOfVideoMemory = false;
+
     if (!m_rayReconstructionContext) {
       m_rayReconstructionContext = m_device->getCommon()->metaNGXContext().createRayReconstructionContext();
     }
@@ -467,9 +560,14 @@ namespace dxvk {
         break;
       }
 
-      auto optimalSettings = m_rayReconstructionContext->queryOptimalSettings(mInputSize, perfQuality);
+      NGXRayReconstructionContext::QuerySettings optimalSettings;
+      m_rayReconstructionContext->queryOptimalSettings(mInputSize, perfQuality, optimalSettings);
 
-      m_rayReconstructionContext->initialize(renderContext, mInputSize, mDLSSOutputSize, mIsHDR, mInverseDepth, mAutoExposure, false, dlssdModel, perfQuality);
+      // A context without a feature would leave the output unwritten on every frame, so it is dropped and dispatch() falls back.
+      if (!m_rayReconstructionContext->initialize(renderContext, mInputSize, mDLSSOutputSize, mIsHDR, mInverseDepth, mAutoExposure, false, dlssdModel, perfQuality)) {
+        m_startRanOutOfVideoMemory = m_rayReconstructionContext->ranOutOfVideoMemory();
+        m_rayReconstructionContext = nullptr;
+      }
 
       // NGX may load a different copy than the one the search path pointed at before creation.
       // A CNN preset is then created again with what the loaded copy supports.

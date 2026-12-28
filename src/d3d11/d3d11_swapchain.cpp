@@ -3,9 +3,15 @@
 #include "d3d11_swapchain.h"
 
 #include "../dxvk/dxvk_perf_counters.h"
+#include "../dxvk/dxvk_objects.h"
+#include "../dxvk/rtx_render/rtx_dlfg.h"
+#include "../dxvk/rtx_render/rtx_fork_fsr_framegen.h"
+#include "../dxvk/rtx_render/rtx_overlay_window.h"
 
+#include <cassert>
 #include <mutex>
 #include <unordered_map>
+#include "../util/com/com_query_log.h"
 
 namespace dxvk {
 
@@ -14,7 +20,8 @@ namespace dxvk {
   // messages: activation shows it over the game, and mouse/keyboard messages
   // are forwarded to ImGui. The D3D9 swapchain gets them by subclassing the
   // window; this does the same for the window a D3D11 swapchain presents
-  // Remix into. Messages always continue to the game's own procedure.
+  // Remix into. Messages continue to the game's own procedure, except the
+  // keyboard and mouse input that the menu or the free camera uses.
   namespace {
     struct RemixWindowHook {
       WNDPROC          original = nullptr;
@@ -23,6 +30,29 @@ namespace dxvk {
     };
     std::mutex g_remixWindowHookMutex;
     std::unordered_map<HWND, RemixWindowHook> g_remixWindowHooks;
+
+    // Releases always reach the game, so a key held when the hold began is not stuck down.
+    bool IsHeldInput(UINT message, LPARAM lParam) {
+      switch (message) {
+      case WM_KEYUP: case WM_SYSKEYUP:
+      case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: case WM_XBUTTONUP:
+        return false;
+      case WM_INPUT: {
+        RAWINPUT input;
+        UINT size = sizeof(input);
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) == UINT(-1))
+          return false;
+        if (input.header.dwType == RIM_TYPEKEYBOARD)
+          return !(input.data.keyboard.Flags & RI_KEY_BREAK);
+        constexpr USHORT kButtonUps = RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_UP |
+                                      RI_MOUSE_MIDDLE_BUTTON_UP | RI_MOUSE_BUTTON_4_UP | RI_MOUSE_BUTTON_5_UP;
+        return input.header.dwType == RIM_TYPEMOUSE && !(input.data.mouse.usButtonFlags & kButtonUps);
+      }
+      default:
+        return (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
+               (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST);
+      }
+    }
 
     LRESULT CALLBACK RemixD3D11WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
       RemixWindowHook hook;
@@ -36,6 +66,9 @@ namespace dxvk {
       auto& gui = hook.device->getCommon()->getImgui();
       if (gui.isInit())
         gui.wndProcHandler(window, message, wParam, lParam);
+      // DefWindowProc frees the data of raw input.
+      if (gui.holdsGameInput() && IsHeldInput(message, lParam))
+        return message == WM_INPUT ? DefWindowProcW(window, message, wParam, lParam) : 0;
       return CallWindowProcW(hook.original, window, message, wParam, lParam);
     }
 
@@ -48,6 +81,7 @@ namespace dxvk {
       if (!original)
         return;
       g_remixWindowHooks[window] = { original, device, owner };
+      GameOverlay::setWindowHookHoldsInput();
       Logger::info("D3D11: Remix developer-menu input hooked on the presenting window");
     }
 
@@ -85,6 +119,7 @@ namespace dxvk {
     m_device    (pDevice->GetDXVKDevice()),
     m_context   (m_device->createContext()),
     m_frameLatencyCap(pDevice->GetOptions()->maxFrameLatency) {
+    m_context->setListWork(perf::GpuWork::Present);
     CreateFrameLatencyEvent();
 
     if (!pDevice->GetOptions()->deferSurfaceCreation)
@@ -99,6 +134,19 @@ namespace dxvk {
   D3D11SwapChain::~D3D11SwapChain() {
     RemoveRemixWindowHook(m_window, this);
     m_device->waitForSubmission(&m_presentStatus);
+
+    // The frame generation presenter's threads must be idle before waitForIdle, which uses the same VkQueue.
+    if (m_dlfgPresenter != nullptr) {
+      m_dlfgPresenter->synchronize();
+    }
+
+    // The FFX proxy presents from its own thread, so it is drained and released before waitForIdle idles the queues.
+    // The device can still hold a reference, which waitForIdle drops before vkDeviceWaitIdle.
+    if (m_fsrfgPresenter != nullptr) {
+      m_fsrfgPresenter->synchronize();
+      m_fsrfgPresenter = nullptr;
+    }
+
     m_device->waitForIdle();
     
     if (m_backBuffer)
@@ -122,7 +170,7 @@ namespace dxvk {
       return S_OK;
     }
 
-    Logger::warn("D3D11SwapChain::QueryInterface: Unknown interface query");
+    logUnknownInterfaceQuery("D3D11SwapChain::QueryInterface", riid);
     return E_NOINTERFACE;
   }
 
@@ -263,6 +311,12 @@ namespace dxvk {
     if (options->syncInterval >= 0)
       SyncInterval = options->syncInterval;
 
+    const PresenterType presenterType = PickPresenterType();
+
+    // Frame generation does not support V-Sync, and its presenter must present once per frame.
+    if (presenterType != PresenterType::Normal)
+      SyncInterval = 0;
+
     if (!(PresentFlags & DXGI_PRESENT_TEST)) {
       bool vsync = SyncInterval != 0;
 
@@ -270,17 +324,21 @@ namespace dxvk {
       m_vsync  = vsync;
     }
 
-    if (m_presenter == nullptr)
+    // A test present only creates a missing presenter. Switching presenter types waits for the GPU.
+    if (GetActivePresenterOrNull() == nullptr
+     || (!(PresentFlags & DXGI_PRESENT_TEST) && presenterType != ActivePresenterType())) {
       CreatePresenter();
+      m_dirty = true;
+    }
 
     HRESULT hr = S_OK;
 
-    if (!m_presenter->hasSwapChain()) {
+    if (!GetPresenter()->hasSwapChain()) {
       RecreateSwapChain(m_vsync);
       m_dirty = false;
     }
 
-    if (!m_presenter->hasSwapChain())
+    if (!GetPresenter()->hasSwapChain())
       hr = DXGI_STATUS_OCCLUDED;
 
     if (m_device->getDeviceStatus() != VK_SUCCESS)
@@ -314,12 +372,15 @@ namespace dxvk {
       m_displayRefreshRate = double(rate.Numerator) / double(rate.Denominator);
     }
 
-    if (m_presenter != nullptr)
-      m_presenter->setFrameRateLimiterRefreshRate(m_displayRefreshRate);
+    if (vk::Presenter* presenter = GetActivePresenterOrNull())
+      presenter->setFrameRateLimiterRefreshRate(m_displayRefreshRate);
   }
 
 
   HRESULT D3D11SwapChain::PresentImage(UINT SyncInterval) {
+    perf::markGameThread();
+    const perf::SpentScope spent { perf::Spent::Calls };
+
     Com<ID3D11DeviceContext> deviceContext = nullptr;
     m_parent->GetImmediateContext(&deviceContext);
 
@@ -332,6 +393,7 @@ namespace dxvk {
       InstallRemixWindowHook(m_window, m_device, this);
       m_remixWindowHooked = true;
     }
+    m_remixOutput |= m_remixPresent;
     // NV-DXVK end
     // The rtx.reflexD3D11Markers value is latched once per present so the sleep, the
     // simulation start and the present markers of one frame agree. Only the Remix output swapchain
@@ -352,25 +414,30 @@ namespace dxvk {
     for (uint32_t i = 0; i < SyncInterval || i < 1; i++) {
       SynchronizePresent();
 
-      if (!m_presenter->hasSwapChain())
+      vk::Presenter* presenter = GetPresenter();
+
+      if (!presenter->hasSwapChain())
         return DXGI_STATUS_OCCLUDED;
 
       // Presentation semaphores and WSI swap chain image
-      vk::PresenterInfo info = m_presenter->info();
+      vk::PresenterInfo info = presenter->info();
       vk::PresenterSync sync;
 
       uint32_t imageIndex = 0;
 
-      VkResult status = m_presenter->acquireNextImage(sync, imageIndex);
+      VkResult status = presenter->acquireNextImage(sync, imageIndex);
 
       while (status != VK_SUCCESS) {
         RecreateSwapChain(m_vsync);
 
-        if (!m_presenter->hasSwapChain())
+        // Recreating the swap chain can replace a failed frame generation presenter.
+        presenter = GetPresenter();
+
+        if (!presenter->hasSwapChain())
           return DXGI_STATUS_OCCLUDED;
-        
-        info = m_presenter->info();
-        status = m_presenter->acquireNextImage(sync, imageIndex);
+
+        info = presenter->info();
+        status = presenter->acquireNextImage(sync, imageIndex);
 
         if (status == VK_SUBOPTIMAL_KHR)
           break;
@@ -449,6 +516,10 @@ namespace dxvk {
     // The frame rate limit spaces the presents where the CS thread queues them, after the frame's rendering is submitted.
     const uint32_t presentFrameRateLimit = m_remixPresent && FrameId == 0 ? m_device->getCommon()->metaReflex().presentFrameRateLimit() : 0u;
 
+    // The DLFG presenter marks its own presents as out-of-band. The regular present markers stay on the
+    // submission queue while __DLFG_REFLEX_WORKAROUND is set, as on the D3D9 path.
+    const bool presenterMarksPresent = m_dlfgPresenter != nullptr && __DLFG_REFLEX_WORKAROUND == 0;
+
     pContext->EmitCs([this,
       cPresentFrameRateLimit = presentFrameRateLimit,
       cPacePresent = m_remixPresent && FrameId == 0,
@@ -457,11 +528,13 @@ namespace dxvk {
       cRemixFrameId = m_remixFrameId,
       // NV-DXVK end
       // One PRESENT_START/END pair per Remix frame (not per SyncInterval repeat)
-      cReflexPresentMarkers = m_reflexMarkers && m_remixPresent && FrameId == 0,
+      cReflexPresentMarkers = m_reflexMarkers && m_remixPresent && FrameId == 0 && !presenterMarksPresent,
       cReflexSleepMs = m_remixPresent ? m_lastReflexSleepMs : -1.0f,
       cFrameId      = FrameId,
       cSync         = Sync,
       cHud          = m_hud,
+      cPresenter    = Rc<vk::Presenter>(GetPresenter()),
+      cDlfgPresenter = m_dlfgPresenter,
       cImageIndex   = AcquiredImageIndex,
       cCommandList  = m_context->endRecording()
     ] (DxvkContext* ctx) {
@@ -473,24 +546,17 @@ namespace dxvk {
         cSync.acquire, cSync.present);
 
       // NV-DXVK start: fix HUD FPS/frame-time blowup on the D3D11 host path
-      // m_frameId is the swapchain's cumulative, ever-growing present
-      // counter (also used for frame-latency fencing), not a per-call delta.
-      // HudFpsItem::update() treats its argument as "how many real frames
-      // were presented since the last update call" and accumulates it, so
-      // passing the absolute frame id here made the reported frame count
-      // (and thus FPS) grow without bound while frame time collapsed to
-      // ~0. This path has no DLFG frame generation, so exactly one real
-      // frame is presented per call, matching the D3D9 host's non-DLFG
-      // path (see D3D9SwapChainEx::SubmitPresent's `cHud->update(1)`).
+      // HudFpsItem::update() takes the number of frames shown since its last call, not a cumulative id.
+      // The DLFG presenter shows the generated frames as well as the rendered one.
       if (cHud != nullptr && !cFrameId)
-        cHud->update(1);
+        cHud->update(cDlfgPresenter != nullptr ? cDlfgPresenter->getPresentFrameCount() : 1);
       // NV-DXVK end
 
       // The Reflex frame id is the Remix frame id (the same one injectRTX tagged its render submit
       // with). Present markers are placed by the submission queue around vkQueuePresentKHR only when
-      // rtx.reflexD3D11Markers is on; this presenter is never the DLFG one, so no presenter emits its own.
+      // rtx.reflexD3D11Markers is on.
       // NV-DXVK start: Do not advance Remix while its CS thread is rendering
-      m_device->presentImage(cRemixFrameId, cReflexPresentMarkers, cImageIndex, m_presenter, &m_presentStatus, cRemixPresent,
+      m_device->presentImage(cRemixFrameId, cReflexPresentMarkers, cImageIndex, cPresenter, &m_presentStatus, cRemixPresent,
         cReflexSleepMs);
       // NV-DXVK end
     });
@@ -502,8 +568,9 @@ namespace dxvk {
   void D3D11SwapChain::SynchronizePresent() {
     // Recreate swap chain if the previous present call failed
     VkResult status = m_device->waitForSubmission(&m_presentStatus);
-    
-    if (status != VK_SUCCESS) {
+
+    // VK_EVENT_SET means that the DLFG presenter queued the present on its own thread.
+    if (status != VK_SUCCESS && status != VK_EVENT_SET) {
       Logger::info(str::format("D3D11SwapChain: Present returned ", status, ", recreating the swap chain"));
       RecreateSwapChain(m_vsync);
     }
@@ -513,6 +580,12 @@ namespace dxvk {
   void D3D11SwapChain::RecreateSwapChain(BOOL Vsync) {
     // Ensure that we can safely destroy the swap chain
     m_device->waitForSubmission(&m_presentStatus);
+
+    // The DLFG presenter writes the final status of a queued present from its own thread.
+    if (m_dlfgPresenter != nullptr) {
+      m_dlfgPresenter->synchronize();
+    }
+
     m_device->waitForIdle();
 
     m_presentStatus.result = VK_SUCCESS;
@@ -524,7 +597,7 @@ namespace dxvk {
     presenterDesc.numPresentModes = PickPresentModes(Vsync, presenterDesc.presentModes);
     presenterDesc.fullScreenExclusive = PickFullscreenMode();
 
-    VkResult vr = m_presenter->recreateSwapChain(presenterDesc);
+    VkResult vr = GetPresenter()->recreateSwapChain(presenterDesc);
 
     // Swap chain images come from the same heap as Remix's allocator chunks. Empty
     // chunks are returned to the driver before one more attempt.
@@ -532,7 +605,17 @@ namespace dxvk {
       Logger::err(str::format("D3D11SwapChain: Recreating the swap chain failed with ", vr,
                               ", retrying after releasing empty memory chunks"));
       m_device->getCommon()->memoryManager().freeUnusedChunks();
-      vr = m_presenter->recreateSwapChain(presenterDesc);
+      vr = GetPresenter()->recreateSwapChain(presenterDesc);
+    }
+
+    // A frame generation presenter that cannot create its swap chain is replaced by a normal presenter.
+    if (vr != VK_SUCCESS && ActivePresenterType() != PresenterType::Normal) {
+      Logger::err(str::format("D3D11SwapChain: The frame generation presenter failed to recreate its swap chain with ", vr,
+                              ", presenting without frame generation"));
+      m_failedPresenterType = ActivePresenterType();
+      m_failedPresenterReason = str::format("The frame generation presenter could not recreate its swap chain (Vulkan error ", vr, ").");
+      CreatePresenter();
+      vr = GetPresenter()->recreateSwapChain(presenterDesc);
     }
 
     if (vr != VK_SUCCESS) {
@@ -553,15 +636,42 @@ namespace dxvk {
 
 
   void D3D11SwapChain::CreatePresenter() {
-    DxvkDeviceQueue graphicsQueue = m_device->queues().graphics;
+    // The old presenter is idle before it is destroyed: the CS thread has queued all of its presents,
+    // the submission queue has processed them, and the DLFG presenter's threads have finished.
+    vk::PresenterHandoff handoff;
+    vk::Presenter* oldPresenter = GetActivePresenterOrNull();
+    const bool hadPresenter = oldPresenter != nullptr;
 
-    vk::PresenterDevice presenterDevice;
-    presenterDevice.queueFamily   = graphicsQueue.queueFamily;
-    presenterDevice.queue         = graphicsQueue.queueHandle;
-    presenterDevice.adapter       = m_device->adapter()->handle();
-    presenterDevice.features.fullScreenExclusive = m_device->extensions().extFullScreenExclusive;
-    // Used by rtx.present.presentWaitPacing (ids are attached only while it is on).
-    presenterDevice.features.presentWait = m_device->extensions().khrPresentId && m_device->extensions().khrPresentWait;
+    if (hadPresenter) {
+      Com<ID3D11DeviceContext> deviceContext = nullptr;
+      m_parent->GetImmediateContext(&deviceContext);
+      static_cast<D3D11ImmediateContext*>(deviceContext.ptr())->SynchronizeCsThread(DxvkCsThread::SynchronizeAll);
+
+      m_device->waitForSubmission(&m_presentStatus);
+
+      if (m_dlfgPresenter != nullptr) {
+        m_dlfgPresenter->synchronize();
+      }
+
+      m_device->waitForIdle();
+
+      // The next presenter takes over the window's surface and retires the old swap chain. Destroying the swap
+      // chain first and creating a new one can fail with VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, since the window
+      // stays in use for a while after its swap chain is gone.
+      handoff = oldPresenter->releaseWindow();
+    }
+
+    m_presenter = nullptr;
+    m_dlfgPresenter = nullptr;
+    m_fsrfgPresenter = nullptr;
+    m_presentStatus.result = VK_SUCCESS;
+
+    // Nothing may still use the old presenter once it is gone.
+    if (hadPresenter) {
+      m_device->waitForIdle();
+    }
+
+    const PresenterType type = PickPresenterType();
 
     vk::PresenterDesc presenterDesc;
     presenterDesc.imageExtent     = { m_desc.Width, m_desc.Height };
@@ -570,21 +680,160 @@ namespace dxvk {
     presenterDesc.numPresentModes = PickPresentModes(false, presenterDesc.presentModes);
     presenterDesc.fullScreenExclusive = PickFullscreenMode();
 
-    m_presenter = new vk::Presenter(m_window,
-      m_device->adapter()->vki(),
-      m_device->vkd(),
-      presenterDevice,
-      presenterDesc);
-    
-    m_presenter->setFrameRateLimit(m_parent->GetOptions()->maxFrameRate);
-    m_presenter->setFrameRateLimiterRefreshRate(m_displayRefreshRate);
+    vk::PresenterDevice presenterDevice;
+    presenterDevice.adapter       = m_device->adapter()->handle();
+    presenterDevice.features.fullScreenExclusive = m_device->extensions().extFullScreenExclusive;
+
+    if (type != PresenterType::Normal) {
+      // Frame generation presents on the present queue. Each presenter adds one image for the generated frame.
+      const DxvkDeviceQueue presentQueue = m_device->queues().present;
+      presenterDevice.queueFamily = presentQueue.queueFamily;
+      presenterDevice.queue       = presentQueue.queueHandle;
+
+      vk::PresenterDesc frameGenDesc = presenterDesc;
+      frameGenDesc.imageCount++;
+
+      try {
+        // The presenter owns the handoff from here on, also when its constructor throws.
+        if (type == PresenterType::Dlfg) {
+          m_dlfgPresenter = new DxvkDLFGPresenter(m_device,
+                                                  m_context,
+                                                  m_window,
+                                                  m_device->adapter()->vki(),
+                                                  m_device->vkd(),
+                                                  presenterDevice,
+                                                  frameGenDesc,
+                                                  std::exchange(handoff, vk::PresenterHandoff()));
+          Logger::info(str::format("D3D11SwapChain: Created the DLSS frame generation presenter for ",
+            frameGenDesc.imageExtent.width, "x", frameGenDesc.imageExtent.height));
+        } else {
+          m_fsrfgPresenter = new DxvkFSRFGPresenter(m_device,
+                                                    m_context,
+                                                    m_window,
+                                                    m_device->adapter()->vki(),
+                                                    m_device->vkd(),
+                                                    presenterDevice,
+                                                    frameGenDesc,
+                                                    std::exchange(handoff, vk::PresenterHandoff()));
+          Logger::info(str::format("D3D11SwapChain: Created the FSR frame generation presenter for ",
+            frameGenDesc.imageExtent.width, "x", frameGenDesc.imageExtent.height));
+        }
+      } catch (const DxvkError& e) {
+        Logger::err(str::format("D3D11SwapChain: The frame generation presenter failed to start: ", e.message(),
+                                ". Presenting without frame generation."));
+        m_failedPresenterType = type;
+        m_failedPresenterReason = str::format("The frame generation presenter could not start: ", e.message());
+        m_dlfgPresenter = nullptr;
+        m_fsrfgPresenter = nullptr;
+      }
+    }
+
+    if (ActivePresenterType() == PresenterType::Normal) {
+      const DxvkDeviceQueue graphicsQueue = m_device->queues().graphics;
+      presenterDevice.queueFamily = graphicsQueue.queueFamily;
+      presenterDevice.queue       = graphicsQueue.queueHandle;
+      // Used by rtx.present.presentWaitPacing (ids are attached only while it is on).
+      presenterDevice.features.presentWait = m_device->extensions().khrPresentId && m_device->extensions().khrPresentWait;
+
+      // After a frame generation presenter failed to start, the handoff is gone with it and a new surface is created.
+      m_presenter = new vk::Presenter(m_window,
+        m_device->adapter()->vki(),
+        m_device->vkd(),
+        presenterDevice,
+        presenterDesc,
+        std::exchange(handoff, vk::PresenterHandoff()));
+    }
+
+    // Only a swap chain that shows Remix frames reports its presenter, so a second swap chain the game owns
+    // does not hide the frame generation presenter from the status.
+    if (m_remixOutput) {
+      FrameGenerationPresenter presenterKind = FrameGenerationPresenter::Standard;
+      switch (ActivePresenterType()) {
+        case PresenterType::Dlfg:
+          presenterKind = FrameGenerationPresenter::DLSS;
+          break;
+        case PresenterType::Fsrfg:
+          presenterKind = FrameGenerationPresenter::FSR;
+          break;
+        case PresenterType::Normal:
+          presenterKind = FrameGenerationPresenter::Standard;
+          break;
+      }
+
+      const bool failed = m_failedPresenterType != PresenterType::Normal;
+      m_device->getCommon()->metaFrameGenerationStatus().setPresenter(presenterKind, "D3D11",
+        failed ? m_failedPresenterReason : std::string());
+    }
+
+    GetPresenter()->setFrameRateLimit(m_parent->GetOptions()->maxFrameRate);
+    GetPresenter()->setFrameRateLimiterRefreshRate(m_displayRefreshRate);
 
     CreateRenderTargetViews();
   }
 
 
+  D3D11SwapChain::PresenterType D3D11SwapChain::PickPresenterType() {
+    PresenterType wanted = PresenterType::Normal;
+
+    // isDLFGEnabled() and isFSRFGEnabled() include device support, so an unsupported selection presents normally.
+    // DLFG wins if both are on.
+    if (m_remixOutput) {
+      if (m_context->isDLFGEnabled()) {
+        wanted = PresenterType::Dlfg;
+      } else if (m_context->isFSRFGEnabled()) {
+        wanted = PresenterType::Fsrfg;
+      }
+    }
+
+    // A presenter that failed to start is tried again once another type has been selected.
+    if (wanted != m_failedPresenterType) {
+      m_failedPresenterType = PresenterType::Normal;
+      m_failedPresenterReason.clear();
+    }
+
+    return wanted == m_failedPresenterType
+      ? PresenterType::Normal
+      : wanted;
+  }
+
+
+  D3D11SwapChain::PresenterType D3D11SwapChain::ActivePresenterType() const {
+    if (m_dlfgPresenter != nullptr) {
+      return PresenterType::Dlfg;
+    }
+
+    if (m_fsrfgPresenter != nullptr) {
+      return PresenterType::Fsrfg;
+    }
+
+    return PresenterType::Normal;
+  }
+
+
+  vk::Presenter* D3D11SwapChain::GetActivePresenterOrNull() const {
+    if (m_presenter != nullptr) {
+      return m_presenter.ptr();
+    }
+
+    if (m_dlfgPresenter != nullptr) {
+      return m_dlfgPresenter.ptr();
+    }
+
+    return m_fsrfgPresenter.ptr();
+  }
+
+
+  vk::Presenter* D3D11SwapChain::GetPresenter() const {
+    vk::Presenter* presenter = GetActivePresenterOrNull();
+
+    // Every caller runs after the first presenter has been created.
+    assert(presenter != nullptr);
+    return presenter;
+  }
+
+
   void D3D11SwapChain::CreateRenderTargetViews() {
-    vk::PresenterInfo info = m_presenter->info();
+    vk::PresenterInfo info = GetPresenter()->info();
 
     m_imageViews.clear();
     m_imageViews.resize(info.imageCount);
@@ -601,7 +850,7 @@ namespace dxvk {
     imageInfo.stages      = 0;
     imageInfo.access      = 0;
     imageInfo.tiling      = VK_IMAGE_TILING_OPTIMAL;
-    imageInfo.layout      = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    imageInfo.layout      = GetPresenter()->presentLayout();
     imageInfo.shared      = VK_TRUE;
 
     DxvkImageViewCreateInfo viewInfo;
@@ -615,7 +864,7 @@ namespace dxvk {
     viewInfo.numLayers    = 1;
 
     for (uint32_t i = 0; i < info.imageCount; i++) {
-      VkImage imageHandle = m_presenter->getImage(i).image;
+      VkImage imageHandle = GetPresenter()->getImage(i).image;
       
       Rc<DxvkImage> image = new DxvkImage(
         m_device.ptr(), imageInfo, imageHandle);
@@ -746,6 +995,7 @@ namespace dxvk {
         (m_desc.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) ? ", waitable swapchain" : ", device value used",
         ", dxgi.maxFrameLatency cap ", m_frameLatencyCap, ", buffer count ", m_desc.BufferCount, ")"));
     }
+    const perf::SpentScope spentWaiting { perf::Spent::Present };
     const uint64_t latencyWaitStart = perf::nowNs();
     m_frameLatencySignal->wait(m_frameId - GetActualFrameLatency());
     const uint64_t latencyWaitNs = perf::nowNs() - latencyWaitStart;

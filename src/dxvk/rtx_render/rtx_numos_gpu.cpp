@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string>
 
+#include "rtx_context.h"
+#include "rtx_perf_log.h"
 #include "../dxvk_device.h"
 #include "../dxvk_shader.h"
 #include "../../util/log/log.h"
@@ -20,6 +23,13 @@ namespace dxvk {
     constexpr size_t kBufferTailPad = 256;
     constexpr size_t kConstantsRingBytes = 1 << 20;
     constexpr size_t kPlaceholderBufferBytes = 65536;
+
+    // Returns the [PerfGpu] label of a NUMOS zone (rtx.profile.splitAtmosphereStages): "Numos", then the zone's name
+    // without a leading "Atmosphere ".
+    const char* atmosphereStageLabel(const char* zone) {
+      const char* name = std::strncmp(zone, "Atmosphere ", 11) == 0 ? zone + 11 : zone;
+      return RtxPerfLog::stageLabel("Numos", name);
+    }
 
     VkFormat toVkFormat(numos::Format format) {
       switch (format) {
@@ -460,12 +470,34 @@ namespace dxvk {
     return p.shader;
   }
 
-  void NumosGpu::prewarmShaders(numos::PassId cloudRender) {
+  void NumosGpu::prewarmShaders(numos::PassId cloudRender, bool cloudHalfMarch, bool skyFogLut, bool cloudTiles) {
     for (uint32_t pass = 0; pass < numos::passCount(); ++pass) {
       const numos::PassId id = numos::PassId(pass);
       const bool cloudRenderVariant = id == numos::PassId::cloud_render || id == numos::PassId::cloud_render_fast ||
                                       id == numos::PassId::cloud_render_reference;
-      if (!cloudRenderVariant || id == cloudRender) {
+      // The fog light table check is a test (rtx.atmosphere.hazeFogLightTableCheck) and its pipeline alone takes
+      // about 10 s to compile: only built when the check is turned on.
+      const bool tableCheck = id == numos::PassId::haze_v3_fog_light_table_check;
+      // The half cloud march's five passes (about 4 s together) only when it is on (cloudMarchRate 4 or
+      // cloudMarchHalfAuto); turned on later, RtxNumos::holdBackUncompiledPasses builds them in the background.
+      const bool halfMarch = id == numos::PassId::cloud_render_march_half ||
+                             id == numos::PassId::cloud_render_march_half_fast ||
+                             id == numos::PassId::cloud_render_rebuild_half ||
+                             id == numos::PassId::cloud_render_fallback_half ||
+                             id == numos::PassId::cloud_render_fallback_half_fast;
+      // The passes that spread work over frames (hazeLitMediumInterval, aerialPerspectiveFarLutInterval) are off by
+      // default and not recommended for the release set: built the same way when turned on.
+      const bool interval = id == numos::PassId::haze_v3_lit_medium_interval ||
+                            id == numos::PassId::haze_v3_lit_medium_roll_interval ||
+                            id == numos::PassId::haze_v3_lit_medium_table_interval ||
+                            id == numos::PassId::haze_v3_lit_medium_table_roll_interval ||
+                            id == numos::PassId::aerial_perspective_far_interval;
+      // The sky fog lookup table pass only when it is on (hazeSkyFogLut). Its check is a test and never prewarmed.
+      const bool skyFogPass = id == numos::PassId::haze_v3_sky_fog_lut;
+      const bool skyFogCheck = id == numos::PassId::haze_v3_sky_fog_check;
+      const bool tilePass = id == numos::PassId::cloud_render_tiles;
+      if ((!cloudRenderVariant || id == cloudRender) && !tableCheck && (!halfMarch || cloudHalfMarch) && !interval &&
+          (!skyFogPass || skyFogLut) && !skyFogCheck && (!tilePass || cloudTiles)) {
         shaderFor(pass);
       }
     }
@@ -590,8 +622,19 @@ namespace dxvk {
     return true;
   }
 
+  // With rtx.profile.splitAtmosphereStages, every zone boundary is a [PerfGpu] stamp: the stamp at a zone's start closes
+  // the time of the zone around it (or NumosOther outside any zone), and the stamp at its end closes the zone's own time.
+  // A zone's stage therefore excludes the zones inside it.
+  void NumosGpu::stampStage(const char* label) {
+    if (RtxPerfLog::splitAtmosphereStages() && m_ctx != nullptr) {
+      static_cast<RtxContext*>(m_ctx.ptr())->recordGpuStageTiming(label);
+    }
+  }
+
   void NumosGpu::beginZone(const char* name) {
+    stampStage(m_zoneLabels.empty() ? "NumosOther" : m_zoneLabels.back());
     m_zones.emplace_back(name ? name : "NUMOS");
+    m_zoneLabels.push_back(RtxPerfLog::splitAtmosphereStages() ? atmosphereStageLabel(m_zones.back().c_str()) : "NumosOther");
     VkDebugUtilsLabelEXT label = { VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
     label.pLabelName = m_zones.back().c_str();
     m_ctx->beginDebugLabel(&label);
@@ -599,7 +642,9 @@ namespace dxvk {
 
   void NumosGpu::endZone() {
     if (!m_zones.empty()) {
+      stampStage(m_zoneLabels.back());
       m_zones.pop_back();
+      m_zoneLabels.pop_back();
       m_ctx->endDebugLabel();
     }
   }

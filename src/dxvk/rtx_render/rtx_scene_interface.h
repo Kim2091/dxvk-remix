@@ -40,9 +40,6 @@ namespace dxvk {
 
     class Options {
     public:
-      RTX_OPTION("rtx.scene", bool, originShiftEvent, false,
-                 "A scene-origin change shifts the scene's instances as one event, which "
-                 "keeps their history, instead of moving each one. The moved instances keep their merged BLAS.");
       RTX_OPTION("rtx.scene", uint32_t, selfCheckFrames, 0,
                  "Diagnostic for the retained scene: every this many frames, compares every instance the scene "
                  "owns with the host's description (transform, hidden state and material). Mismatches are logged as "
@@ -72,7 +69,7 @@ namespace dxvk {
       Handle handle = 0;
       frontend::PreparedInstance instance;
       InstanceUpdate update;
-      Vector3 origin { 0.f, 0.f, 0.f };   // Frame: DrawRetainedInstances' scene origin
+      std::optional<Vector3d> origin;     // Frame: DrawRetainedInstances' scene origin, unset for null
       uint32_t events = 0;                // Frame: frontend::FrameEventBits
     };
 

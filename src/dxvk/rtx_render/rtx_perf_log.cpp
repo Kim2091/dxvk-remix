@@ -3,9 +3,12 @@
 #include "rtx_perf_log.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <unordered_set>
 
 #include "rtx_context.h"
 #include "rtx_scene_manager.h"
@@ -14,6 +17,12 @@
 #include "rtx_fork_d3d9_alpha.h"
 #include "rtx_light_manager.h"
 #include "rtx_rtxdi_rayquery.h"
+#include "rtx_sharc.h"
+#include "rtx_pt_performance.h"
+#include "rtx_raster_first_hit.h"
+#include "rtx_sparse_rendering.h"
+#include "rtx_pathtracer_integrate_indirect.h"
+#include "rtx_numos.h"
 #include "rtx_options.h"
 #include "../dxvk_device.h"
 #include "../dxvk_cs.h"
@@ -53,11 +62,74 @@ namespace dxvk {
       return buf;
     }
 
+    std::string f3(double v) {
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), "%.3f", v);
+      return buf;
+    }
+
     // name=p50/p95/max (ms)
     std::string triple(const char* name, const std::vector<float>& v) {
       const Pct p = percentiles(v);
       return str::format(" ", name, "=", f2(p.p50), "/", f2(p.p95), "/", f2(p.max));
     }
+
+    // One line of [FrameBalance]. The caller's parts add up to the frame, so `unexplained` says how much they miss.
+    class BalanceLine {
+    public:
+      void step(std::string name, double ms) { m_steps.push_back({ std::move(name), ms }); }
+      void idle(std::string name, double ms) { m_idle.push_back({ std::move(name), ms }); }
+      void unexplained(std::string name, double ms) { m_unexplained.push_back({ std::move(name), ms }); }
+
+      double sum() const { return sumOf(m_steps) + sumOf(m_idle) + sumOf(m_unexplained); }
+
+      // `facts` stands between the side and the sums.
+      std::string text(const char* side, const std::string& facts, double frameMs) {
+        double smallMs = 0.0;
+        m_steps.erase(std::remove_if(m_steps.begin(), m_steps.end(), [&](const Part& part) {
+          const bool isSmall = part.ms < kShownMs;
+          smallMs += isSmall ? part.ms : 0.0;
+          return isSmall;
+        }), m_steps.end());
+        const double unexplainedMs = sumOf(m_unexplained);
+        return str::format("[FrameBalance] side=", side, " ", facts, " frameMs=", f3(frameMs), " steps=", f3(sumOf(m_steps)),
+          " small=", f3(smallMs), " idle=", f3(sumOf(m_idle)), " unexplained=", f3(unexplainedMs), " (",
+          f2(frameMs > 0.0 ? 100.0 * unexplainedMs / frameMs : 0.0), "%)", list(" | steps:", m_steps, 0.0),
+          list(" | idle:", m_idle, kShownIdleMs), list(" | unexplained:", m_unexplained, kShownIdleMs));
+      }
+
+    private:
+      struct Part {
+        std::string name;
+        double ms;
+      };
+
+      static constexpr double kShownMs = 0.05;
+      static constexpr double kShownIdleMs = 0.005;
+
+      static double sumOf(const std::vector<Part>& parts) {
+        double sum = 0.0;
+        for (const Part& part : parts) {
+          sum += part.ms;
+        }
+        return sum;
+      }
+
+      static std::string list(const char* title, std::vector<Part>& parts, double shownMs) {
+        std::stable_sort(parts.begin(), parts.end(), [](const Part& a, const Part& b) { return a.ms > b.ms; });
+        std::string text = title;
+        for (const Part& part : parts) {
+          if (std::abs(part.ms) >= shownMs) {
+            text += str::format(" ", part.name, "=", f3(part.ms));
+          }
+        }
+        return text;
+      }
+
+      std::vector<Part> m_steps;
+      std::vector<Part> m_idle;
+      std::vector<Part> m_unexplained;
+    };
 
     uint64_t threadCpu100ns() {
       FILETIME creationTime, exitTime, kernelTime, userTime;
@@ -72,6 +144,23 @@ namespace dxvk {
     constexpr uint32_t kD3D9CtrCount = uint32_t(perf::D3D9Ctr::Count);
   }
 
+  bool RtxPerfLog::presentWaitPacingActive() {
+    const uint32_t pacing = presentWaitPacing();
+    if (pacing != 1) {
+      return pacing > 1;
+    }
+    static const bool underWine = [] {
+      const HMODULE ntdll = ::GetModuleHandleW(L"ntdll.dll");
+      const bool wine = ntdll != nullptr && ::GetProcAddress(ntdll, "wine_get_version") != nullptr;
+      if (wine) {
+        Logger::info("[PresentWait] rtx.present.presentWaitPacing = 1 does nothing under Wine, where the wait would lock the"
+          " frame rate to whole fractions of the refresh rate; 2 turns it on here too");
+      }
+      return wine;
+    }();
+    return !underWine;
+  }
+
   void RtxPerfLog::syncGlobals() {
     const bool detailed = detailedLogging();
     perf::g_perfDetailed.store(detailed, std::memory_order_relaxed);
@@ -81,11 +170,29 @@ namespace dxvk {
     perf::g_presentPacingLogInterval.store(pacingLogIntervalPresents(), std::memory_order_relaxed);
     perf::g_presentGateMaxWaitUs.store(uint32_t(std::clamp(gpuQueueLimitMaxWaitMs(), 0.1f, 200.f) * 1000.f), std::memory_order_relaxed);
     perf::g_presentTraceCsv.store(traceCsv(), std::memory_order_relaxed);
-    perf::g_presentWaitPacing.store(std::min(presentWaitPacing(), 1u), std::memory_order_relaxed);
+    perf::g_presentWaitPacing.store(presentWaitPacingActive() ? 1u : 0u, std::memory_order_relaxed);
     perf::g_presentWaitLag.store(std::min(presentWaitLag(), 8u), std::memory_order_relaxed);
     perf::g_presentWaitTimeoutUs.store(uint32_t(std::clamp(presentWaitTimeoutMs(), 1.f, 1000.f) * 1000.f), std::memory_order_relaxed);
     g_rtxOptionLockFreeScalarReads.store(RtxOptions::lockFreeScalarOptionReads(), std::memory_order_relaxed);
     g_rtxOptionCountLocks.store(detailed, std::memory_order_relaxed);
+  }
+
+  const char* RtxPerfLog::stageLabel(const char* prefix, const char* name) {
+    std::string label = prefix;
+    bool upper = true;
+    for (const char* p = name; *p != '\0'; ++p) {
+      const unsigned char c = static_cast<unsigned char>(*p);
+      if (!std::isalnum(c)) {
+        upper = true;
+        continue;
+      }
+      label.push_back(upper ? char(std::toupper(c)) : char(c));
+      upper = false;
+    }
+    static std::mutex s_mutex;
+    static std::unordered_set<std::string> s_labels;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    return s_labels.insert(std::move(label)).first->c_str();
   }
 
   uint16_t RtxPerfLog::labelIndex(const char* label) {
@@ -133,6 +240,38 @@ namespace dxvk {
     }
   }
 
+  RtxPerfLog::Totals RtxPerfLog::Totals::read() {
+    Totals t;
+    t.csThreadCpu = threadCpu100ns();
+    t.d3d9CpuNs = perf::g_d3d9ThreadCpuNs.load(std::memory_order_relaxed);
+    t.d3d9Frames = perf::g_d3d9ThreadFrames.load(std::memory_order_relaxed);
+    t.optionLocks = g_rtxOptionLockCount.load(std::memory_order_relaxed);
+    for (uint32_t i = 0; i < kApiCount; ++i) {
+      t.api[i][0] = perf::g_api[i].calls.load(std::memory_order_relaxed);
+      t.api[i][1] = perf::g_api[i].ns.load(std::memory_order_relaxed);
+      t.api[i][2] = perf::g_api[i].items.load(std::memory_order_relaxed);
+    }
+    for (uint32_t i = 0; i < kD3D9CtrCount; ++i) {
+      t.d3d9Ctr[i] = perf::g_d3d9Ctr[i].load(std::memory_order_relaxed);
+    }
+    return t;
+  }
+
+  void RtxPerfLog::Totals::leaveOut(const Totals& from, const Totals& to) {
+    csThreadCpu += to.csThreadCpu - from.csThreadCpu;
+    d3d9CpuNs += to.d3d9CpuNs - from.d3d9CpuNs;
+    d3d9Frames += to.d3d9Frames - from.d3d9Frames;
+    optionLocks += to.optionLocks - from.optionLocks;
+    for (uint32_t i = 0; i < kApiCount; ++i) {
+      for (uint32_t k = 0; k < 3; ++k) {
+        api[i][k] += to.api[i][k] - from.api[i][k];
+      }
+    }
+    for (uint32_t i = 0; i < kD3D9CtrCount; ++i) {
+      d3d9Ctr[i] += to.d3d9Ctr[i] - from.d3d9Ctr[i];
+    }
+  }
+
   void RtxPerfLog::readChanges(RtxContext& ctx, Changes& out) {
     SceneManager& scene = ctx.getSceneManager();
     uint64_t build[8];
@@ -176,23 +315,16 @@ namespace dxvk {
     const uint64_t csSyncUs = counters.getCtr(DxvkStatCounter::CsSyncTicks);
     const uint64_t gpuSyncUs = counters.getCtr(DxvkStatCounter::GpuSyncTicks);
     const uint64_t latencyNs = perf::g_latencyWaitNs.load(std::memory_order_relaxed);
+    const perf::FrameTimeTotals totals = perf::FrameTimeTotals::read(nowNs);
+    const Totals counts = Totals::read();
 
     const auto startWindow = [&]() {
       m_w = Window();
       m_w.firstFrameId = frameId;
-      m_w.csThreadCpuStart = threadCpu100ns();
+      m_w.start = counts;
       for (uint32_t i = 0; i < kApiCount; ++i) {
-        m_w.apiStart[i][0] = perf::g_api[i].calls.load(std::memory_order_relaxed);
-        m_w.apiStart[i][1] = perf::g_api[i].ns.load(std::memory_order_relaxed);
-        m_w.apiStart[i][2] = perf::g_api[i].items.load(std::memory_order_relaxed);
         perf::g_api[i].maxNs.store(0, std::memory_order_relaxed);
       }
-      for (uint32_t i = 0; i < kD3D9CtrCount; ++i) {
-        m_w.d3d9CtrStart[i] = perf::g_d3d9Ctr[i].load(std::memory_order_relaxed);
-      }
-      m_w.d3d9CpuNsStart = perf::g_d3d9ThreadCpuNs.load(std::memory_order_relaxed);
-      m_w.d3d9FramesStart = perf::g_d3d9ThreadFrames.load(std::memory_order_relaxed);
-      m_w.optionLocksStart = g_rtxOptionLockCount.load(std::memory_order_relaxed);
       m_w.stallCountStart = perf::g_gpuStallCount.load(std::memory_order_relaxed);
       perf::g_latencyWaitMaxNs.store(0, std::memory_order_relaxed);
       perf::g_gpuStallMaxWaitMs.store(0, std::memory_order_relaxed);
@@ -206,18 +338,37 @@ namespace dxvk {
       m_prevCsSyncUs = csSyncUs;
       m_prevGpuSyncUs = gpuSyncUs;
       m_prevLatencyNs = latencyNs;
+      m_prevTotals = totals;
+      m_prevCounters = counts;
     };
 
     if (m_started && frameId > m_lastFrameId + 2) {
       // Frames without ray tracing in between (menus, loading screens, logging switched off and on):
       // re-baseline the counters instead of booking the whole gap as one frame.
       m_lastFrameId = frameId;
+      m_w.start.leaveOut(m_prevCounters, counts);
       Changes discard;
       readChanges(ctx, discard);
       snapshot();
       return;
     }
     m_lastFrameId = frameId;
+
+    // A frame this long is the game not presenting at all (an unfocused window, a modal dialog, a debugger):
+    // the window so far is logged and a new one starts, so the pause does not stand for the play around it.
+    const double gapMs = double(nowNs - m_lastFrameNs) / 1e6;
+    if (m_started && gapMs > kPauseMs) {
+      Logger::info(str::format("[PerfFrame] no frame for ", uint32_t(gapMs / 1000.0), " s before frame ", frameId,
+        ": the pause is left out, and the ", m_w.frames, " frames before it are logged as a short window"));
+      if (m_w.frames > 0) {
+        logInterval(ctx);
+      }
+      Changes discard;
+      readChanges(ctx, discard);
+      snapshot();
+      startWindow();
+      return;
+    }
 
     if (!m_started) {
       m_started = true;
@@ -243,6 +394,7 @@ namespace dxvk {
     r.appOnCsMs = deltaMs(csSyncUs, m_prevCsSyncUs);
     r.cpuOnGpuMs = deltaMs(gpuSyncUs, m_prevGpuSyncUs);
     r.latencyWaitMs = latencyNs >= m_prevLatencyNs ? float(double(latencyNs - m_prevLatencyNs) / 1e6) : 0.f;
+    r.split = perf::splitFrameTime(double(nowNs - m_lastFrameNs) / 1e6, m_prevTotals, totals);
     r.cpu = cpu;
     readChanges(ctx, r.changes);
     snapshot();
@@ -290,6 +442,8 @@ namespace dxvk {
     w.transientKept += cpu.transientKept;
     w.transientMoved += cpu.transientMoved;
     w.transientPosed += cpu.transientPosed;
+    w.transientWind += cpu.transientWind;
+    w.transientContent += cpu.transientContent;
     w.transientBuilt += cpu.transientBuilt;
     w.transientDeclined += cpu.transientDeclined;
     w.transientUnseenKept += cpu.transientUnseenKept;
@@ -301,6 +455,20 @@ namespace dxvk {
     w.transientBuiltBlocked += cpu.transientBuiltBlocked;
     w.sceneServiced += cpu.sceneServiced;
     w.lightSlotsUploaded += cpu.lightSlotsUploaded;
+    w.apiLightsReplaced += cpu.apiLightsReplaced;
+    for (const auto& [label, ms] : cpu.stageMs.entries) {
+      w.stageCpuMs.add(label, ms);
+    }
+    for (uint32_t i = 0; i < perf::kGpuWorkCount; ++i) {
+      w.commandMs[i] += cpu.commandMs[i];
+    }
+    for (uint32_t p = 0; p < perf::kFramePartCount; ++p) {
+      w.split.partMs[p] += r.split.partMs[p];
+      w.split.otherMs[p] += r.split.otherMs[p];
+      for (uint32_t s = 0; s < perf::kSpentCount; ++s) {
+        w.split.spentMs[p][s] += r.split.spentMs[p][s];
+      }
+    }
     for (uint32_t i = 0; i < cpu.prepPhases && i < kMaxPrepPhases; ++i) {
       w.prepMs[i].push_back(float(cpu.prepMs[i]));
     }
@@ -333,6 +501,7 @@ namespace dxvk {
         const FrameRec& s = m_ring[*it % kRing];
         if (s.frameId == *it) {
           emitSpike(s, m_labels);
+          emitSpikeRest(s);
         }
         it = m_pendingSpikes.erase(it);
       } else {
@@ -389,6 +558,26 @@ namespace dxvk {
       " gpuBusyEst=", f2(r.gpuBusyMs), cpu, gpu, changes, anyApi ? api : std::string(" | api: none")));
   }
 
+  void RtxPerfLog::emitSpikeRest(const FrameRec& r) {
+    static constexpr const char* kPartNames[perf::kFramePartCount] = { "rest", "timedParts", "noWork" };
+    static constexpr const char* kOtherNames[perf::kFramePartCount] = { "other", "ownWork", "outsideRuntime" };
+    // Shares below this many milliseconds are left out.
+    constexpr double kShownMs = 0.05;
+
+    std::string parts;
+    for (uint32_t p = 0; p < perf::kFramePartCount; ++p) {
+      parts += str::format(" | ", kPartNames[p], "=", f2(r.split.partMs[p]), ":");
+      for (uint32_t s = 0; s < perf::kSpentCount; ++s) {
+        if (r.split.spentMs[p][s] >= kShownMs) {
+          parts += str::format(" ", perf::kSpentNames[s], "=", f2(r.split.spentMs[p][s]));
+        }
+      }
+      parts += str::format(" ", kOtherNames[p], "=", f2(r.split.otherMs[p]));
+    }
+    Logger::warn(str::format("[SpikeRest] frame=", r.frameId, " ms=", f2(r.frameMs), parts,
+      " | most of it: ", perf::largestShare(r.split)));
+  }
+
   void RtxPerfLog::logInterval(RtxContext& ctx) {
     Window& w = m_w;
     const double n = std::max(1.0, double(w.frames));
@@ -417,15 +606,22 @@ namespace dxvk {
       " | spikes=", w.spikes, " logged=", w.spikesLogged,
       " | gpuStalls=", stalls, " longestFenceWaitMs=", perf::g_gpuStallMaxWaitMs.load(std::memory_order_relaxed)));
 
-    // GPU stages sorted by p50, all stages with p95 >= 0.05 ms.
+    // GPU stages sorted by avg, all stages with p95 >= 0.05 ms.
+    // PresentGateGap is GPU idle time behind the present wait, not GPU work, so it follows the stages on its own.
     if (w.gpuSamples > 0) {
       struct Row { size_t idx; Pct p; };
       std::vector<Row> rows;
+      std::string idle;
       for (size_t i = 0; i < w.gpuStageMs.size() && i < m_labels.size(); ++i) {
         if (w.gpuStageMs[i].empty()) {
           continue;
         }
         Row row { i, percentiles(w.gpuStageMs[i]) };
+        if (std::strcmp(m_labels[i], perf::kPresentGateGapLabel) == 0) {
+          idle = str::format(" | GPU idle, not in gpuRemixMs (p50/p95/max/avg ms): PresentGateGap=", f2(row.p.p50), "/",
+                             f2(row.p.p95), "/", f2(row.p.max), "/", f2(row.p.avg));
+          continue;
+        }
         if (row.p.p95 >= 0.05f) {
           rows.push_back(row);
         }
@@ -435,12 +631,12 @@ namespace dxvk {
       for (const Row& row : rows) {
         s += str::format(" ", m_labels[row.idx], "=", f2(row.p.p50), "/", f2(row.p.p95), "/", f2(row.p.max));
       }
-      Logger::info(s);
+      Logger::info(s + idle);
     }
 
     // CPU (Remix CS thread; injectRTX runs there together with the game's D3D11 command stream).
-    const uint64_t csCpu = threadCpu100ns();
-    const double csCpuMs = csCpu >= w.csThreadCpuStart ? double(csCpu - w.csThreadCpuStart) / 10000.0 / n : 0.0;
+    const Totals counts = Totals::read();
+    const double csCpuMs = counts.csThreadCpu >= w.start.csThreadCpu ? double(counts.csThreadCpu - w.start.csThreadCpu) / 10000.0 / n : 0.0;
     std::string cpu = str::format("[PerfCpu] frames=", w.frames, " (name=p50/p95/max ms) | csThreadCpuMsPerFrame=", f2(csCpuMs),
       triple("inject", w.injectMs), triple("scenePrep", w.scenePrepMs));
     for (uint32_t i = 0; i < SceneManager::kPrepPhaseCount && i < kMaxPrepPhases; ++i) {
@@ -466,8 +662,10 @@ namespace dxvk {
                        ",collected:", f2(double(w.transientCollected) / n),
                        ",builtNew:", f2(double(w.transientBuiltNew) / n), ",builtMovedFull:", f2(double(w.transientBuiltMovedFull) / n),
                        ",builtDesc:", f2(double(w.transientBuiltDescription) / n), ",builtAssets:", f2(double(w.transientBuiltAssets) / n),
-                       ",builtBlocked:", f2(double(w.transientBuiltBlocked) / n)) +
+                       ",builtBlocked:", f2(double(w.transientBuiltBlocked) / n),
+                       ",wind:", f2(double(w.transientWind) / n), ",content:", f2(double(w.transientContent) / n)) +
            str::format(" lightSlotsUploadedPerFrame=", f2(double(w.lightSlotsUploaded) / n)) +
+           str::format(" apiLightsReplacedPerFrame=", f2(double(w.apiLightsReplaced) / n)) +
            triple("csExecAll", w.csExecMs) + triple("csIdleAll", w.csIdleMs) + triple("appWaitOnCs", w.appOnCsMs) +
            triple("cpuWaitOnGpu", w.cpuOnGpuMs) + triple("latencyWait", w.latencyWaitMs);
     Logger::info(cpu);
@@ -477,12 +675,12 @@ namespace dxvk {
       std::string api = str::format("[PerfApi] frames=", w.frames, " (name=calls/frame,us/frame,maxUs[,items/frame])");
       double totalUs = 0.0;
       for (uint32_t i = 0; i < kApiCount; ++i) {
-        const uint64_t calls = perf::g_api[i].calls.load(std::memory_order_relaxed) - w.apiStart[i][0];
+        const uint64_t calls = counts.api[i][0] - w.start.api[i][0];
         if (calls == 0) {
           continue;
         }
-        const double us = double(perf::g_api[i].ns.load(std::memory_order_relaxed) - w.apiStart[i][1]) / 1000.0;
-        const uint64_t items = perf::g_api[i].items.load(std::memory_order_relaxed) - w.apiStart[i][2];
+        const double us = double(counts.api[i][1] - w.start.api[i][1]) / 1000.0;
+        const uint64_t items = counts.api[i][2] - w.start.api[i][2];
         totalUs += us;
         api += str::format(" ", perf::kApiNames[i], "=", f2(double(calls) / n), ",", f2(us / n), ",",
                            f2(double(perf::g_api[i].maxNs.load(std::memory_order_relaxed)) / 1000.0));
@@ -496,14 +694,14 @@ namespace dxvk {
 
     // Standard D3D9 draw path: per-frame averages of the D3D9Ctr counters (non-zero ones only).
     {
-      const uint64_t d3d9Frames = perf::g_d3d9ThreadFrames.load(std::memory_order_relaxed) - w.d3d9FramesStart;
-      const uint64_t d3d9CpuNs = perf::g_d3d9ThreadCpuNs.load(std::memory_order_relaxed) - w.d3d9CpuNsStart;
-      const uint64_t optionLocks = g_rtxOptionLockCount.load(std::memory_order_relaxed) - w.optionLocksStart;
+      const uint64_t d3d9Frames = counts.d3d9Frames - w.start.d3d9Frames;
+      const uint64_t d3d9CpuNs = counts.d3d9CpuNs - w.start.d3d9CpuNs;
+      const uint64_t optionLocks = counts.optionLocks - w.start.optionLocks;
       std::string d3d9 = str::format("[PerfD3D9] frames=", w.frames, " (per ray traced frame) | d3d9ThreadCpuMsPerFrame=",
         d3d9Frames ? f2(double(d3d9CpuNs) / 1e6 / double(d3d9Frames)) : std::string("n/a"), " (", d3d9Frames, " D3D9 frames)",
         " optionMutexLocks=", f2(double(optionLocks) / n), " |");
       for (uint32_t i = 0; i < kD3D9CtrCount; ++i) {
-        const uint64_t v = perf::g_d3d9Ctr[i].load(std::memory_order_relaxed) - w.d3d9CtrStart[i];
+        const uint64_t v = counts.d3d9Ctr[i] - w.start.d3d9Ctr[i];
         if (v != 0) {
           d3d9 += str::format(" ", perf::kD3D9CtrNames[i], "=", f2(double(v) / n));
         }
@@ -512,6 +710,141 @@ namespace dxvk {
     }
 
     logSceneStats(ctx);
+    logCardBalance();
+    logRenderThreadBalance();
+  }
+
+  void RtxPerfLog::onGpuFrame(uint32_t frameId, const perf::GpuFrameParts& parts,
+                              const std::array<perf::InitWorkCount, perf::kGpuWorkCount>& initWork) {
+    if (!m_started) {
+      return;
+    }
+    m_w.gpuFrames++;
+    m_w.gpuFrameTotalMs += parts.totalMs;
+    for (const perf::GpuFramePart& part : parts.sums) {
+      m_w.gpuFrameMs.add(part.label, part.ms);
+    }
+    if (!m_w.gpuOrder.empty()) {
+      return;
+    }
+    // Parts below this many milliseconds are left out.
+    constexpr double kShownMs = 0.03;
+    std::string text = str::format("[PerfGpuOrder] frame=", frameId, " ms=", f2(parts.totalMs), " init:");
+    for (uint32_t i = 0; i < perf::kGpuWorkCount; ++i) {
+      if (initWork[i].bytes != 0) {
+        text += str::format(" ", perf::kGpuWorkNames[i], "=", initWork[i].calls, "x ", initWork[i].bytes >> 10, "KiB");
+      }
+    }
+    text += " |";
+    for (const perf::GpuFramePart& part : parts.order) {
+      if (part.ms >= kShownMs) {
+        text += str::format(" ", part.label, "=", f2(part.ms));
+      }
+    }
+    m_w.gpuOrder = std::move(text);
+  }
+
+  void RtxPerfLog::logCardBalance() {
+    const Window& w = m_w;
+    if (w.gpuFrames == 0) {
+      return;
+    }
+    const double samples = double(w.gpuFrames);
+    BalanceLine line;
+    for (const auto& [label, ms] : w.gpuFrameMs.entries) {
+      if (perf::isIdlePart(label)) {
+        line.idle(label, ms / samples);
+      } else if (perf::isUnexplainedPart(label)) {
+        line.unexplained(label, ms / samples);
+      } else {
+        line.step(label, ms / samples);
+      }
+    }
+    // The sampled frames against all frames of the interval: far apart, the samples do not stand for the interval.
+    const std::string facts = str::format("samples=", w.gpuFrames, " intervalFrameMs=", f3(percentiles(w.frameMs).avg),
+                                          " intervalBusyMs=", f3(percentiles(w.gpuBusyMs).avg));
+    Logger::info(line.text("card", facts, w.gpuFrameTotalMs / samples));
+    Logger::info(w.gpuOrder);
+  }
+
+  void RtxPerfLog::logRenderThreadBalance() {
+    const Window& w = m_w;
+    const double n = std::max(1.0, double(w.frames));
+    const auto average = [&](const std::vector<float>& values) {
+      double sum = 0.0;
+      for (float value : values) {
+        sum += value;
+      }
+      return sum / n;
+    };
+    const auto spent = [&](perf::FramePart part, perf::Spent what) { return w.split.spentMs[uint32_t(part)][uint32_t(what)] / n; };
+    const auto isWait = [](uint32_t what) {
+      return what == uint32_t(perf::Spent::Gpu) || what == uint32_t(perf::Spent::Present) || what == uint32_t(perf::Spent::Lock);
+    };
+    const auto isUntagged = [](uint32_t kind) { return perf::GpuWork(kind) == perf::GpuWork::Other; };
+
+    BalanceLine line;
+    double frameMs = 0.0;
+    for (double partMs : w.split.partMs) {
+      frameMs += partMs / n;
+    }
+
+    // Without commands: what the game's thread does meanwhile.
+    for (uint32_t s = 0; s < perf::kSpentCount; ++s) {
+      line.idle(str::format("gameThread.", perf::kSpentNames[s]), spent(perf::FramePart::NoWork, perf::Spent(s)));
+    }
+    line.idle("gameThread.outsideRuntime", w.split.otherMs[uint32_t(perf::FramePart::NoWork)] / n);
+
+    // The timed parts. The scene preparation splits itself, the other stages follow the GPU's labels.
+    const double injectMs = average(w.injectMs);
+    const double scenePrepMs = average(w.scenePrepMs);
+    double prepRestMs = scenePrepMs;
+    for (uint32_t i = 0; i < SceneManager::kPrepTopPhaseCount; ++i) {
+      const double ms = average(w.prepMs[i]);
+      prepRestMs -= ms;
+      line.step(str::format("prep.", SceneManager::kPrepPhaseNames[i]), ms);
+    }
+    line.unexplained("prep.rest", prepRestMs);
+    double injectRestMs = injectMs - scenePrepMs;
+    for (const auto& [label, ms] : w.stageCpuMs.entries) {
+      injectRestMs -= ms / n;
+      line.step(str::format("inject.", label), ms / n);
+    }
+    line.unexplained("inject.rest", injectRestMs);
+    const double texUploadMs = average(w.texUploadMs);
+    const double retainedMs = average(w.retainedMs);
+    const double apiDrawMs = average(w.apiDrawMs);
+    line.step("texUpload", texUploadMs);
+    line.step("retainedReplay", retainedMs);
+    line.step("apiDraws", apiDrawMs);
+    // The submits inside injectRTX already count for its stages.
+    const double timedMs = w.split.partMs[uint32_t(perf::FramePart::Timed)] / n;
+    line.step("flush", std::clamp(timedMs - injectMs - texUploadMs - retainedMs - apiDrawMs, 0.0, average(w.flushMs)));
+
+    // The rest: booked scopes, and the commands by kind.
+    for (uint32_t s = 0; s < perf::kSpentCount; ++s) {
+      const double ms = spent(perf::FramePart::Rest, perf::Spent(s));
+      if (isWait(s)) {
+        line.idle(perf::kSpentNames[s], ms);
+      } else {
+        line.step(perf::kSpentNames[s], ms);
+      }
+    }
+    for (uint32_t i = 0; i < perf::kGpuWorkCount; ++i) {
+      const std::string name = str::format("commands.", perf::kGpuWorkNames[i]);
+      if (isUntagged(i)) {
+        line.unexplained(name, w.commandMs[i] / n);
+      } else {
+        line.step(name, w.commandMs[i] / n);
+      }
+    }
+    line.unexplained("rest", frameMs - line.sum());
+
+    double waitsInsideStepsMs = 0.0;
+    for (uint32_t s = 0; s < perf::kSpentCount; ++s) {
+      waitsInsideStepsMs += isWait(s) ? spent(perf::FramePart::Timed, perf::Spent(s)) : 0.0;
+    }
+    Logger::info(line.text("render", str::format("frames=", w.frames, " waitsInsideSteps=", f3(waitsInsideStepsMs)), frameMs));
   }
 
   void RtxPerfLog::logSceneStats(RtxContext& ctx) {
@@ -525,19 +858,24 @@ namespace dxvk {
     uint64_t tris = 0, alphaTris = 0, ommUserTris = 0, ommReadyTris = 0;
     uint32_t geomOpaque = 0, geomNonOpaque = 0, solidNonOpaque = 0;
     uint64_t solidNonOpaqueTris = 0;
-    for (const RtInstance* inst : accel.getOrderedInstances()) {
+    OmmCoverageRules::Tally ommCoverage;
+    const SurfaceTable& surfaceTable = accel.getSurfaceTable();
+    for (size_t r = 0; r < surfaceTable.runCount(); ++r) {
+      const RtInstance* inst = surfaceTable.instances[r];
       if (inst == nullptr) {
         continue;
       }
-      instances++;
+      // Every slot counts, so a point instancer counts once per placement.
+      const uint32_t slots = surfaceTable.runs()[r].count;
+      instances += slots;
       if (inst->isHidden()) {
-        hidden++;
+        hidden += slots;
       }
       const BlasEntry* blas = inst->getBlas();
-      const uint32_t prims = blas ? blas->modifiedGeometryData.calculatePrimitiveCount() : 0;
+      const uint64_t prims = blas ? uint64_t(blas->modifiedGeometryData.calculatePrimitiveCount()) * slots : 0;
       tris += prims;
       if (!inst->isOpaque()) {
-        alphaTested++;
+        alphaTested += slots;
         alphaTris += prims;
       }
       // Geometry opacity audit. BLAS geometry flags are per member (merged
@@ -549,24 +887,27 @@ namespace dxvk {
         const bool opaqueGeom = (inst->getGeometryFlags() & VK_GEOMETRY_OPAQUE_BIT_KHR) != 0 &&
                                 (inst->getVkInstance().flags & VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR) == 0;
         if (opaqueGeom) {
-          geomOpaque++;
+          geomOpaque += slots;
         } else {
-          geomNonOpaque++;
+          geomNonOpaque += slots;
           if (inst->surface.alphaState.isFullyOpaque && inst->getMaterialType() == MaterialDataType::Opaque) {
-            solidNonOpaque++;
+            solidNonOpaque += slots;
             solidNonOpaqueTris += prims;
           }
         }
       }
+      if (omm) {
+        omm->tallyCoverage(*inst, prims, ommCoverage);
+      }
       if (omm && OpacityMicromapManager::usesOpacityMicromap(*inst)) {
-        ommUsers++;
+        ommUsers += slots;
         ommUserTris += prims;
         const int readiness = omm->getOmmReadiness(*inst);
         if (readiness == 2) {
-          ommReady++;
+          ommReady += slots;
           ommReadyTris += prims;
         } else if (readiness == 1) {
-          ommPending++;
+          ommPending += slots;
         }
       }
     }
@@ -603,6 +944,30 @@ namespace dxvk {
     // Render/output resolution from the most recent frame in the ring.
     const FrameRec& last = m_ring[(ctx.getDevice()->getCurrentFrameId()) % kRing];
 
+    // Performance mode's cache counters since the last line, in percent, or "-" where nothing was counted.
+    const DxvkPathtracerIntegrateIndirect::PtPerformanceCounters ptPerformanceCounters =
+      ctx.getCommonObjects()->metaPathtracerIntegrateIndirect().takePtPerformanceCounters();
+    const auto& rc = ptPerformanceCounters.counts;
+
+    // The sampling rate sparse rendering applies this frame, 0 while it does not run.
+    const SparseRendering& sparseRendering = ctx.getCommonObjects()->metaSparseRendering();
+    const float sparseRate = sparseRendering.isActive() ? sparseRendering.getSamplingRate() : 0.0f;
+
+    // The distance in meters from which indirect rays treat alpha-tested surfaces as solid, negative while none do.
+    const bool nvidiaGpu = ctx.getDevice()->adapter()->deviceProperties().vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
+    const float alphaOpaqueDistance = PtPerformance::active() ? PtPerformance::resolvedIndirectAlphaOpaqueDistance(nvidiaGpu) : -1.0f;
+
+    // The share of the pixels that the split SHARC query left to the full query shader, negative while the query is not split.
+    const float splitQueryListed = ctx.getCommonObjects()->metaPathtracerIntegrateIndirect().getSplitQueryListedShare();
+
+    const auto pctOrDash = [](uint64_t a, uint64_t b) { return b ? f2(100.0 * double(a) / double(b)) : std::string("-"); };
+    // The first queries the adaptive cache update interval counts (RtxSharc::onPtPerformanceCounters).
+    const uint64_t unresolvableQueries = rc[PT_PERFORMANCE_COUNTER_MISS_REJECTED] + rc[PT_PERFORMANCE_COUNTER_MISS_TOO_CLOSE] +
+                                         rc[PT_PERFORMANCE_COUNTER_MISS_FOOTPRINT];
+    const uint64_t resolvableQueries = rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES] > unresolvableQueries
+      ? rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES] - unresolvableQueries
+      : 0;
+
     Logger::info(str::format("[SceneStats] tlasInstances=", accel.getTlasInstanceCount(),
       " piSlots=", accel.getPointInstancerSlotCount(), " piBatches=", accel.getPointInstancerBatchCount(),
       " surfaces=", instances, " hidden=", hidden,
@@ -620,11 +985,38 @@ namespace dxvk {
       " sphere=", lightsByType[uint32_t(RtLightType::Sphere)], " rect=", lightsByType[uint32_t(RtLightType::Rect)],
       " disk=", lightsByType[uint32_t(RtLightType::Disk)], " cylinder=", lightsByType[uint32_t(RtLightType::Cylinder)],
       " distant=", lightsByType[uint32_t(RtLightType::Distant)],
-      " rtxdiInitialSamples=", DxvkRtxdiRayQuery::initialSampleCount(), " risLightSamples=", RtxOptions::risLightSampleCount(),
+      " rtxdiInitialSamples=", DxvkRtxdiRayQuery::effectiveInitialSampleCount(), " risLightSamples=", RtxOptions::risLightSampleCount(),
       " | portals=", scene.getRayPortalManager().getRayPortalInfoSceneData().numActiveRayPortals,
       " portalDuplicatesHidden=", scene.getRayPortalManager().getDuplicatesHidden(),
-      " | bounces=", uint32_t(RtxOptions::pathMinBounces()), "-", uint32_t(RtxOptions::pathMaxBounces()),
-      " indirectMode=", int(RtxOptions::integrateIndirectMode()), " (0 IS,1 ReSTIR-GI,2 NRC,3 SHaRC)",
+      " | bounces=", uint32_t(RtxOptions::resolvedPathMinBounces()), "-", uint32_t(RtxOptions::resolvedPathMaxBounces()),
+      " indirectMode=", int(RtxOptions::resolvedIntegrateIndirectMode()), " (0 IS,1 ReSTIR-GI,2 NRC,3 SHaRC)",
+      " indirectFromCache=", RtxSharc::indirectFromCache() ? 1 : 0,
+      " ptPerformance=", PtPerformance::active() ? 1 : 0, " neeCache=", ctx.getCommonObjects()->metaNeeCache().isActive() ? 1 : 0,
+      " firstHit=", ctx.getCommonObjects()->metaRasterFirstHit().isActive() ? 1 : 0,
+      " firstHitAuto=", !PtPerformance::active() || PtPerformance::firstHit() != PtPerformanceFirstHit::Auto ? "-" : PtPerformance::firstHitRaster() ? "raster" : "trace",
+      " sparseRate=", f3(sparseRate),
+      " separateDenoisers=", RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately() ? 1 : 0,
+      " reducedDenoiser=", PtPerformance::reducesDenoiser() ? 1 : 0,
+      " indirectAlphaOpaqueFrom=", alphaOpaqueDistance < 0.0f ? std::string("-") : f2(alphaOpaqueDistance),
+      " cacheHit=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_CACHE_HITS], rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES]),
+      " cacheHitResolvable=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_CACHE_HITS], resolvableQueries),
+      " extraBounce=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_EXTRA_QUERIES], rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES]),
+      " extraCacheHit=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_EXTRA_HITS], rc[PT_PERFORMANCE_COUNTER_EXTRA_QUERIES]),
+      " missReject=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_MISS_REJECTED], rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES]),
+      " missClose=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_MISS_TOO_CLOSE], rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES]),
+      " missFootprint=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_MISS_FOOTPRINT], rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES]),
+      " missNoEntry=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_MISS_NO_ENTRY], rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES]),
+      " missUnfilled=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_MISS_UNFILLED], rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES]),
+      " sky=", pctOrDash(rc[PT_PERFORMANCE_COUNTER_SKY], rc[PT_PERFORMANCE_COUNTER_CACHE_QUERIES] + rc[PT_PERFORMANCE_COUNTER_SKY]),
+      " cacheUpdate=", ctx.getCommonObjects()->metaSharc().getUpdateTileSize(), "/",
+      ctx.getCommonObjects()->metaSharc().getUpdateInterval(),
+      " countedFrames=", ptPerformanceCounters.frames,
+      " indirectSkyMissesPerFrame=", ptPerformanceCounters.frames
+        ? f2(double(rc[PT_PERFORMANCE_COUNTER_INDIRECT_MISSES]) / double(ptPerformanceCounters.frames))
+        : std::string("-"),
+      " indirectHazeWeight=", f3(ctx.getCommonObjects()->metaNumos().indirectHazeWeight()),
+      " hazeFogDepth=", f3(ctx.getCommonObjects()->metaNumos().indirectHazeFogDepth()),
+      " splitQueryLeft=", splitQueryListed < 0.0f ? std::string("-") : f2(100.0 * splitQueryListed),
       " | render=", last.cpu.renderW, "x", last.cpu.renderH, " output=", last.cpu.outputW, "x", last.cpu.outputH,
       " upscaler=", int(RtxOptions::upscalerType()), " rayReconstruction=", RtxOptions::isRayReconstructionEnabled() ? 1 : 0,
       " dlssProfile=", int(RtxOptions::qualityDLSS()), " dlssNR=", last.cpu.dlssNr ? 1 : 0,
@@ -645,9 +1037,14 @@ namespace dxvk {
       const OpacityMicromapManager::ChurnStats churn = const_cast<OpacityMicromapManager*>(omm)->takeChurnStats();
       Logger::info(str::format("[OmmChurn] textureChangeRebakes=", churn.textureChangeRebakes,
         " (kept: slotReused=", churn.slotReusedSkips, " sameSize=", churn.sameExtentSkips, ")",
-        " lostRerequests=", churn.lostRerequests, " evictions=", churn.evictions,
+        " lostRerequests=", churn.lostRerequests, " (dropped while queued ", churn.droppedRerequests, ")",
+        " requestsDropped=", churn.requestsDropped, " bakesRestarted=", churn.bakesRestarted, " evictions=", churn.evictions,
         " (younger than minUsageFrameAge ", churn.evictedYoungerThan900, ")",
         " mergedInUseRefreshes=", churn.mergedTouches,
+        // The request filter's table: hashes waiting in it now against its cap, entries dropped as stale, and
+        // requests refused because it was full (with the table at the cap nothing new is ever baked).
+        " requestStats=", omm->getRequestStatisticsCount(), "/", OpacityMicromapOptions::BuildRequests::maxRequests(),
+        " (purged ", churn.requestStatsPurged, ", refusedAtCap ", churn.requestsRefusedAtCap, ")",
         " | rebakeOnTextureChange=", OpacityMicromapOptions::rebakeOnTextureChange() ? 1 : 0,
         " rerequestLost=", OpacityMicromapOptions::rerequestLostMicromaps() ? 1 : 0,
         " keepMergedInUse=", OpacityMicromapOptions::Cache::keepMergedBlasMicromapsInUse() ? 1 : 0,
@@ -657,6 +1054,7 @@ namespace dxvk {
         " foliageCullDiffuse=", RtxOptions::cullNonOpaqueOnDiffuseRays() ? 1 : 0,
         " foliageFastRayMode=", RtxOptions::fastRayMode()));
       omm->logCacheCensus();
+      const_cast<OpacityMicromapManager*>(omm)->logCoverage(ommCoverage);
     }
     D3d9Alpha::logStats(omm);
   }
@@ -689,7 +1087,8 @@ namespace dxvk {
     // BLAS layouts, so their sum moves with traversal cost.
     bool isTraceStage(const char* label) {
       return startsWith(label, "GBuffer") || startsWith(label, "DirectIntegration") ||
-             std::strcmp(label, "IndirectIntegration") == 0 || std::strcmp(label, "ReSTIRGI") == 0 ||
+             std::strcmp(label, "IndirectIntegration") == 0 || std::strcmp(label, "IndirectCachePass") == 0 ||
+             std::strcmp(label, "ReSTIRGI") == 0 ||
              std::strcmp(label, "RTXDI") == 0 || std::strcmp(label, "NEECache") == 0;
     }
   }

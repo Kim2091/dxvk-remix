@@ -381,6 +381,16 @@ RAB_Surface RAB_GetGBufferSurface(ivec2 pixel, bool previousFrame)
   surface.opaqueSurfaceMaterialInteraction.opacity = 1.0;
   surface.opaqueSurfaceMaterialInteraction.baseReflectivity = PrimaryBaseReflectivity[pixel].rgb;
   surface.opaqueSurfaceMaterialInteraction.emissiveRadiance = 0.0;
+  // The target function may be approximate: Lambert for OpenPBR materials.
+  surface.opaqueSurfaceMaterialInteraction.diffuseRoughness = 0.0;
+#if OPAQUE_MATERIAL_LAYERS
+  // No fuzz; the coat and the metal tint are set below from the material (Revision 2, decision 12).
+  surface.opaqueSurfaceMaterialInteraction.coatData0 = 0;
+  surface.opaqueSurfaceMaterialInteraction.coatData1 = 0;
+  surface.opaqueSurfaceMaterialInteraction.fuzzData = 0;
+  surface.opaqueSurfaceMaterialInteraction.metalTintData = 0;
+  surface.opaqueSurfaceMaterialInteraction.metalness = 0.0f;
+#endif
   
   calcRoughness(PrimaryPerceptualRoughness[pixel], 0.0,
     surface.opaqueSurfaceMaterialInteraction.isotropicRoughness,
@@ -390,6 +400,78 @@ RAB_Surface RAB_GetGBufferSurface(ivec2 pixel, bool previousFrame)
   uint16_t samplerIndex = 0;
 
   const uint subsurfaceMaterialIndex = getSubsurfaceMaterialIndex(surfaceMaterials[primarySurfaceIndex], samplerIndex);
+  // A material with OpenPBR inputs gets the energy-conserving BSDF in Opt-in too, as at creation, so the target sees
+  // the lobes final shading uses (thin-walled transmission's 1 - s on the diffuse reflection among them).
+  if (subsurfaceMaterialIndex != SURFACE_INDEX_INVALID &&
+      cb.opaqueMaterialArgs.energyConservingBsdfMode != ENERGY_CONSERVING_BSDF_MODE_LEGACY &&
+      (surfaceMaterialExtensions[subsurfaceMaterialIndex].data[0].x & SURFACE_MATERIAL_EXTENSION_FLAG_OPEN_PBR) != 0)
+  {
+    surface.opaqueSurfaceMaterialInteraction.flags |= OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR;
+  }
+#if OPAQUE_MATERIAL_LAYERS
+  // The target function includes the coat (Revision 2, decision 12) and the metal tint: their words come from the
+  // material's extension entry, as for the other G-buffer reads (gbuffer_helpers.slangh), with the same conditions as at creation.
+  bool hasMaterialCoat = false;
+  if (subsurfaceMaterialIndex != SURFACE_INDEX_INVALID &&
+      cb.opaqueMaterialArgs.energyConservingBsdfMode != ENERGY_CONSERVING_BSDF_MODE_LEGACY)
+  {
+    const uint extensionFlags = surfaceMaterialExtensions[subsurfaceMaterialIndex].data[0].x;
+    if ((extensionFlags & SURFACE_MATERIAL_EXTENSION_FLAG_OPEN_PBR) != 0 &&
+        (extensionFlags & SURFACE_MATERIAL_EXTENSION_FLAG_BSDF_ENTRY) != 0)
+    {
+      // The BSDF entry, at the extension index + 1.
+      const MemoryPolymorphicSurfaceMaterial bsdfEntry = surfaceMaterialExtensions[subsurfaceMaterialIndex + 1];
+      const uvec4 bsdfEntryWords = bsdfEntry.data[0];
+#ifdef HAS_LAYER_IMAGES
+      // PrimaryLayers holds the primary surface's texel, so it is read only where the primary surface is integrated.
+      // Where a PSR secondary is, the target uses the material's coat weight and no metal tint.
+      const bool primaryLayerTexel = geometryFlagsReadFromGBuffer(pixel, SharedFlags).primarySelectedIntegrationSurface;
+#endif
+      if ((bsdfEntryWords.x & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT) != 0)
+      {
+        hasMaterialCoat = true;
+        surface.opaqueSurfaceMaterialInteraction.flags |=
+          OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR | OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR_LAYERS;
+        surface.opaqueSurfaceMaterialInteraction.coatData0 = bsdfEntryWords.y;
+        surface.opaqueSurfaceMaterialInteraction.coatData1 = bsdfEntryWords.z;
+#ifdef HAS_LAYER_IMAGES
+        // The pixel's coat weight and roughness. Passes without the layer image use the material's.
+        if (primaryLayerTexel)
+        {
+          surface.opaqueSurfaceMaterialInteraction.coatData0 = opaqueCoatDataFromLayerTexel(bsdfEntryWords.y, PrimaryLayers[pixel].xy);
+        }
+#endif
+      }
+#ifdef HAS_LAYER_IMAGES
+      // The F82 metal tint, with the pixel's metalness from the layer image. Passes without the image leave it out.
+      if (primaryLayerTexel && (bsdfEntryWords.x & SURFACE_MATERIAL_BSDF_ENTRY_FLAG_METAL_TINT) != 0)
+      {
+        surface.opaqueSurfaceMaterialInteraction.flags |=
+          OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR | OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR_LAYERS;
+        surface.opaqueSurfaceMaterialInteraction.metalTintData = bsdfEntry.data[1].y;
+        surface.opaqueSurfaceMaterialInteraction.metalness = float(opaqueLayerTexelToMetalnessByte(PrimaryLayers[pixel])) / 255.0f;
+      }
+#endif
+    }
+  }
+#ifdef HAS_LAYER_IMAGES
+  // The water coat (documentation/Wetness.md, "Wetness as a coat"). While it is active every G-buffer surface writes its
+  // layer texel, 0 without layers, so a coat weight above 0 on a material without its own coat is water. The pass has
+  // no interaction flags, so the texel is the only signal.
+  if ((cb.wetnessCoat & WETNESS_COAT_FLAG_ACTIVE) != 0 && !hasMaterialCoat &&
+      geometryFlagsReadFromGBuffer(pixel, SharedFlags).primarySelectedIntegrationSurface)
+  {
+    const vec4 waterLayerTexel = PrimaryLayers[pixel];
+    if (waterLayerTexel.x > 0.0f)
+    {
+      surface.opaqueSurfaceMaterialInteraction.flags |=
+        OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR | OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR_LAYERS;
+      surface.opaqueSurfaceMaterialInteraction.coatData0 = opaqueCoatDataFromLayerTexel(BSDF_WATER_COAT_DATA0_COLOR, waterLayerTexel.xy);
+      surface.opaqueSurfaceMaterialInteraction.coatData1 = BSDF_WATER_COAT_DATA1;
+    }
+  }
+#endif
+#endif
   surface.opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction = subSurfaceMaterialReadHelper(SharedSubsurfaceData[pixel], SharedSubsurfaceDiffusionProfileData[pixel]);
 
   GeometryFlags geometryFlags = geometryFlagsReadFromGBuffer(pixel, SharedFlags);
@@ -680,9 +762,21 @@ MemoryPolymorphicLight RAB_GetMemoryPolymorphicLight(uint lightID, bool usePrevi
 {
   MemoryPolymorphicLight memoryPolymorphicLight;
   if (usePreviousLights)
+  {
     memoryPolymorphicLight = previousLights[lightID];
+
+    // Note: The previous frame's gobo texture indices are invalid after a texture cache reset, so the gobo is dropped.
+    if (!cb.lightGoboArgs.enablePreviousLightGobos && (memoryPolymorphicLight.data3.w & lightFlagGobo) != 0u)
+    {
+      memoryPolymorphicLight.data3.w &= ~lightFlagGobo;
+      // Note: Without the flag these bits are the near softening (sphereLightCreate), not a texture index.
+      memoryPolymorphicLight.data0.w &= 0xFFFFu;
+    }
+  }
   else
+  {
     memoryPolymorphicLight = lights[lightID];
+  }
 
   return memoryPolymorphicLight;
 }

@@ -44,12 +44,16 @@ namespace dxvk {
     enum class SlimLevel {
       Full = 0, // diffusion-profile SSS compiled in (255 regs on Blackwell)
       NoSss,    // INTEGRATE_DIRECT_SSS_PROFILE=0: no diffusion-profile SSS instance in this frame's TLAS (163 regs)
-      Lean,     // + INTEGRATE_DIRECT_LEAN_VISIBILITY=1: no translucent / thin-opaque shadow-ray hits possible
+      Lean,     // + INTEGRATE_DIRECT_LEAN_VISIBILITY=1: no shadow-ray hit that lets tinted light through (translucent, or
+                // thin-opaque without the thin-walled model)
       // Lean with the NEE cutout candidates read from the core material
       // record (VISIBILITY_CORE_MATERIAL): LeanCore applies only the TextureOps part of the legacy record (no surface with
       // other legacy state this frame), LeanLegacy the whole LegacySurface record.
       LeanCore,
       LeanLegacy,
+      // The same two with the POM self-shadow of the shaded surface (VISIBILITY_CORE_POM), for frames with POM.
+      LeanCorePom,
+      LeanLegacyPom,
     };
 
     explicit DxvkPathtracerIntegrateDirect(DxvkDevice* device);
@@ -69,7 +73,7 @@ namespace dxvk {
     Rc<DxvkShader> getComputeShader(const bool deferredNrcTrainingSetup, const SlimLevel slimLevel) const;
     static SlimLevel selectSlimLevel(const RtFrameFeatures& features);
     static const char* slimLevelToString(SlimLevel level);
-    // Lean -> LeanCore / LeanLegacy when the core forms apply this frame
+    // Lean -> LeanCore / LeanLegacy or their Pom forms when the core forms apply this frame
     // (coreTableValid / legacyTableValid: RaytraceArgs::coreMaterialTable / legacySurfaceTable are set).
     static SlimLevel selectCoreMaterialLevel(const RtFrameFeatures& features, const SlimLevel level, const bool coreTableValid,
                                              const bool legacyTableValid);

@@ -226,10 +226,14 @@ namespace dxvk {
 
     VkQueryPool queryPool = VK_NULL_HANDLE;
 
-    if (m_vkd->vkCreateQueryPool(m_vkd->device(), &info, nullptr, &queryPool)) {
-      Logger::err(str::format("DXVK: Failed to create query pool (", m_queryType, "; ", m_queryPoolSize, ")"));
+    // NV-DXVK start: Log the result of a failed query pool creation
+    VkResult result = m_vkd->vkCreateQueryPool(m_vkd->device(), &info, nullptr, &queryPool);
+
+    if (result != VK_SUCCESS) {
+      Logger::err(str::format("DXVK: Failed to create query pool (", m_queryType, "; ", m_queryPoolSize, "): ", result));
       return;
     }
+    // NV-DXVK end
 
     m_pools.push_back(queryPool);
 
@@ -330,22 +334,36 @@ namespace dxvk {
 
   void DxvkGpuQueryManager::writeTimestamp(
     const Rc<DxvkCommandList>&  cmd,
-    const Rc<DxvkGpuQuery>&     query) {
+    const Rc<DxvkGpuQuery>&     query,
+          DxvkCmdBuffer         cmdBuffer) {
     DxvkGpuQueryHandle handle = m_pool->allocQuery(query->type());
     
     query->begin(cmd);
     query->addQueryHandle(handle);
     query->end();
 
-    cmd->cmdResetQuery(
-      handle.queryPool,
-      handle.queryId,
-      handle.resetEvent);
-    
+    // NV-DXVK start: Skip recording when no query could be allocated
+    // A query without a handle reads back as available with zeroed data.
+    if (!handle.queryPool) {
+      return;
+    }
+    // NV-DXVK end
+
+    // The other resets run at the end of the init buffer, too late for a timestamp in it.
+    if (cmdBuffer == DxvkCmdBuffer::InitBuffer && handle.resetEvent == VK_NULL_HANDLE) {
+      cmd->cmdResetQueryPool(handle.queryPool, handle.queryId, 1);
+    } else {
+      cmd->cmdResetQuery(
+        handle.queryPool,
+        handle.queryId,
+        handle.resetEvent);
+    }
+
     cmd->cmdWriteTimestamp(
       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
       handle.queryPool,
-      handle.queryId);
+      handle.queryId,
+      cmdBuffer);
     
     cmd->trackResource<DxvkAccess::None>(query);
   }
@@ -380,6 +398,14 @@ namespace dxvk {
     const Rc<DxvkGpuQuery>&     query) {
     DxvkGpuQueryHandle handle = m_pool->allocQuery(query->type());
     
+    // NV-DXVK start: Skip recording when no query could be allocated
+    // The empty current handle makes endSingleQuery skip the matching end.
+    if (!handle.queryPool) {
+      query->addQueryHandle(handle);
+      return;
+    }
+    // NV-DXVK end
+
     cmd->cmdResetQuery(
       handle.queryPool,
       handle.queryId,
@@ -407,6 +433,12 @@ namespace dxvk {
     const Rc<DxvkGpuQuery>&     query) {
     DxvkGpuQueryHandle handle = query->handle();
     
+    // NV-DXVK start: Skip recording when no query could be allocated
+    if (!handle.queryPool) {
+      return;
+    }
+    // NV-DXVK end
+
     if (query->isIndexed()) {
       cmd->cmdEndQueryIndexed(
         handle.queryPool,

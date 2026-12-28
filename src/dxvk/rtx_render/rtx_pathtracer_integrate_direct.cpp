@@ -40,6 +40,8 @@
 #include <rtx_shaders/integrate_direct_split_trace_lean_rayquery.h>
 #include <rtx_shaders/integrate_direct_split_trace_lean_core_rayquery.h>
 #include <rtx_shaders/integrate_direct_split_trace_lean_legacy_rayquery.h>
+#include <rtx_shaders/integrate_direct_split_trace_lean_core_pom_rayquery.h>
+#include <rtx_shaders/integrate_direct_split_trace_lean_legacy_pom_rayquery.h>
 #include "rtx_fork_light_bvh.h"
 #include "rtx_fork_frame_features.h"
 #include "rtx_fork_variant_tables.h"
@@ -92,6 +94,9 @@ namespace dxvk {
         TEXTURE2D(INTEGRATE_DIRECT_BINDING_SECONDARY_WORLD_SHADING_NORMAL_INPUT)
         TEXTURE2D(INTEGRATE_DIRECT_BINDING_SECONDARY_PERCEPTUAL_ROUGHNESS_INPUT)
         TEXTURE2D(INTEGRATE_DIRECT_BINDING_SECONDARY_ALBEDO_INPUT)
+        TEXTURE2D(INTEGRATE_DIRECT_BINDING_PRIMARY_LAYERS_INPUT)
+        TEXTURE2D(INTEGRATE_DIRECT_BINDING_SECONDARY_LAYERS_INPUT)
+        TEXTURE2D(INTEGRATE_DIRECT_BINDING_SECONDARY_LAYER_SURFACE_INPUT)
         TEXTURE2D(INTEGRATE_DIRECT_BINDING_SECONDARY_VIEW_DIRECTION_INPUT)
         TEXTURE2D(INTEGRATE_DIRECT_BINDING_SECONDARY_CONE_RADIUS_INPUT)
         TEXTURE2D(INTEGRATE_DIRECT_BINDING_SECONDARY_WORLD_POSITION_WORLD_TRIANGLE_NORMAL_INPUT)
@@ -162,11 +167,13 @@ namespace dxvk {
     constexpr uint32_t kDirKeyRequired = kDirKeyNotValidating;
     constexpr uint32_t kDirKeyCore = kDirKeyRequired | kDirKeyCoreTable | kDirKeyNoDebugView;
     constexpr uint32_t kDirRemovesLean =
-      RtFrameFeatures::kSceneSssTlas | RtFrameFeatures::kSceneTranslucentDynamic | RtFrameFeatures::kSceneThinOpaque;
-    // VISIBILITY_CORE_MATERIAL: no POM code, no eye override, and the legacy record's ray portal / raytraced-render-target
-    // materials are not decoded.
-    constexpr uint32_t kDirRemovesCoreExclusions = RtFrameFeatures::kScenePom | RtFrameFeatures::kSceneEye |
-      RtFrameFeatures::kScenePortalMaterial | RtFrameFeatures::kSceneRaytracedRenderTarget;
+      RtFrameFeatures::kSceneSssTlas | RtFrameFeatures::kSceneTranslucentDynamic | RtFrameFeatures::kSceneThinOpaqueSeeThrough;
+    // VISIBILITY_CORE_MATERIAL: no eye override, and the legacy record's ray portal / raytraced-render-target materials are
+    // not decoded.
+    constexpr uint32_t kDirRemovesCorePomExclusions = RtFrameFeatures::kSceneEye | RtFrameFeatures::kScenePortalMaterial |
+      RtFrameFeatures::kSceneRaytracedRenderTarget;
+    // Without VISIBILITY_CORE_POM also no POM code.
+    constexpr uint32_t kDirRemovesCoreExclusions = kDirRemovesCorePomExclusions | RtFrameFeatures::kScenePom;
 
     // Order: within each family the slimmest form first, so the first match is the form the selectors pick.
     const VariantTableEntry kDirectVariantEntries[] = {
@@ -174,14 +181,22 @@ namespace dxvk {
       { "LeanCore", kDirKeyCore | kDirKeyLegacyTable | kDirKeyTranslucentShadows, kDirKeyCore | kDirKeyLegacyTable,
         kDirRemovesLean | kDirRemovesCoreExclusions | RtFrameFeatures::kSceneLegacySurface, (int32_t) DirectSlimLevel::LeanCore },
       // Without a legacy table no surface may need it.
-      { "LeanCore(noRecord)", kDirKeyCore | kDirKeyTranslucentShadows, kDirKeyCore,
+      { "LeanCore(noRecord)", kDirKeyCore | kDirKeyLegacyTable | kDirKeyTranslucentShadows, kDirKeyCore,
         kDirRemovesLean | kDirRemovesCoreExclusions | RtFrameFeatures::kSceneLegacySurface | RtFrameFeatures::kSceneTextureOps,
         (int32_t) DirectSlimLevel::LeanCore },
+      // VISIBILITY_CORE_POM: LeanCore with the POM self-shadow of the shaded surface.
+      { "LeanCorePom", kDirKeyCore | kDirKeyLegacyTable | kDirKeyTranslucentShadows, kDirKeyCore | kDirKeyLegacyTable,
+        kDirRemovesLean | kDirRemovesCorePomExclusions | RtFrameFeatures::kSceneLegacySurface, (int32_t) DirectSlimLevel::LeanCorePom },
+      { "LeanCorePom(noRecord)", kDirKeyCore | kDirKeyLegacyTable | kDirKeyTranslucentShadows, kDirKeyCore,
+        kDirRemovesLean | kDirRemovesCorePomExclusions | RtFrameFeatures::kSceneLegacySurface | RtFrameFeatures::kSceneTextureOps,
+        (int32_t) DirectSlimLevel::LeanCorePom },
       // SURFACE_LEGACY_MODULE=1: the whole legacy record.
       { "LeanLegacy", kDirKeyCore | kDirKeyLegacyTable | kDirKeyTranslucentShadows, kDirKeyCore | kDirKeyLegacyTable,
         kDirRemovesLean | kDirRemovesCoreExclusions, (int32_t) DirectSlimLevel::LeanLegacy },
+      { "LeanLegacyPom", kDirKeyCore | kDirKeyLegacyTable | kDirKeyTranslucentShadows, kDirKeyCore | kDirKeyLegacyTable,
+        kDirRemovesLean | kDirRemovesCorePomExclusions, (int32_t) DirectSlimLevel::LeanLegacyPom },
       // INTEGRATE_DIRECT_SSS_PROFILE=0 + INTEGRATE_DIRECT_LEAN_VISIBILITY=1: no diffusion-profile instance, no translucent
-      // or thin-opaque shadow-ray hit.
+      // shadow-ray hit, no thin-opaque hit outside the thin-walled model.
       { "Lean", kDirKeyRequired | kDirKeyTranslucentShadows, kDirKeyRequired, kDirRemovesLean, (int32_t) DirectSlimLevel::Lean },
       // INTEGRATE_DIRECT_SSS_PROFILE=0: every diffusion-profile instance is in the SSS TLAS.
       { "NoSss", kDirKeyRequired, kDirKeyRequired, RtFrameFeatures::kSceneSssTlas, (int32_t) DirectSlimLevel::NoSss },
@@ -237,21 +252,25 @@ namespace dxvk {
       getSplitTraceShader(SlimLevel::Lean);
       getSplitTraceShader(SlimLevel::LeanCore);
       getSplitTraceShader(SlimLevel::LeanLegacy);
+      getSplitTraceShader(SlimLevel::LeanCorePom);
+      getSplitTraceShader(SlimLevel::LeanLegacyPom);
     } else {
       // Note: The getter for OMM enabled also checks if OMMs are supported, so we do not need to check for that manually.
       const bool ommEnabled = RtxOptions::getEnableOpacityMicromap();
       const bool deferredNrcTrainingSetup = SparseRendering::isEnabledByOptions() &&
-        RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache;
+        RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache;
 
       switch (RtxOptions::renderPassIntegrateDirectRaytraceMode()) {
       case RaytraceMode::RayQuery:
         prewarmLevel(deferredNrcTrainingSetup, SlimLevel::Full);
         // Which slim level a frame takes depends on the scene, so warm all of them, the core forms included (which
-        // one a frame takes depends on its legacy state).
+        // one a frame takes depends on its legacy state and on POM).
         prewarmLevel(deferredNrcTrainingSetup, SlimLevel::NoSss);
         prewarmLevel(deferredNrcTrainingSetup, SlimLevel::Lean);
         prewarmLevel(deferredNrcTrainingSetup, SlimLevel::LeanCore);
         prewarmLevel(deferredNrcTrainingSetup, SlimLevel::LeanLegacy);
+        prewarmLevel(deferredNrcTrainingSetup, SlimLevel::LeanCorePom);
+        prewarmLevel(deferredNrcTrainingSetup, SlimLevel::LeanLegacyPom);
         // Every variant table entry of the configured mode key plus Full. These are the kernels above today, and the
         // loop follows the table when entries are added.
         {
@@ -316,6 +335,9 @@ namespace dxvk {
     ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_SECONDARY_WORLD_SHADING_NORMAL_INPUT, rtOutput.m_secondaryWorldShadingNormal.view, nullptr);
     ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_SECONDARY_PERCEPTUAL_ROUGHNESS_INPUT, rtOutput.m_secondaryPerceptualRoughness.view(Resources::AccessType::Read), nullptr);
     ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_SECONDARY_ALBEDO_INPUT, rtOutput.m_secondaryAlbedo.view, nullptr);
+    ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_PRIMARY_LAYERS_INPUT, rtOutput.m_primaryLayers.isValid() ? rtOutput.m_primaryLayers.view : nullptr, nullptr);
+    ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_SECONDARY_LAYERS_INPUT, rtOutput.m_secondaryLayers.isValid() ? rtOutput.m_secondaryLayers.view : nullptr, nullptr);
+    ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_SECONDARY_LAYER_SURFACE_INPUT, rtOutput.m_secondaryLayerSurface.isValid() ? rtOutput.m_secondaryLayerSurface.view : nullptr, nullptr);
     ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_SECONDARY_VIEW_DIRECTION_INPUT, rtOutput.m_secondaryViewDirection.view(Resources::AccessType::Read), nullptr);
     ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_SECONDARY_CONE_RADIUS_INPUT, rtOutput.m_secondaryConeRadius.view(Resources::AccessType::Read), nullptr);
     ctx->bindResourceView(INTEGRATE_DIRECT_BINDING_SECONDARY_WORLD_POSITION_WORLD_TRIANGLE_NORMAL_INPUT, rtOutput.m_secondaryWorldPositionWorldTriangleNormal.view(Resources::AccessType::Read), nullptr);
@@ -443,11 +465,11 @@ namespace dxvk {
     }
 
     // Translucent hits on the NEE ray: through OBJECT_MASK_TRANSLUCENT (the option) or a translucent view-model /
-    // player-model instance (dynamic mask bits). Thin-opaque hits: only while such a material exists (sticky) or is bound
-    // to a live instance (rtx.frameFeatures.liveMaterialCounts).
+    // player-model instance (dynamic mask bits). Thin-opaque hits let light through only outside the thin-walled model
+    // (kSceneThinOpaqueSeeThrough). A thin-walled hit counts by its opacity, which the Lean levels compute for every hit.
     const bool translucentHitPossible = features.hasMode(RtFrameFeatures::kModeDirectTranslucentShadows) ||
       features.has(RtFrameFeatures::kSceneTranslucentDynamic);
-    if (translucentHitPossible || features.has(RtFrameFeatures::kSceneThinOpaque)) {
+    if (translucentHitPossible || features.has(RtFrameFeatures::kSceneThinOpaqueSeeThrough)) {
       return SlimLevel::NoSss;
     }
 
@@ -461,6 +483,8 @@ namespace dxvk {
     case SlimLevel::Lean: return "Lean";
     case SlimLevel::LeanCore: return "LeanCore";
     case SlimLevel::LeanLegacy: return "LeanLegacy";
+    case SlimLevel::LeanCorePom: return "LeanCorePom";
+    case SlimLevel::LeanLegacyPom: return "LeanLegacyPom";
     }
     return "?";
   }
@@ -473,16 +497,19 @@ namespace dxvk {
         features.hasMode(RtFrameFeatures::kModeDebugView)) {
       return level;
     }
-    // POM moves texture coordinates, an eye overrides the opacity, and ray portal and raytraced-render-target materials
-    // keep the legacy material path.
-    if (features.has(RtFrameFeatures::kScenePom) || features.has(RtFrameFeatures::kSceneEye) ||
-        features.has(RtFrameFeatures::kScenePortalMaterial) || features.has(RtFrameFeatures::kSceneRaytracedRenderTarget)) {
+    // An eye overrides the opacity, and ray portal and raytraced-render-target materials keep the legacy material path.
+    if (features.has(RtFrameFeatures::kSceneEye) || features.has(RtFrameFeatures::kScenePortalMaterial) ||
+        features.has(RtFrameFeatures::kSceneRaytracedRenderTarget)) {
       return level;
     }
     const bool legacySurface = features.has(RtFrameFeatures::kSceneLegacySurface);
     const bool needsRecord = legacySurface || features.has(RtFrameFeatures::kSceneTextureOps);
     if (needsRecord && !legacyTableValid) {
       return level;
+    }
+    // The shaded surface's POM self-shadow is in the Pom forms only.
+    if (features.has(RtFrameFeatures::kScenePom)) {
+      return legacySurface ? SlimLevel::LeanLegacyPom : SlimLevel::LeanCorePom;
     }
     return legacySurface ? SlimLevel::LeanLegacy : SlimLevel::LeanCore;
   }
@@ -532,12 +559,12 @@ namespace dxvk {
 
   void DxvkPathtracerIntegrateDirect::runVariantTableSelfCheck(VariantTableSelfCheckResult& result) {
     // Every combination of the scene bits the direct selectors read (bits 0-8 without billboardDynamic
-    // and unorderedEmpty, which neither side reads; the bits the core forms read: raytraced render target, legacy
+    // and unorderedEmpty, which neither side reads, and with thinOpaqueSeeThrough for thinOpaque; the bits the core forms read: raytraced render target, legacy
     // surface, eye, texture ops), the mode bits either side reads and the two table inputs, at the current option values.
     // 2^11 x 2^4 masks.
     const uint32_t sceneBits[] = {
       RtFrameFeatures::kSceneThinFilm, RtFrameFeatures::kScenePortalsActive, RtFrameFeatures::kScenePortalMaterial,
-      RtFrameFeatures::kSceneThinOpaque, RtFrameFeatures::kSceneSssTlas, RtFrameFeatures::kScenePom,
+      RtFrameFeatures::kSceneThinOpaqueSeeThrough, RtFrameFeatures::kSceneSssTlas, RtFrameFeatures::kScenePom,
       RtFrameFeatures::kSceneTranslucentDynamic,
       RtFrameFeatures::kSceneRaytracedRenderTarget, RtFrameFeatures::kSceneLegacySurface, RtFrameFeatures::kSceneEye,
       RtFrameFeatures::kSceneTextureOps,
@@ -606,7 +633,8 @@ namespace dxvk {
   }
 
   bool DxvkPathtracerIntegrateDirect::isSplitLevel(const SlimLevel level) {
-    return level == SlimLevel::Lean || level == SlimLevel::LeanCore || level == SlimLevel::LeanLegacy;
+    return level == SlimLevel::Lean || level == SlimLevel::LeanCore || level == SlimLevel::LeanLegacy ||
+           level == SlimLevel::LeanCorePom || level == SlimLevel::LeanLegacyPom;
   }
 
   void DxvkPathtracerIntegrateDirect::prewarmLevel(const bool deferredNrcTrainingSetup, const SlimLevel level) const {
@@ -640,20 +668,24 @@ namespace dxvk {
   }
 
   Rc<DxvkShader> DxvkPathtracerIntegrateDirect::getSplitShadeShader(const bool dedicatedSun) const {
-    // The shade kernel traces nothing, so one serves Lean, LeanCore and LeanLegacy.
+    // The shade kernel traces nothing, so one serves every Lean level.
     return dedicatedSun
       ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateDirectSplitShader, integrate_direct_split_shade_sun_lean_rayquery)
       : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateDirectSplitShader, integrate_direct_split_shade_lean_rayquery);
   }
 
   Rc<DxvkShader> DxvkPathtracerIntegrateDirect::getSplitTraceShader(const SlimLevel slimLevel) const {
-    // The trace kernel carries the level's visibility form (old record, core, core + legacy). Any dedicated sun sample is
-    // in the record.
+    // The trace kernel carries the level's visibility form (old record, core, core + legacy, and the latter two
+    // with the POM self-shadow). Any dedicated sun sample is in the record.
     switch (slimLevel) {
     case SlimLevel::LeanCore:
       return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateDirectSplitShader, integrate_direct_split_trace_lean_core_rayquery);
     case SlimLevel::LeanLegacy:
       return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateDirectSplitShader, integrate_direct_split_trace_lean_legacy_rayquery);
+    case SlimLevel::LeanCorePom:
+      return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateDirectSplitShader, integrate_direct_split_trace_lean_core_pom_rayquery);
+    case SlimLevel::LeanLegacyPom:
+      return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateDirectSplitShader, integrate_direct_split_trace_lean_legacy_pom_rayquery);
     default:
       return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, IntegrateDirectSplitShader, integrate_direct_split_trace_lean_rayquery);
     }

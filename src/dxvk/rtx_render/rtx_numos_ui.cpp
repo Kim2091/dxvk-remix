@@ -1,6 +1,7 @@
 #include "rtx_numos_ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cfloat>
 #include <climits>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "imgui/imgui.h"
@@ -41,6 +43,25 @@ namespace dxvk {
     const NumosWeather::Preset* g_weatherPreset = nullptr;
     const numos::Settings* g_shownSettings = nullptr;
     const numos::FrameOutputs* g_numosOutputs = nullptr;  // this frame's, or null while NUMOS is off
+    const RtxNumos* g_numos = nullptr;
+
+    RemixGui::ComboWithKey<IndirectHaze> g_indirectHazeCombo {
+      "Fog in Bounced Sky Light###rtx.skyProvider.indirectHaze",
+      RemixGui::ComboWithKey<IndirectHaze>::ComboEntries { {
+        { IndirectHaze::Off, "Off" },
+        { IndirectHaze::Automatic, "Only in thicker fog" },
+        { IndirectHaze::Full, "Always" },
+      } }
+    };
+
+    RemixGui::ComboWithKey<UpscalerSkyMask> g_upscalerSkyMaskCombo {
+      "Sky Without Upscaler History###rtx.numos.upscalerSkyMask",
+      RemixGui::ComboWithKey<UpscalerSkyMask>::ComboEntries { {
+        { UpscalerSkyMask::Off, "Off" },
+        { UpscalerSkyMask::Everywhere, "Sky and air in every pixel" },
+        { UpscalerSkyMask::OpenSky, "Only open sky" },
+      } }
+    };
 
     // Opens the Weather Presets window (defined with the window below).
     void openPresetWindow();
@@ -50,6 +71,7 @@ namespace dxvk {
       g_weatherPreset = weather.find(weather.activePreset());
       g_shownSettings = &weather.current();
       g_numosOutputs = ctx->getCommonObjects()->metaNumos().outputs();
+      g_numos = &ctx->getCommonObjects()->metaNumos();
     }
 
     // ------------------------------------------------------------------------------------------
@@ -284,6 +306,15 @@ namespace dxvk {
       return overriddenByWeather(*e) ? shownValue<bool>(*e) : e->boolOption->get();
     }
 
+    int intValue(const char* key) {
+      const std::string full = std::string(kKeyPrefix) + key;
+      const NumosSettings::Entry* e = NumosSettings::find(full.c_str());
+      if (e == nullptr || e->intOption == nullptr) {
+        return 0;
+      }
+      return overriddenByWeather(*e) ? shownValue<int32_t>(*e) : e->intOption->get();
+    }
+
     float floatValue(const char* key) {
       const std::string full = std::string(kKeyPrefix) + key;
       const NumosSettings::Entry* e = NumosSettings::find(full.c_str());
@@ -347,6 +378,7 @@ namespace dxvk {
         setting("atmosphereThickness", "Atmosphere Thickness", 1.0f, 10.0f, 500.0f, "%.0f km");
         setting("mieAnisotropy", "Mie Anisotropy", 0.01f, -1.0f, 1.0f, "%.2f");
         colour("sunIlluminance", "Sun Illuminance");
+        colour("sunGroundColor", "Sunlight on the Ground");
         setting("rayleighScattering", "Air Scattering", 0.0005f, 0.0f, 0.1f, "%.4f /km");
         setting("mieScattering", "Dust Scattering", 0.0005f, 0.0f, 0.05f, "%.4f /km");
         setting("mieAbsorption", "Dust Absorption", 0.0005f, 0.0f, 0.05f, "%.4f /km");
@@ -377,17 +409,32 @@ namespace dxvk {
       }
       setting("cloudSecondaryLutEnable", "Fast Cloud Reflections");
       {
-        static const int values[] = { 0, 1, 2, 3 };
-        static const char* names[] = { "Auto", "Full", "Quarter", "Sixteenth" };
-        choice("cloudMarchRate", "March Rate", values, names, 4);
+        static const int values[] = { 0, 1, 4, 2, 3 };
+        static const char* names[] = { "Auto", "Full", "Half", "Quarter", "Sixteenth" };
+        choice("cloudMarchRate", "March Rate", values, names, 5);
         const uint32_t stride = g_numosOutputs ? g_numosOutputs->cloudMarchStride : 0u;
-        ImGui::TextDisabled("In use: %s", stride >= 4u ? "Sixteenth (4x4)" : stride == 2u ? "Quarter (2x2)"
-                                          : stride == 1u ? "Full" : "-");
+        const bool half = g_numosOutputs && g_numosOutputs->cloudMarchHalf;
+        ImGui::TextDisabled("In use: %s", half ? "Half (every other pixel)" : stride >= 4u ? "Sixteenth (4x4)"
+                                          : stride == 2u ? "Quarter (2x2)" : stride == 1u ? "Full" : "-");
         RemixGui::SetTooltipToLastWidgetOnHover("Auto marches sparsely only where it cannot show: native or DLSS Quality-like "
                                                 "upscaling with at least 720 render lines get the quarter march, coarser "
-                                                "upscaling the full rate (submodules/numos/docs/cloud-temporal-filter.md).");
+                                                "upscaling the full rate (submodules/numos/docs/cloud-temporal-filter.md). "
+                                                "Half traces every other pixel each frame: about half the cost of Full, "
+                                                "a little coarser while the camera turns.");
+        ImGui::BeginDisabled(intValue("cloudMarchRate") != 0);
+        setting("cloudMarchHalfAuto", "Auto Uses Half Rate With Coarse Upscaling");
+        ImGui::EndDisabled();
       }
       setting("cloudTemporalHistoryWeight", "Temporal History", 0.005f, 0.0f, 0.98f, "%.3f");
+      {
+        static const int values[] = { 0, 2, 1, 3 };
+        static const char* names[] = { "One Pass", "Split", "Split, Cross-Tile", "Split, Cross-Tile, Full Precision" };
+        choice("cloudQuarterMarchSchedule", "Quarter March Schedule", values, names, 4);
+      }
+      setting("cloudEmptyPixelSkip", "Skip Empty Pixels");
+      setting("cloudSkipUnseenTiles", "Skip Areas Where No Cloud Can Show");
+      setting("cloudMarchRayBudgetMillions", "March Ray Budget (Millions)", 0.05f, 0.0f, 8.0f, "%.2f");
+      setting("cloudMarchEarlyExit", "Early Exit in Thick Cloud");
       setting("cloudTemporalStillSamples", "Still History (samples)", 0.5f, 1.0f, 1024.0f);
       setting("cloudSpatialDenoise", "Spatial Denoise", 0.01f, 0.0f, 1.0f, "%.2f");
       setting("cloudHistoryDepthTolerance", "Screen Reuse Depth Tolerance", 0.005f, 0.0f, 1.0f, "%.3f");
@@ -396,6 +443,7 @@ namespace dxvk {
         static const char* names[] = { "Every frame", "Half per frame", "Quarter per frame" };
         choice("cloudSecondaryLutInterleaveMode", "Cloud Reflection Interleave", values, names, 3);
       }
+      setting("cloudSecondaryLutDriftInterleave", "Keep the Interleave in Slow Weather Changes");
       {
         static const int values[] = { 0, 2 };
         static const char* names[] = { "Off", "Always" };
@@ -408,6 +456,7 @@ namespace dxvk {
       setting("nubis3AdaptiveStepKm", "Adaptive Step Floor", 0.001f, 0.0f, 0.2f, "%.3f km");
       setting("nvdfStepScale", "SDF Step Scale", 0.01f, 0.1f, 2.0f, "%.2f");
       setting("cloudLightingLodThreshold", "Lighting LOD", 0.002f, 0.0f, 0.25f, "%.3f");
+      setting("cloudLightingLodByDistance", "Lighting LOD by Distance");
       setting("nubis3JitterAnimateKm", "Jitter Animation Distance", 1.0f, 0.0f, 1.0e9f, "%.0f km");
       setting("cloudVoxelGridRebakeGranularityKm", "Lighting Grid Re-bake Step", 0.01f, 0.0f, 10.0f, "%.2f km");
       if (ImGui::TreeNode("Profiling")) {
@@ -516,6 +565,10 @@ namespace dxvk {
         RemixGui::SetTooltipToLastWidgetOnHover("The cloud opacity from which a pixel takes the clouds' motion vectors and depth. "
                                                 "The debug view \"Cloud Motion Vector Mask\" shows where they apply.");
         ImGui::EndDisabled();
+        g_upscalerSkyMaskCombo.getKey(&RtxNumos::upscalerSkyMaskObject());
+        RemixGui::SetTooltipToLastWidgetOnHover("Where the upscaler takes only the current frame's colour, because sky, clouds and "
+                                                "air move on their own. In every pixel it also reaches the leaves around gaps to the "
+                                                "sky, which then look like flat grey squares. Only open sky leaves them alone.");
         ImGui::TreePop();
       }
 
@@ -533,6 +586,35 @@ namespace dxvk {
         setting("cloudLayer2FollowCamera", "Layer 2 Follows Camera");
         setting("cloudLayer2CameraOffsetMeters", "Layer 2 Camera Offset", 1.0f, -10000.0f, 10000.0f, "%.0f m");
         setting("cloudLayer2NoiseSeed", "Layer 2 Noise Seed", 1.0f, 0.0f, 100000.0f, "%.0f");
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+      }
+
+      if (ImGui::TreeNode("Thin broken clouds")) {
+        setting("cloudAltocumulusEnable", "Enable Thin Broken Clouds");
+        ImGui::BeginDisabled(!boolValue("cloudAltocumulusEnable"));
+        setting("cloudAltocumulusBaseHeightMeters", "Thin Cloud Altitude", 50.0f, 0.0f, 20000.0f, "%.0f m");
+        setting("cloudAltocumulusCoverageMean", "Thin Cloud Coverage", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("cloudAltocumulusOpticalDepth", "Thin Cloud Thickness", 0.01f, 0.0f, 5.0f, "%.2f");
+        setting("cloudAltocumulusCellSizeMeters", "Size Of One Cloudlet", 10.0f, 20.0f, 5000.0f, "%.0f m");
+        setting("cloudAltocumulusRippleAmount", "Ripples", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("cloudAltocumulusRippleDirection", "Ripple Direction", 1.0f, 0.0f, 360.0f, "%.0f deg");
+        setting("cloudAltocumulusWindScale", "Thin Cloud Wind Scale", 0.05f, 0.0f, 10.0f, "%.2f");
+        setting("cloudAltocumulusNoiseSeed", "Thin Cloud Noise Seed", 1.0f, 0.0f, 100000.0f, "%.0f");
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+      }
+
+      if (ImGui::TreeNode("Cirrus")) {
+        setting("cloudCirrusEnable", "Enable Cirrus");
+        ImGui::BeginDisabled(!boolValue("cloudCirrusEnable"));
+        setting("cloudCirrusBaseHeightMeters", "Cirrus Altitude", 50.0f, 0.0f, 20000.0f, "%.0f m");
+        setting("cloudCirrusCoverageMean", "Cirrus Coverage", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("cloudCirrusOpticalDepth", "Cirrus Optical Depth", 0.01f, 0.0f, 3.0f, "%.2f");
+        setting("cloudCirrusStreakDirection", "Streak Direction", 1.0f, 0.0f, 360.0f, "%.0f deg");
+        setting("cloudCirrusWindScale", "Cirrus Wind Scale", 0.05f, 0.0f, 10.0f, "%.2f");
+        setting("cloudCirrusHaloStrength", "22 Degree Halo", 0.05f, 0.0f, 4.0f, "%.2f");
+        setting("cloudCirrusNoiseSeed", "Cirrus Noise Seed", 1.0f, 0.0f, 100000.0f, "%.0f");
         ImGui::EndDisabled();
         ImGui::TreePop();
       }
@@ -558,18 +640,307 @@ namespace dxvk {
       RemixGui::SetTooltipToLastWidgetOnHover("The game's measured scale, configured in Setup.");
       setting("hazeWorldScale", "Haze World Scale", 0.005f, 0.01f, 10.0f, "%.3f");
 
+      if (ImGui::TreeNode("Haze renderer")) {
+        {
+          static const int values[] = { 0, 1, 2 };
+          static const char* names[] = { "Legacy", "V3", "Reference" };
+          choice("hazeMode", "Haze Renderer", values, names, 3);
+        }
+        ImGui::BeginDisabled(intValue("hazeMode") == 0);
+        setting("hazeGroundFromCamera", "Ground From Eye Height");
+        setting("hazeEyeHeightWorldUnits", "Eye Height", 1.0f, 0.0f, 10000.0f, "%.0f units");
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(intValue("hazeMode") != 1);
+        setting("hazeGlowTileMaxCount", "Lamp Glow Lights Per Tile", 1.0f, 0.0f, 64.0f);
+        setting("hazeGlowWindowFroxels", "Lamp Glow Reach", 0.05f, 1.5f, 8.0f, "%.2f froxels");
+        setting("hazeNearJitter", "Smooth Haze Grid Edges", 0.01f, 0.0f, 0.5f, "%.2f froxels");
+        setting("aerialPerspectiveUpsampleDepthTolerance", "Outline Depth Tolerance", 0.005f, 0.0f, 1.0f, "%.3f");
+        setting("hazeSunPhasePerPixel", "Smooth Sun Glow Per Pixel");
+        setting("hazeFogLightTable", "Look Up the Fog's Sky Light (Faster)");
+        ImGui::BeginDisabled(!boolValue("hazeFogLightTable"));
+        setting("hazeFogLightTableCheck", "Log Look-Up Differences (Testing)");
+        ImGui::EndDisabled();
+        setting("hazeCloudFogShortcut", "Cloud Fog Shortcut (Faster)");
+        setting("hazeSkyFogLut", "Sky Fog Lookup Table (Faster)");
+        ImGui::BeginDisabled(!boolValue("hazeSkyFogLut"));
+        setting("hazeSkyFogLutSize", "Sky Fog Lookup Table Size", 16.0f, 16.0f, 2048.0f);
+        setting("hazeSkyFogLutCheck", "Log Sky Fog Lookup Differences (Testing)");
+        ImGui::EndDisabled();
+        {
+          static const int values[] = { 1, 2 };
+          static const char* names[] = { "Every frame", "Every other frame (faster, softer in motion)" };
+          choice("hazeLitMediumInterval", "Light Half the Haze Slices per Frame", values, names, 2);
+        }
+        ImGui::EndDisabled();
+        {
+          static const int values[] = { 1, 2, 3, 4 };
+          static const char* names[] = { "Every frame", "Over 2 frames", "Over 3 frames", "Over 4 frames" };
+          choice("aerialPerspectiveFarLutInterval", "Distant Air Light Updated", values, names, 4);
+        }
+        ImGui::BeginDisabled(intValue("hazeMode") == 0);
+        setting("hazeFogOctaves", "Fog Scattering Orders", 1.0f, 1.0f, 4.0f);
+        setting("hazeFogOctaveScatter", "Order Strength", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("hazeFogOctaveExtinction", "Order Fog Depth", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("hazeFogOctaveAnisotropy", "Order Forward Scattering", 0.01f, 0.0f, 1.0f, "%.2f");
+        setting("hazeFogDiffusion", "Fog Diffusion", 0.01f, 0.0f, 4.0f, "%.2f");
+        setting("fogDropletSizeMicrons", "Fog Droplet Size", 0.1f, 0.0f, 50.0f, "%.1f um");
+        if (ImGui::TreeNode("Rolling fog")) {
+          setting("hazeRollTurbulence", "Turbulence", 0.01f, 0.0f, 1.0f, "%.2f");
+          setting("hazeRollWispGaps", "Wisp Gaps", 0.01f, 0.0f, 1.0f, "%.2f");
+          setting("hazeRollPatchiness", "Patchiness", 0.01f, 0.0f, 1.0f, "%.2f");
+          setting("hazeRollFeatureMeters", "Feature Size", 0.5f, 0.0f, 1000.0f, "%.1f m");
+          ImGui::TextDisabled("Feature Size 0 sizes the wisps from the fog's visibility. Other values are at least 1 m.");
+          setting("hazeRollWindSpeed", "Wind Speed", 0.05f, 0.0f, 50.0f, "%.1f m/s");
+          setting("hazeRollWindDirection", "Wind Direction", 1.0f, -360.0f, 360.0f, "%.0f deg");
+          setting("hazeRollFollowCloudWind", "Follow Cloud Wind");
+          setting("hazeRollSkipThinFog", "Skip Wisps Where the Fog Is Very Thin");
+          setting("hazeRollNoiseTexture", "Wisps From a Stored Pattern (Faster, 16 MB)");
+          ImGui::TreePop();
+        }
+        if (ImGui::TreeNode("Interior")) {
+          setting("hazeInteriorFogVisibilityMeters", "Interior Fog Visibility", 1.0f, 0.0f, 10000.0f, "%.0f m");
+          setting("hazeInteriorAmbient", "Interior Fog Light", 0.01f, 0.0f, 1.0f, "%.2f");
+          setting("hazeSkipEmptyInterior", "Skip Haze Work in Rooms Without Fog");
+          ImGui::TreePop();
+        }
+        RemixGui::Checkbox("Game Fog in Haze###rtx.numos.gameFogInHaze", &RtxNumos::gameFogInHazeObject());
+        if (ImGui::TreeNode("Test fog volume")) {
+          {
+            static const int values[] = { 0, 1, 2 };
+            static const char* names[] = { "Off", "Ellipsoid", "Box" };
+            choice("hazeTestVolume", "Test Volume", values, names, 3);
+          }
+          {
+            static const int values[] = { 0, 1, 2 };
+            static const char* names[] = { "Add", "Subtract", "Replace" };
+            choice("hazeTestVolumeBlend", "Blend", values, names, 3);
+          }
+          setting("hazeTestVolumeOffset", "Offset From Camera", 1.0f, -100000.0f, 100000.0f, "%.0f");
+          setting("hazeTestVolumeSize", "Half Size", 1.0f, 1.0f, 100000.0f, "%.0f");
+          setting("hazeTestVolumeVisibilityMeters", "Visibility", 0.5f, 0.1f, 10000.0f, "%.1f m");
+          setting("hazeTestVolumeSoftness", "Edge Softness", 0.01f, 0.0f, 1.0f, "%.2f");
+          ImGui::TreePop();
+        }
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(intValue("hazeMode") != 2);
+        setting("hazeReferenceShadows", "Reference Shadow Rays");
+        setting("hazeReferenceMaxBounces", "Reference Max Bounces", 1.0f, 1.0f, 64.0f);
+        setting("hazeReferenceSteps", "Reference March Steps", 1.0f, 4.0f, 256.0f);
+        setting("hazeReferenceLights", "Reference Lights", 1.0f, 0.0f, 2.0f);
+        ImGui::EndDisabled();
+        {
+          static const int values[] = { 0, 1, 2, 3 };
+          static const char* names[] = { "Off", "Slab", "Dense Slab", "Emission Only" };
+          choice("hazeTestMedium", "Test Medium", values, names, 4);
+        }
+        ImGui::BeginDisabled(intValue("hazeTestMedium") != 3);
+        setting("hazeTestEmission", "Test Emission", 0.001f, 0.0f, 100.0f, "%.4f");
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+      }
+
       if (ImGui::TreeNode("Ground fog")) {
         setting("fogVisibilityMeters", "Fog Visibility", 10.0f, 0.0f, 100000.0f, "%.0f m");
         setting("fogBaseHeightMeters", "Fog Base Height", 1.0f, -10000.0f, 10000.0f, "%.0f m");
         setting("fogHeightFalloffMeters", "Fog Height Falloff", 1.0f, 1.0f, 10000.0f, "%.0f m");
         setting("fogAlbedo", "Fog Albedo", 0.01f, 0.0f, 1.0f, "%.2f");
+        colour("fogTint", "Fog Tint");
+        setting("fogMultipleScattering", "Fog Multiple Scattering");
         setting("fogAnisotropy", "Fog Anisotropy", 0.01f, -0.95f, 0.95f, "%.2f");
         setting("fogNearFadeMeters", "Fog Near Clear Zone", 1.0f, 0.0f, 1000.0f, "%.0f m");
+        RemixGui::DragFloat("Fog Hides Sun Reflections###rtx.skyProvider.sunReflectionFogPower",
+                            &RtxNumos::sunReflectionFogPowerObject(), 0.05f, 1.0f, 16.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How strongly the fog hides the sun's reflection on glossy surfaces. "
+                                                "1 dims it as much as the rest of the sunlight. Haze v3 only.");
+        RemixGui::DragFloat("Light From Below The Horizon###rtx.skyProvider.belowHorizonLight",
+                            &RtxNumos::belowHorizonLightObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The sky's light from below the horizon. Outdoors it stands for the ground. "
+                                                "Set it to 0 in rooms whose floors have gaps at the walls.");
+        RemixGui::Checkbox("Show the Sky Behind Gaps###rtx.skyProvider.visibleToCamera", &RtxNumos::visibleToCameraObject());
+        RemixGui::SetTooltipToLastWidgetOnHover("Off shows the colors below where the camera looks past all geometry, as in rooms "
+                                                "whose walls have small gaps. The sky still lights the scene.");
+        ImGui::BeginDisabled(!RtxNumos::visibleToCamera());
+        RemixGui::DragFloat("Brightest Sky###rtx.skyProvider.displayLimit",
+                            &RtxNumos::displayLimitObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Keeps the sky, its clouds and the haze from getting brighter than this in the "
+                                                "picture, so a dusk sky does not turn white. The light on the scene stays the "
+                                                "same. 0 turns it off.");
+        ImGui::BeginDisabled(!(RtxNumos::displayLimit() > 0.0f));
+        RemixGui::DragFloat("Contrast Above It###rtx.skyProvider.displayLimitContrast",
+                            &RtxNumos::displayLimitContrastObject(), 0.01f, 0.25f, 0.9f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How much light and shade the sky and its clouds keep above that brightness. Low "
+                                                "values make a closed ceiling of cloud nearly even.");
+        RemixGui::DragFloat("Thin Haze Follows It###rtx.skyProvider.displayLimitThinHaze",
+                            &RtxNumos::displayLimitThinHazeObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Makes thin haze near the camera darker by as much as the sky. At 0 it keeps its "
+                                                "brightness and looks too strong beside a darker sky.");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat3("Color of the Visible Sky###rtx.skyProvider.displayGain", &RtxNumos::displayGainObject(), 0.01f,
+                             0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Multiplies the red, green and blue of the sky you see, its clouds and the haze. "
+                                                "The light on the scene stays the same. 1 leaves the sky as it is.");
+        RemixGui::DragFloat3("Darkest Sky###rtx.skyProvider.displayFloor", &RtxNumos::displayFloorObject(), 0.001f,
+                             0.0f, 16.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The red, green and blue the sky keeps at least in the picture, so a night or an "
+                                                "early morning does not turn black. The light on the scene stays the same. 0 turns "
+                                                "it off.");
+        RemixGui::DragFloat("Colors of the Game###rtx.skyProvider.paletteAmount", &RtxNumos::paletteAmountObject(), 0.01f, 0.0f,
+                            1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Gives the sky, its clouds and the haze the colors below. Their shapes and their "
+                                                "brightness stay the same. 0 turns it off.");
+        ImGui::BeginDisabled(!(RtxNumos::paletteAmount() > 0.0f));
+        RemixGui::ColorEdit3("Straight Up###rtx.skyProvider.paletteZenith", &RtxNumos::paletteZenithObject());
+        RemixGui::ColorEdit3("Low in the Sky###rtx.skyProvider.paletteMiddle", &RtxNumos::paletteMiddleObject());
+        RemixGui::ColorEdit3("At the Horizon###rtx.skyProvider.paletteHorizon", &RtxNumos::paletteHorizonObject());
+        RemixGui::ColorEdit3("Clouds###rtx.skyProvider.paletteClouds", &RtxNumos::paletteCloudsObject());
+        RemixGui::ColorEdit3("Haze###rtx.skyProvider.paletteHaze", &RtxNumos::paletteHazeObject());
+        RemixGui::DragFloat("Brightest Clouds###rtx.skyProvider.paletteCloudLimit", &RtxNumos::paletteCloudLimitObject(), 0.01f,
+                            0.01f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How bright closed clouds may get next to the brightest sky. Below 1 they are darker "
+                                                "than the gaps between them.");
+        RemixGui::DragFloat("Clouds in Reflections###rtx.skyProvider.paletteCloudCover", &RtxNumos::paletteCloudCoverObject(), 0.01f,
+                            0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How much of the sky the clouds cover. Water and mirrors show the colors of sky and "
+                                                "clouds in these shares.");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Veil over Far Land###rtx.skyProvider.farVeilMax",
+                            &RtxNumos::farVeilMaxObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Fades mountains far away into the sky behind them. What is near stays clear. "
+                                                "0 turns it off.");
+        ImGui::BeginDisabled(!(RtxNumos::farVeilMax() > 0.0f));
+        RemixGui::DragFloat("Distance of the Veil###rtx.skyProvider.farVeilMeters",
+                            &RtxNumos::farVeilMetersObject(), 10.0f, 50.0f, 50000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Two thirds of the veil are there at this distance.");
+        RemixGui::DragFloat3("Color of the Game's Air###rtx.skyProvider.farVeilAirColor", &RtxNumos::farVeilAirColorObject(), 0.01f,
+                             0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The color of the air at the horizon in the game itself. The two colors below stand next to it. "
+                                                "0, 0, 0 takes the color of the sky you see. A game plugin sets it.");
+        RemixGui::DragFloat3("Color of the Thin Veil###rtx.skyProvider.farVeilNearColor", &RtxNumos::farVeilNearColorObject(), 0.01f,
+                             0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The red, green and blue of the veil where it starts, next to the color of the air. "
+                                                "Below 1, hills keep their outlines in front of a bright sky. 1 is the color of the air.");
+        RemixGui::DragFloat3("Color of the Thick Veil###rtx.skyProvider.farVeilFarColor", &RtxNumos::farVeilFarColorObject(), 0.01f,
+                             0.0f, 4.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The same for the veil on land far away.");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Sky Light inside Water###rtx.skyProvider.waterLight",
+                            &RtxNumos::waterLightObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How brightly water shows its own color. Lower it when water glows under a "
+                                                "cloudy sky.");
+        RemixGui::DragFloat("Shade on Water###rtx.skyProvider.waterShade",
+                            &RtxNumos::waterShadeObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Water under roofs, bridges and trees shows its own color darker. At 0 it shows it "
+                                                "as brightly as in the open.");
+        ImGui::BeginDisabled(RtxNumos::visibleToCamera());
+        RemixGui::ColorEdit3("Color Straight Up###rtx.skyProvider.backdropZenith", &RtxNumos::backdropZenithObject());
+        RemixGui::ColorEdit3("Color Above the Horizon###rtx.skyProvider.backdropMiddle", &RtxNumos::backdropMiddleObject());
+        RemixGui::ColorEdit3("Color at the Horizon###rtx.skyProvider.backdropHorizon", &RtxNumos::backdropHorizonObject());
+        RemixGui::DragFloat("Brightness of the Colors###rtx.skyProvider.backdropDisplayLevel",
+                            &RtxNumos::backdropDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Glowing Layers Belong to It From (m)###rtx.skyProvider.backdropLayerDistanceMeters",
+                            &RtxNumos::backdropLayerDistanceMetersObject(), 10.0f, 0.0f, 100000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Clouds and auroras a game draws itself, farther away than this, keep their own "
+                                                "colors at any exposure. 0 turns it off.");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Glowing Fog###rtx.skyProvider.glowFogMax",
+                            &RtxNumos::glowFogMaxObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("A fog that shines by itself and needs no light, for caves with glowing mist. "
+                                                "The most of the picture it covers, far away. 0 turns it off.");
+        ImGui::BeginDisabled(RtxNumos::glowFogMax() <= 0.0f);
+        RemixGui::ColorEdit3("Glowing Fog Color###rtx.skyProvider.glowFogColor", &RtxNumos::glowFogColorObject());
+        RemixGui::DragFloat3("Glowing Fog Color Up Close###rtx.skyProvider.glowFogNearColor",
+                             &RtxNumos::glowFogNearColorObject(), 0.01f, -1.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("The color of the thin fog near you: red, green, blue. A number below 0 gives the "
+                                                "fog one color everywhere.");
+        RemixGui::DragFloat("Glowing Fog Brightness###rtx.skyProvider.glowFogDisplayLevel",
+                            &RtxNumos::glowFogDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Glowing Fog Starts At (m)###rtx.skyProvider.glowFogStartMeters",
+                            &RtxNumos::glowFogStartMetersObject(), 1.0f, 0.0f, 100000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Glowing Fog Is Full At (m)###rtx.skyProvider.glowFogEndMeters",
+                            &RtxNumos::glowFogEndMetersObject(), 1.0f, 0.0f, 100000.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::DragFloat("Glowing Fog Curve###rtx.skyProvider.glowFogPower",
+                            &RtxNumos::glowFogPowerObject(), 0.01f, 0.05f, 8.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::Checkbox("Glowing Fog Blends Like The Game's###rtx.skyProvider.glowFogDisplayBlend",
+                           &RtxNumos::glowFogDisplayBlendObject());
+        RemixGui::DragFloat("White Surfaces Without Glowing Fog###rtx.skyProvider.glowFogSurfaceLight",
+                            &RtxNumos::glowFogSurfaceLightObject(), 0.01f, 0.0f, 16.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("How bright a white surface is at this hour without the fog, 1 = white. Snow then fades "
+                                                "into the fog as in the game. 0 = not known.");
+        RemixGui::Checkbox("Glowing Fog Stops at Its Maximum###rtx.skyProvider.glowFogCutAtMax",
+                           &RtxNumos::glowFogCutAtMaxObject());
+        RemixGui::SetTooltipToLastWidgetOnHover("On: the fog near you is as thick as without a maximum. Off: the maximum makes "
+                                                "the fog thinner everywhere.");
+        ImGui::EndDisabled();
+        RemixGui::DragFloat("Haze Blends Like a Game's###rtx.skyProvider.hazeDisplayBlend",
+                            &RtxNumos::hazeDisplayBlendObject(), 0.01f, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        RemixGui::SetTooltipToLastWidgetOnHover("Games lay their fog over the finished picture, where a thin fog hardly lifts dark "
+                                                "surfaces. 0 is physically right, 1 is as in such a game.");
+        g_indirectHazeCombo.getKey(&RtxNumos::indirectHazeObject());
+        ImGui::BeginDisabled(RtxNumos::indirectHaze() != IndirectHaze::Automatic);
+        RemixGui::DragFloat("Fog Depth for Bounced Sky Light###rtx.skyProvider.indirectHazeMinFogDepth",
+                            &RtxNumos::indirectHazeMinFogDepthObject(), 0.005f, 0.0f, 10.0f, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+        if (g_numos != nullptr && g_numosOutputs != nullptr) {
+          const float weight = g_numos->indirectHazeWeight();
+          const float depth = g_numos->indirectHazeFogDepth();
+          if (weight <= 0.0f) {
+            ImGui::TextWrapped("Bounced sky light skips the fog now (fog depth %.3f). This saves GPU time where much of the sky is visible.", depth);
+          } else if (weight >= 1.0f) {
+            ImGui::TextWrapped("Bounced sky light passes through the full fog now (fog depth %.3f).", depth);
+          } else {
+            ImGui::TextWrapped("Bounced sky light passes through %.0f%% of the fog now (fog depth %.3f).", weight * 100.0f, depth);
+          }
+        }
         ImGui::TreePop();
       }
 
       if (ImGui::TreeNode("Sun shadows")) {
         setting("aerialPerspectiveSceneShadow", "Scene Shadows");
+        setting("aerialPerspectiveFarCarryVisibility", "Shadow Beyond Froxel Range");
+        ImGui::BeginDisabled(intValue("hazeMode") != 1 || !boolValue("aerialPerspectiveSceneShadow"));
+        setting("aerialPerspectiveSunFilterRadius", "Soften Light Shaft Edges", 0.05f, 0.0f, 2.0f);
+        setting("hazeSunRaysEveryFrame", "Check Sun Every Frame");
+        setting("hazeFarSunHalfRays", "Fewer Distant Shadow Checks");
+        {
+          static const int values[] = { 1, 2, 3, 4 };
+          static const char* names[] = { "Every frame", "Every 4th frame", "Every 9th frame", "Every 16th frame" };
+          choice("hazeFarSunInterval", "Distant Shadow Check per Column", values, names, 4);
+        }
+        {
+          static const int values[] = { 0, 1, 2, 3 };
+          static const char* names[] = { "Traced per froxel", "Shadow map", "Shadow map on large haze grids", "Compare (testing)" };
+          choice("hazeSunShadowMap", "Sun Shadows in Haze", values, names, 4);
+        }
+        {
+          static const char* states[] = {
+            "Each spot of the haze checks the sun with its own ray.",
+            "The haze reads the sun's shadows from a map traced over a few frames.",
+            "The haze reads a shadow map while its grid has 2 million spots or more, and checks with rays below that.",
+            "The haze checks the sun with rays, and the log counts where the shadow map would differ."
+          };
+          ImGui::TextWrapped("%s", states[std::clamp(intValue("hazeSunShadowMap"), 0, 3)]);
+        }
+        ImGui::BeginDisabled(intValue("hazeSunShadowMap") == 0);
+        {
+          static const int values[] = { 512, 1024, 2048 };
+          static const char* names[] = { "512", "1024", "2048" };
+          choice("hazeSunShadowMapResolution", "Shadow Map Size", values, names, 3);
+        }
+        {
+          static const int values[] = { 1, 2, 4, 8, 16 };
+          static const char* names[] = { "1 frame", "2 frames", "4 frames", "8 frames", "16 frames" };
+          choice("hazeSunShadowMapFrames", "Shadow Map Built Over", values, names, 5);
+        }
+        setting("hazeSunShadowMapSamples", "Shadow Map Reads per Spot", 1.0f, 1.0f, 4.0f);
+        setting("hazeSunShadowMapRayMeters", "Keep Rays Near the Camera", 0.5f, 0.0f, 1000.0f, "%.1f m");
+        ImGui::EndDisabled();
+        setting("hazeSkyVisibilityCellPixels", "Sky Light Check Cell Size", 1.0f, 0.0f, 64.0f, "%.0f px");
+        ImGui::BeginDisabled(intValue("hazeSkyVisibilityCellPixels") == 0);
+        setting("hazeSkyVisibilitySlices", "Sky Light Check Depth Slices", 1.0f, 0.0f, 256.0f);
+        setting("hazeSkyVisibilityCellFilter", "Smooth Sky Light Between Cells");
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
         ImGui::TreePop();
       }
 
@@ -594,6 +965,8 @@ namespace dxvk {
         setting("aerialPerspectiveFroxelRangeMeters", "Near Field Range", 10.0f, 10.0f, 50000.0f, "%.0f m");
         setting("aerialPerspectiveFroxelSizePixels", "Froxel Size (pixels)", 0.1f, 2.0f, 64.0f);
         setting("aerialPerspectiveFroxelDepthSlices", "Depth Slices", 1.0f, 16.0f, 256.0f);
+        setting("aerialPerspectiveFroxelLinearDepthMeters", "Evenly Thin Slices Up To", 0.5f, 0.0f, 1000.0f, "%.1f m");
+        setting("aerialPerspectiveFroxelMaxColumns", "Most Grid Columns Across the Screen", 1.0f, 0.0f, 4096.0f);
         setting("aerialPerspectiveHistoryFrames", "History Frames", 1.0f, 1.0f, 255.0f);
         setting("aerialPerspectiveMieAnisotropyMax", "Forward Scatter Cap", 0.01f, -1.0f, 1.0f, "%.2f");
         ImGui::TreePop();
@@ -626,10 +999,18 @@ namespace dxvk {
     }
 
     void showNightTab() {
-      ImGui::TextWrapped("The night is drawn at its physical brightness, times the Night Gain below. How bright it looks "
-                         "is otherwise the exposure's job (auto-exposure limits and compensation in the tonemapping settings).");
+      ImGui::TextWrapped("The night is drawn at its physical brightness, times the Night Gain and the star and moon gains "
+                         "below. How bright it looks is otherwise the exposure's job (auto-exposure limits and compensation "
+                         "in the tonemapping settings).");
       setting("nightGainStops", "Night Gain", 0.05f, 0.0f, 16.0f, "%.2f stops");
       ImGui::TextDisabled("In force: x%.3g (fades in through twilight)", g_numosOutputs ? double(g_numosOutputs->nightGain) : 1.0);
+      setting("starGainStops", "Star Gain", 0.05f, -16.0f, 16.0f, "%+.2f stops");
+      setting("moonlightGainStops", "Moonlight Gain", 0.05f, -16.0f, 16.0f, "%+.2f stops");
+      setting("moonDiscGainStops", "Moon Disc Gain", 0.05f, -16.0f, 16.0f, "%+.2f stops");
+      ImGui::TextDisabled("In force: stars x%.3g, moonlight x%.3g, moon discs x%.3g",
+                          g_numosOutputs ? double(g_numosOutputs->starGain) : 1.0,
+                          g_numosOutputs ? double(g_numosOutputs->moonlightGain) : 1.0,
+                          g_numosOutputs ? double(g_numosOutputs->moonDiscGain) : 1.0);
       if (ImGui::TreeNode("Stars")) {
         setting("nightSkyStars", "Stars and Milky Way");
         setting("starScintillation", "Twinkle", 0.01f, 0.0f, 4.0f, "%.2f");
@@ -822,7 +1203,7 @@ namespace dxvk {
     }
   }
 
-  void showNumosTabs(DxvkContext* ctx) {
+  void showNumosNotes(DxvkContext* ctx) {
     beginPage(ctx);
     RtxNumos& numosObject = ctx->getCommonObjects()->metaNumos();
     if (!numosObject.gpu().shadersValid()) {
@@ -833,6 +1214,10 @@ namespace dxvk {
                          "Presets window (Weather tab).",
                          g_weatherPreset->name.c_str());
     }
+  }
+
+  void showNumosTabs(DxvkContext* ctx) {
+    beginPage(ctx);
     if (ImGui::BeginTabItem("Sky")) {
       showSkyTab();
       ImGui::EndTabItem();
@@ -897,6 +1282,18 @@ namespace dxvk {
                 "which looks darker on a screen than to your eyes at night. Each step of 1 doubles the brightness. "
                 "Sunlight, sunsets and your own lights are not changed.",
                 0.05f, 0.0f, 10.0f, "+%.1f");
+    userSetting("starGainStops", "Star Brightness",
+                "Brightens or dims the stars and the Milky Way on top of Night Brightness, without changing the moon. "
+                "Each step of 1 doubles the brightness. Daylight is not changed.",
+                0.05f, -8.0f, 8.0f, "%+.1f");
+    userSetting("moonlightGainStops", "Moonlight Brightness",
+                "Brightens or dims the moon's light on the world and the sky, on top of Night Brightness. Lower it if "
+                "the moon is too strong next to the stars. Daylight is not changed.",
+                0.05f, -8.0f, 8.0f, "%+.1f");
+    userSetting("moonDiscGainStops", "Moon Disc Brightness",
+                "Brightens or dims only the moon you see in the sky, not its light, so a blown-out moon can be tamed "
+                "without darkening the night.",
+                0.05f, -8.0f, 8.0f, "%+.1f");
   }
 
   void showNumosUserClouds(DxvkContext* ctx) {
@@ -927,15 +1324,20 @@ namespace dxvk {
                  values, names, 2);
     }
     {
-      static const int values[] = { 0, 1, 2, 3 };
-      static const char* names[] = { "Auto", "Full", "Quarter", "Sixteenth" };
+      static const int values[] = { 0, 1, 4, 2, 3 };
+      static const char* names[] = { "Auto", "Full", "Half", "Quarter", "Sixteenth" };
       userChoice("cloudMarchRate", "Cloud Resolution",
                  "How many cloud pixels are traced each frame. The rest are rebuilt from their neighbors and earlier "
                  "frames. Auto chooses from your resolution and upscaling. Full traces every pixel and costs the most. "
+                 "Half traces every other pixel: about half the cost of Full, a little coarser while you turn. "
                  "Quarter costs about a quarter and looks the same when the view is still. Sixteenth is the cheapest, "
                  "but noisy and soft in motion.",
-                 values, names, 4);
+                 values, names, 5);
     }
+    userSetting("cloudRandomStart", "New Clouds Each Session",
+                "Starts each session at a random place in the cloud field, so the sky differs every time the game "
+                "starts. Turn it off for the same clouds on every start. Switching it off returns the clouds to that "
+                "fixed start, and switching it on picks a new random place.");
     ImGui::EndDisabled();
   }
 
@@ -991,6 +1393,22 @@ namespace dxvk {
     // Weather Presets window
     // ------------------------------------------------------------------------------------------
 
+    // The theme's text color moved part way to its disabled text color.
+    // Hints and read-only values use it, so they read as secondary and stay legible in every theme.
+    ImVec4 hintTextColor() {
+      const ImVec4 text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+      const ImVec4 dim = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+      constexpr float t = 0.4f;
+      return ImVec4(text.x + (dim.x - text.x) * t, text.y + (dim.y - text.y) * t, text.z + (dim.z - text.z) * t, text.w);
+    }
+
+    // Draws wrapped text in the hint color.
+    void hintText(const std::string& text) {
+      ImGui::PushStyleColor(ImGuiCol_Text, hintTextColor());
+      ImGui::TextWrapped("%s", text.c_str());
+      ImGui::PopStyleColor();
+    }
+
     struct PresetWindow {
       bool open = false;
       std::string selected;
@@ -998,13 +1416,20 @@ namespace dxvk {
       char nameBuffer[128] = {};
       std::string nameFor;
       char addIdBuffer[256] = {};
-      char addFilter[128] = {};
+      char settingFilter[128] = {};
+      bool showAll = false;
+      bool renaming = false;
+      bool renameFocus = false;
+      bool showTools = false;
+      float listWidth = 0.0f;
       char newName[128] = {};
       char loadPath[512] = {};
       char seedText[8192] = {};
       std::string seedStatus;
-      bool confirmDelete = false;
       bool confirmImport = false;
+
+      // The last nonzero color of each color-and-strength row, normalized to a largest channel of 1, by setting index.
+      std::unordered_map<size_t, std::array<float, 3>> rowColours;
     };
 
     PresetWindow& presetWindow() {
@@ -1068,13 +1493,12 @@ namespace dxvk {
 
     struct PresetSection {
       const char* title;
-      bool open;
       std::vector<PresetRow> rows;
     };
 
     const std::vector<PresetSection>& presetSections() {
       static const std::vector<PresetSection> sections = {
-        { "Clouds", true, {
+        { "Clouds", {
           { "cloudCoverageMean", "Coverage", RowKind::Number, 0.005f, 0.0f, 1.0f, "%.2f", 0, 0 },
           { "cloudCoverageSpread", "Coverage spread", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
           { "cloudCoverageNoiseScale", "Coverage patch frequency", RowKind::Number, 0.0001f, 0.0f, 0.1f, "%.5f", 0, 0 },
@@ -1089,9 +1513,9 @@ namespace dxvk {
           { "cloudBodyBillowGain", "Billow gain", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
           { "cloudCurlStrengthKm", "Detail curl", RowKind::Number, 0.005f, 0.0f, 1.0f, "%.3f km", 0, 0 },
           { "cloudDiffuseSunStrength", "Diffuse sunlight", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
-          { "cloudColor", "Cloud colour", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
+          { "cloudColor", "Cloud color", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
         } },
-        { "Second layer (ground fog / dust)", true, {
+        { "Second layer (ground fog / dust)", {
           { "cloudLayer2Enable", "Enabled", RowKind::Switch, 0, 0, 0, nullptr, 0, 0 },
           { "cloudLayer2FollowCamera", "Follow the camera", RowKind::Switch, 0, 0, 0, nullptr, 0, 0, true },
           { "cloudLayer2CameraOffsetMeters", "Base relative to the camera", RowKind::Number, 1.0f, -10000.0f, 10000.0f, "%.0f m", 0, 1, true },
@@ -1102,29 +1526,42 @@ namespace dxvk {
           { "cloudLayer2TypeMean", "Cloud type", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
           { "cloudLayer2Albedo", "Albedo", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
         } },
-        { "Wind", true, {
+        { "Thin broken clouds", {
+          { "cloudAltocumulusEnable", "Enabled", RowKind::Switch, 0, 0, 0, nullptr, 0, 0 },
+          { "cloudAltocumulusCoverageMean", "Coverage", RowKind::Number, 0.005f, 0.0f, 1.0f, "%.2f", 0, 0 },
+          { "cloudAltocumulusOpticalDepth", "Thickness", RowKind::Number, 0.01f, 0.0f, 3.0f, "%.2f", 0, 0 },
+          { "cloudAltocumulusBaseHeightMeters", "Height", RowKind::Number, 50.0f, 2000.0f, 9000.0f, "%.0f m", 0, 0, true },
+        } },
+        { "Cirrus", {
+          { "cloudCirrusEnable", "Enabled", RowKind::Switch, 0, 0, 0, nullptr, 0, 0 },
+          { "cloudCirrusCoverageMean", "Coverage", RowKind::Number, 0.005f, 0.0f, 1.0f, "%.2f", 0, 0 },
+          { "cloudCirrusOpticalDepth", "Optical depth", RowKind::Number, 0.01f, 0.0f, 1.5f, "%.2f", 0, 0 },
+          { "cloudCirrusBaseHeightMeters", "Height", RowKind::Number, 50.0f, 6000.0f, 13000.0f, "%.0f m", 0, 0, true },
+        } },
+        { "Wind", {
           { "cloudWindSpeed", "Wind speed", RowKind::SpeedMetersPerSecond, 0.5f, 0.0f, 1000.0f, "%.1f m/s", 0, 0 },
           { "cloudWindDirection", "Wind direction", RowKind::Number, 1.0f, 0.0f, 360.0f, "%.1f deg", 0, 0 },
         } },
-        { "Atmosphere", true, {
-          { "airTint", "Air colour", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
+        { "Atmosphere", {
+          { "airTint", "Air color", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
           { "airDensity", "Air density", RowKind::Number, 0.01f, 0.0f, 100.0f, "%.2f", 0, 0 },
-          { "aerosolTint", "Haze colour", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
+          { "aerosolTint", "Haze color", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
           { "aerosolDensity", "Haze density", RowKind::Number, 0.05f, 0.0f, 100.0f, "%.2f", 0, 0 },
           { "hazeWorldScale", "Haze world scale", RowKind::Number, 0.005f, 0.01f, 10.0f, "%.3f", 0, 0, true },
         } },
-        { "Sun", true, {
+        { "Sun", {
           { "sunIlluminance", "Sunlight", RowKind::ColourStrength, 0.1f, 0.0f, 100.0f, "%.1f", 0, 0 },
         } },
-        { "Lightning", false, {
+        { "Lightning", {
           { "lightningStrikesPerMinute", "Strikes per minute", RowKind::Number, 0.1f, 0.0f, 60.0f, "%.1f", 0, 0 },
-          { "lightningColor", "Flash colour", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
+          { "lightningColor", "Flash color", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
         } },
-        { "Fog (height fog)", false, {
+        { "Fog (height fog)", {
           { "fogVisibilityMeters", "Visibility", RowKind::Number, 10.0f, 0.0f, 100000.0f, "%.0f m", ImGuiSliderFlags_Logarithmic, 0 },
           { "fogBaseHeightMeters", "Base height", RowKind::Number, 1.0f, -10000.0f, 10000.0f, "%.0f m", 0, 0, true },
           { "fogHeightFalloffMeters", "Height falloff", RowKind::Number, 1.0f, 1.0f, 10000.0f, "%.0f m", 0, 0 },
           { "fogAlbedo", "Albedo", RowKind::Number, 0.01f, 0.0f, 1.0f, "%.2f", 0, 0 },
+          { "fogTint", "Color", RowKind::Colour, 0, 0, 0, nullptr, 0, 0 },
         } },
       };
       return sections;
@@ -1164,31 +1601,122 @@ namespace dxvk {
       return *reinterpret_cast<const T*>(reinterpret_cast<const char*>(&s) + info.offset);
     }
 
-    // The override tick and the control of one setting. Unticked, the control shows the sky's value
-    // read-only. A multiplier shows the value it gives over the user's setting, and an edit stores the
-    // shown value as an absolute one.
-    void presetRow(NumosWeather& weather, NumosWeather::Preset& p, const PresetRow& row) {
-      const std::string key = std::string(kKeyPrefix) + row.name;
-      const numos::SettingInfo* info = numos::findSetting(key);
-      if (info == nullptr) {
-        ImGui::TextDisabled("%s: not in this NUMOS version", key.c_str());
-        return;
-      }
-      const size_t i = size_t(info - numos::settingInfos().data());
-      ImGui::PushID(key.c_str());
-      bool set = p.set[i];
-      if (ImGui::Checkbox("##set", &set)) {
-        if (set) {
-          weather.addKey(p, i);
-        } else {
-          weather.removeKey(p, i);
+    // The label of a setting no curated row shows: its key without the prefix, in words.
+    std::string otherLabel(const numos::SettingInfo& info) {
+      return labelFor(info.key.rfind(kKeyPrefix, 0) == 0 ? info.key.substr(std::strlen(kKeyPrefix)) : info.key);
+    }
+
+    // The width of the longest row label the editor can show for the preset, so every label shows in full.
+    float presetLabelWidth(const NumosWeather::Preset& p) {
+      float width = ImGui::CalcTextSize("Transition").x;
+      for (const PresetSection& section : presetSections()) {
+        for (const PresetRow& row : section.rows) {
+          width = std::max(width, ImGui::CalcTextSize(row.label).x);
         }
       }
-      RemixGui::SetTooltipToLastWidgetOnHover("Override this setting in this preset. Off: the user's own value shows.");
-      ImGui::SameLine();
+      const auto& infos = numos::settingInfos();
+      for (size_t i = 0; i < infos.size(); ++i) {
+        if ((p.set[i] && !curatedKeys()[i]) || p.v3Set[i]) {
+          width = std::max(width, ImGui::CalcTextSize(otherLabel(infos[i]).c_str()).x);
+        }
+      }
+      return width + ImGui::GetStyle().ItemSpacing.x;
+    }
 
+    // The fixed width of every value control, so values line up close to their labels.
+    float presetValueWidth() {
+      return ImGui::GetFontSize() * 14.0f;
+    }
+
+    // The color of marks that need attention, such as unsaved changes and tuning.
+    ImVec4 attentionColor() {
+      return ImVec4(1.0f, 0.8f, 0.3f, 1.0f);
+    }
+
+    // Puts the next item on the same line when `width` more pixels fit before `right`, a screen x.
+    void sameLineIfFits(float width, float right) {
+      if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right) {
+        ImGui::SameLine();
+      }
+    }
+
+    // The width Button() and SmallButton() give a label.
+    float buttonWidth(const char* label) {
+      return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+    }
+
+    // A table of label, value, a button that adds or removes the override, and a note.
+    bool beginSettingTable(const char* id, float labelWidth) {
+      if (!ImGui::BeginTable(id, 4, ImGuiTableFlags_SizingFixedFit)) {
+        return false;
+      }
+      ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, labelWidth);
+      ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthFixed, presetValueWidth());
+      ImGui::TableSetupColumn("##action", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFrameHeight());
+      ImGui::TableSetupColumn("##note", ImGuiTableColumnFlags_WidthStretch);
+      return true;
+    }
+
+    // The tooltip of a setting row. An inherited row also says that a click overrides it.
+    void settingTooltip(bool own, const char* description) {
+      if (own) {
+        RemixGui::SetTooltipToLastWidgetOnHover(description);
+        return;
+      }
+      const std::string tip = std::string(description) + (description[0] ? "\n\n" : "") +
+                              "Inherited: the sky shows this value without the preset. Click to override it in this preset.";
+      RemixGui::SetTooltipToLastWidgetOnHover(tip.c_str());
+    }
+
+    const numos::SettingInfo* rowInfo(const PresetRow& row) {
+      return numos::findSetting(std::string(kKeyPrefix) + row.name);
+    }
+
+    size_t settingIndex(const numos::SettingInfo& info) {
+      return size_t(&info - numos::settingInfos().data());
+    }
+
+    // One table row of a curated setting: label, value, and a button that removes or adds the override.
+    // An inherited row shows the sky's value read-only, in the hint color on a faint field, and a click
+    // on it adds the override.
+    // A multiplier shows the value it gives over the user's setting, and an edit stores the shown value
+    // as an absolute one.
+    void presetRow(NumosWeather& weather, NumosWeather::Preset& p, PresetWindow& window, const PresetRow& row) {
+      const numos::SettingInfo* info = rowInfo(row);
+      const ImVec4 hint = hintTextColor();
+      const float valueWidth = presetValueWidth();
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
+      ImGui::AlignTextToFramePadding();
+      if (info == nullptr) {
+        ImGui::TextColored(hint, "%s", row.label);
+        ImGui::TableSetColumnIndex(1);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(hint, "not in this NUMOS version");
+        const std::string key = std::string(kKeyPrefix) + row.name;
+        RemixGui::SetTooltipToLastWidgetOnHover(key.c_str());
+        return;
+      }
+      const size_t i = settingIndex(*info);
+      const char* description = info->description ? info->description : "";
       const bool own = p.set[i];
       const bool multiplier = own && p.relative[i];
+      bool addOverride = false;
+      ImGui::PushID(info->key.c_str());
+
+      ImGui::TextColored(own ? ImGui::GetStyleColorVec4(ImGuiCol_Text) : hint, "%s", row.label);
+      addOverride |= !own && ImGui::IsItemClicked();
+      settingTooltip(own, description);
+
+      // An inherited control keeps full opacity and reads as read-only by its hint-colored text and faint field.
+      ImGui::TableSetColumnIndex(1);
+      if (!own) {
+        ImVec4 field = ImGui::GetStyleColorVec4(ImGuiCol_FrameBg);
+        field.w *= 0.4f;
+        ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, hint);
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, field);
+      }
       const numos::Settings& base = weather.lastBase();
       const numos::Settings& sky = weather.current();
       bool edited = false;
@@ -1196,7 +1724,7 @@ namespace dxvk {
       switch (row.kind) {
       case RowKind::Switch: {
         bool v = own ? presetField<bool>(*p.values, *info) : presetField<bool>(sky, *info);
-        edited = ImGui::Checkbox(row.label, &v);
+        edited = ImGui::Checkbox("##value", &v);
         if (edited && own) {
           presetField<bool>(*p.values, *info) = v;
         }
@@ -1210,7 +1738,8 @@ namespace dxvk {
                 : multiplier ? presetField<float>(*p.values, *info) * presetField<float>(base, *info)
                 : presetField<float>(*p.values, *info);
         v *= scale;
-        edited = ImGui::DragFloat(row.label, &v, row.speed, row.mn, row.mx, row.format, row.flags | kClamp);
+        ImGui::SetNextItemWidth(valueWidth);
+        edited = ImGui::DragFloat("##value", &v, row.speed, row.mn, row.mx, row.format, row.flags | kClamp);
         if (edited && own) {
           presetField<float>(*p.values, *info) = v / scale;
         }
@@ -1228,19 +1757,29 @@ namespace dxvk {
         }
         if (row.kind == RowKind::Colour) {
           float c[3] = { v.x, v.y, v.z };
-          edited = ImGui::ColorEdit3(row.label, c, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+          ImGui::SetNextItemWidth(valueWidth);
+          edited = ImGui::ColorEdit3("##value", c, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
           v = numos::Vector3(c[0], c[1], c[2]);
         } else {
-          // An HDR value split into a colour and a strength (its largest channel).
-          const float strength = std::max(std::max(v.x, v.y), std::max(v.z, 1e-4f));
-          float c[3] = { v.x / strength, v.y / strength, v.z / strength };
+          // An HDR value split into a color and a strength (its largest channel).
+          // A black value shows the row's last nonzero color, or white, so a strength of zero keeps the hue.
+          auto& hue = window.rowColours.try_emplace(i, std::array<float, 3>{ 1.0f, 1.0f, 1.0f }).first->second;
+          const float strength = std::max(std::max(v.x, v.y), std::max(v.z, 0.0f));
+          if (strength > 0.0f) {
+            hue = { v.x / strength, v.y / strength, v.z / strength };
+          }
+          float c[3] = { hue[0], hue[1], hue[2] };
           float s = strength;
-          edited = ImGui::ColorEdit3(row.label, c, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_NoInputs);
+          edited = ImGui::ColorEdit3("##value", c, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_NoInputs);
           ImGui::SameLine();
-          ImGui::SetNextItemWidth(120.0f);
-          edited |= ImGui::DragFloat("strength", &s, row.speed, row.mn, row.mx, row.format, kClamp);
-          const float cmax = std::max(std::max(c[0], c[1]), std::max(c[2], 1e-4f));
-          v = numos::Vector3(c[0] * s / cmax, c[1] * s / cmax, c[2] * s / cmax);
+          ImGui::SetNextItemWidth(std::max(valueWidth - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x, 1.0f));
+          const std::string format = std::string("strength ") + row.format;
+          edited |= ImGui::DragFloat("##strength", &s, row.speed, row.mn, row.mx, format.c_str(), kClamp);
+          const float cmax = std::max(std::max(c[0], c[1]), c[2]);
+          if (cmax > 0.0f) {
+            hue = { c[0] / cmax, c[1] / cmax, c[2] / cmax };
+          }
+          v = numos::Vector3(hue[0] * s, hue[1] * s, hue[2] * s);
         }
         if (edited && own) {
           presetField<numos::Vector3>(*p.values, *info) = v;
@@ -1249,85 +1788,303 @@ namespace dxvk {
       }
       }
       ImGui::EndDisabled();
-      if (info->description && info->description[0]) {
-        RemixGui::SetTooltipToLastWidgetOnHover(info->description);
+      if (!own) {
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar();
+        addOverride |= ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
       }
+      settingTooltip(own, description);
       if (edited && own) {
         p.relative[i] = false;
         p.dirty = true;
       }
+
+      ImGui::TableSetColumnIndex(2);
+      if (own) {
+        if (ImGui::SmallButton("x")) {
+          weather.removeKey(p, i);
+        }
+        RemixGui::SetTooltipToLastWidgetOnHover("Stop overriding this setting. The sky goes back to the inherited value.");
+      } else {
+        addOverride |= ImGui::SmallButton("+");
+        RemixGui::SetTooltipToLastWidgetOnHover("Override this setting in this preset, starting from the value shown.");
+      }
+
       if (multiplier && !edited) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("(x your setting)");
+        ImGui::TableSetColumnIndex(3);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(hint, "(x your setting)");
         RemixGui::SetTooltipToLastWidgetOnHover("Stored as a multiplier on your own value, so it follows your tuning. Editing it "
                                                 "here stores the shown value as an absolute one (Revert undoes that).");
+      }
+      if (addOverride) {
+        weather.addKey(p, i);
       }
       ImGui::PopID();
     }
 
-    // Every key the preset sets that no curated row shows, and a search to add more.
-    void otherSettings(NumosWeather& weather, NumosWeather::Preset& p, PresetWindow& window) {
-      const auto& infos = numos::settingInfos();
-      size_t removeIndex = SIZE_MAX;
-      for (size_t i = 0; i < infos.size(); ++i) {
-        if (!p.set[i] || curatedKeys()[i]) {
-          continue;
-        }
-        ImGui::PushID(int(i));
-        if (ImGui::SmallButton("x")) {
-          removeIndex = i;
-        }
-        RemixGui::SetTooltipToLastWidgetOnHover("Stop overriding this setting (the user's value shows instead).");
-        ImGui::SameLine();
-        const std::string name = infos[i].key.rfind(kKeyPrefix, 0) == 0 ? infos[i].key.substr(std::strlen(kKeyPrefix)) : infos[i].key;
-        if (editPresetValue(infos[i], *p.values, labelFor(name) + (p.relative[i] ? " (multiplier)" : "") + "###" + infos[i].key)) {
-          p.dirty = true;
-        }
-        ImGui::PopID();
+    // One table row of a setting the preset overrides that no curated row shows. A multiplier shows
+    // and edits the stored factor.
+    void otherRow(NumosWeather& weather, NumosWeather::Preset& p, size_t i) {
+      const numos::SettingInfo& info = numos::settingInfos()[i];
+      const bool relative = p.relative[i];
+      ImGui::TableNextRow();
+      ImGui::PushID(info.key.c_str());
+      ImGui::TableSetColumnIndex(0);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(otherLabel(info).c_str());
+      RemixGui::SetTooltipToLastWidgetOnHover(info.key.c_str());
+      ImGui::TableSetColumnIndex(1);
+      ImGui::SetNextItemWidth(presetValueWidth());
+      if (editPresetValue(info, *p.values, "##value")) {
+        p.dirty = true;
       }
-      if (removeIndex != SIZE_MAX) {
-        weather.removeKey(p, removeIndex);
+      ImGui::TableSetColumnIndex(2);
+      if (ImGui::SmallButton("x")) {
+        weather.removeKey(p, i);
       }
-      ImGui::InputText("Add setting (search)", window.addFilter, sizeof(window.addFilter));
-      if (window.addFilter[0]) {
-        int shown = 0;
-        for (size_t i = 0; i < infos.size() && shown < 12; ++i) {
-          if (p.set[i] || (infos[i].flags & numos::NUMOS_SETTING_NO_SAVE) || !containsNoCase(infos[i].key, window.addFilter)) {
+      RemixGui::SetTooltipToLastWidgetOnHover("Stop overriding this setting. The sky goes back to the inherited value.");
+      if (relative) {
+        ImGui::TableSetColumnIndex(3);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(hintTextColor(), "(multiplier)");
+        RemixGui::SetTooltipToLastWidgetOnHover("This value multiplies your own setting, so the preset follows your tuning.");
+      }
+      ImGui::PopID();
+    }
+
+    // One table row of a v3 override: a setting the preset sets only while Haze Mode is not Legacy.
+    void v3Row(NumosWeather::Preset& p, size_t i) {
+      const numos::SettingInfo& info = numos::settingInfos()[i];
+      ImGui::TableNextRow();
+      ImGui::PushID(info.key.c_str());
+      ImGui::TableSetColumnIndex(0);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(otherLabel(info).c_str());
+      RemixGui::SetTooltipToLastWidgetOnHover(info.key.c_str());
+      ImGui::TableSetColumnIndex(1);
+      ImGui::SetNextItemWidth(presetValueWidth());
+      if (editPresetValue(info, *p.v3Values, "##v3value")) {
+        p.dirty = true;
+      }
+      ImGui::TableSetColumnIndex(2);
+      if (ImGui::SmallButton("x")) {
+        p.v3Set[i] = false;
+        p.dirty = true;
+      }
+      RemixGui::SetTooltipToLastWidgetOnHover("Remove this v3 override. Under v3 the preset then shows its own value.");
+      ImGui::PopID();
+    }
+
+    // A searchable list of every setting the preset does not override, by section. A click adds the override.
+    void addSettingPopup(NumosWeather& weather, NumosWeather::Preset& p, PresetWindow& window) {
+      if (!ImGui::BeginPopup("AddSettingPopup")) {
+        return;
+      }
+      const float width = ImGui::GetFontSize() * 22.0f;
+      if (ImGui::IsWindowAppearing()) {
+        ImGui::SetKeyboardFocusHere();
+      }
+      ImGui::SetNextItemWidth(width);
+      ImGui::InputTextWithHint("##search", "Search settings", window.settingFilter, sizeof(window.settingFilter));
+      const std::string needle = window.settingFilter;
+      const ImVec4 hint = hintTextColor();
+      size_t addIndex = SIZE_MAX;
+      bool any = false;
+      ImGui::BeginChild("settings", ImVec2(width, ImGui::GetTextLineHeightWithSpacing() * 16.0f), false);
+      for (const PresetSection& section : presetSections()) {
+        bool header = false;
+        for (const PresetRow& row : section.rows) {
+          const numos::SettingInfo* info = rowInfo(row);
+          if (info == nullptr || p.set[settingIndex(*info)]) {
             continue;
           }
-          ++shown;
-          ImGui::PushID(int(i) + 100000);
-          if (ImGui::SmallButton("+")) {
-            weather.addKey(p, i);
+          if (!containsNoCase(row.label, needle) && !containsNoCase(section.title, needle) && !containsNoCase(info->key, needle)) {
+            continue;
           }
-          ImGui::SameLine();
-          ImGui::TextUnformatted(infos[i].key.c_str());
+          if (!header) {
+            ImGui::TextColored(hint, "%s", section.title);
+            header = true;
+          }
+          ImGui::PushID(info->key.c_str());
+          ImGui::Indent();
+          if (ImGui::Selectable(row.label)) {
+            addIndex = settingIndex(*info);
+          }
+          ImGui::Unindent();
+          if (info->description && info->description[0]) {
+            RemixGui::SetTooltipToLastWidgetOnHover(info->description);
+          }
           ImGui::PopID();
+          any = true;
+        }
+      }
+      const auto& infos = numos::settingInfos();
+      bool header = false;
+      for (size_t i = 0; i < infos.size(); ++i) {
+        if (p.set[i] || curatedKeys()[i] || (infos[i].flags & numos::NUMOS_SETTING_NO_SAVE)) {
+          continue;
+        }
+        const std::string label = otherLabel(infos[i]);
+        if (!containsNoCase(label, needle) && !containsNoCase(infos[i].key, needle)) {
+          continue;
+        }
+        if (!header) {
+          ImGui::TextColored(hint, "Other settings");
+          header = true;
+        }
+        ImGui::PushID(infos[i].key.c_str());
+        ImGui::Indent();
+        if (ImGui::Selectable(label.c_str())) {
+          addIndex = i;
+        }
+        ImGui::Unindent();
+        RemixGui::SetTooltipToLastWidgetOnHover(infos[i].key.c_str());
+        ImGui::PopID();
+        any = true;
+      }
+      if (!any) {
+        hintText("No setting matches.");
+      }
+      ImGui::EndChild();
+      if (addIndex != SIZE_MAX) {
+        weather.addKey(p, addIndex);
+        ImGui::CloseCurrentPopup();
+      }
+      ImGui::EndPopup();
+    }
+
+    // The settings of the preset, by section. By default only the overridden ones show.
+    void presetSettings(NumosWeather& weather, NumosWeather::Preset& p, PresetWindow& window, float labelWidth) {
+      const auto& infos = numos::settingInfos();
+      const size_t total = size_t(std::count(p.set.begin(), p.set.end(), true));
+      if (ImGui::Button("Add setting...")) {
+        window.settingFilter[0] = '\0';
+        ImGui::OpenPopup("AddSettingPopup");
+      }
+      RemixGui::SetTooltipToLastWidgetOnHover("Lists every setting this preset does not override yet. Pick one to override it.");
+      addSettingPopup(weather, p, window);
+      ImGui::SameLine();
+      ImGui::Checkbox("Show all settings", &window.showAll);
+      RemixGui::SetTooltipToLastWidgetOnHover("Also lists the settings this preset does not override, dimmed at the value the sky "
+                                              "shows without the preset. Click one to override it.");
+      ImGui::SameLine();
+      ImGui::TextColored(hintTextColor(), "%d overridden", int(total));
+      RemixGui::SetTooltipToLastWidgetOnHover("Edits apply live. Save writes the preset file.");
+
+      if (total == 0 && !window.showAll) {
+        hintText("This preset overrides no settings, so the sky shows the inherited ones. Add a setting, or show all settings.");
+        return;
+      }
+
+      // Layer 2's base is relative to the camera while it follows, else a height.
+      const numos::SettingInfo* follow = numos::findSetting("rtx.atmosphere.cloudLayer2FollowCamera");
+      bool follows = false;
+      if (follow != nullptr) {
+        follows = p.set[settingIndex(*follow)] ? presetField<bool>(*p.values, *follow) : presetField<bool>(weather.current(), *follow);
+      }
+
+      for (const PresetSection& section : presetSections()) {
+        size_t count = 0;
+        for (const PresetRow& row : section.rows) {
+          const numos::SettingInfo* info = rowInfo(row);
+          count += info != nullptr && p.set[settingIndex(*info)];
+        }
+        if (count == 0 && !window.showAll) {
+          continue;
+        }
+        const std::string title = count ? std::string(section.title) + " (" + std::to_string(count) + ")###" + section.title
+                                        : std::string(section.title) + "###" + section.title;
+        if (!ImGui::CollapsingHeader(title.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
+          continue;
+        }
+        if (beginSettingTable(section.title, labelWidth)) {
+          for (const PresetRow& row : section.rows) {
+            const numos::SettingInfo* info = rowInfo(row);
+            const bool own = info != nullptr && p.set[settingIndex(*info)];
+            const bool followMismatch = (row.follow > 0 && !follows) || (row.follow < 0 && follows);
+            if (own || (window.showAll && !followMismatch)) {
+              presetRow(weather, p, window, row);
+            }
+          }
+          ImGui::EndTable();
+        }
+        ImGui::Spacing();
+      }
+
+      size_t others = 0;
+      size_t v3Keys = 0;
+      for (size_t i = 0; i < infos.size(); ++i) {
+        others += p.set[i] && !curatedKeys()[i];
+        v3Keys += p.v3Set[i];
+      }
+      if (others > 0) {
+        const std::string title = "Other settings (" + std::to_string(others) + ")###Other settings";
+        if (ImGui::CollapsingHeader(title.c_str(), ImGuiTreeNodeFlags_DefaultOpen) && beginSettingTable("Other settings", labelWidth)) {
+          for (size_t i = 0; i < infos.size(); ++i) {
+            if (p.set[i] && !curatedKeys()[i]) {
+              otherRow(weather, p, i);
+            }
+          }
+          ImGui::EndTable();
+        }
+      }
+      if (v3Keys > 0) {
+        const std::string title = "Haze v3 overrides (" + std::to_string(v3Keys) + ")###Haze v3 overrides";
+        const bool open = ImGui::CollapsingHeader(title.c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+        RemixGui::SetTooltipToLastWidgetOnHover("Settings the preset applies over the rows above only while Haze Mode is v3 or Reference "
+                                                "(v3. lines in the preset file). Legacy haze ignores them.");
+        if (open && beginSettingTable("Haze v3 overrides", labelWidth)) {
+          for (size_t i = 0; i < infos.size(); ++i) {
+            if (p.v3Set[i]) {
+              v3Row(p, i);
+            }
+          }
+          ImGui::EndTable();
         }
       }
     }
 
+    // The weathers the preset applies to, as removable chips, and a button that adds one.
     void presetWeathers(NumosWeather& weather, NumosWeather::Preset& p, PresetWindow& window) {
+      const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+      ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
       for (size_t i = 0; i < p.bindings.size(); ++i) {
+        const std::string label = p.bindings[i] + "  x";
+        if (i > 0) {
+          sameLineIfFits(buttonWidth(label.c_str()), right);
+        }
         ImGui::PushID(int(i));
-        ImGui::TextUnformatted(p.bindings[i].c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Remove")) {
+        const bool remove = ImGui::SmallButton(label.c_str());
+        RemixGui::SetTooltipToLastWidgetOnHover("Remove this weather from the preset.");
+        ImGui::PopID();
+        if (remove) {
           p.bindings.erase(p.bindings.begin() + i);
           p.dirty = true;
-          ImGui::PopID();
           break;
         }
-        ImGui::PopID();
       }
+      ImGui::PopStyleColor();
       if (p.bindings.empty()) {
-        ImGui::TextDisabled("No weathers: this preset shows only when chosen or previewed.");
+        ImGui::TextColored(hintTextColor(), "None");
+        RemixGui::SetTooltipToLastWidgetOnHover("This preset shows only when chosen or previewed.");
       }
+      sameLineIfFits(buttonWidth("+ Add"), right);
+      if (ImGui::SmallButton("+ Add")) {
+        window.addIdBuffer[0] = '\0';
+        ImGui::OpenPopup("AddWeatherPopup");
+      }
+      RemixGui::SetTooltipToLastWidgetOnHover("Binds a game weather to this preset.");
 
+      if (!ImGui::BeginPopup("AddWeatherPopup")) {
+        return;
+      }
       const std::string current = firstId(NumosWeather::gameWeather());
       NumosWeather::Preset* owner = current.empty() ? nullptr : weather.boundPreset(current);
       ImGui::BeginDisabled(current.empty() || hasBinding(p, current));
-      if (ImGui::Button("Add current weather")) {
+      const std::string addCurrent = (current.empty() ? std::string("Add the current weather") : "Add the current weather: " + current) +
+                                     "###addCurrent";
+      if (ImGui::Button(addCurrent.c_str())) {
         if (owner != nullptr && owner != &p) {
           // A weather belongs to one preset.
           owner->bindings.erase(std::remove_if(owner->bindings.begin(), owner->bindings.end(), [&](const std::string& b) {
@@ -1339,25 +2096,28 @@ namespace dxvk {
         }
         p.bindings.push_back(current);
         p.dirty = true;
+        ImGui::CloseCurrentPopup();
       }
       ImGui::EndDisabled();
       const std::string addTip = current.empty() ? std::string("The game reports no weather now.")
         : "Binds " + current + " (the most specific id the game reports)" +
           (owner != nullptr && owner != &p ? ", moving it here from " + owner->name + "." : ".");
       RemixGui::SetTooltipToLastWidgetOnHover(addTip.c_str());
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12.0f);
+      const bool enter = ImGui::InputTextWithHint("##addId", "weather id", window.addIdBuffer, sizeof(window.addIdBuffer),
+                                                  ImGuiInputTextFlags_EnterReturnsTrue);
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(160.0f);
-      ImGui::InputTextWithHint("##addId", "weather id", window.addIdBuffer, sizeof(window.addIdBuffer));
-      ImGui::SameLine();
-      if (ImGui::Button("Add by id")) {
+      if (ImGui::Button("Add by id") || enter) {
         const std::string id = firstId(window.addIdBuffer);
         if (!id.empty() && !hasBinding(p, id)) {
           p.bindings.push_back(id);
           p.dirty = true;
         }
         window.addIdBuffer[0] = '\0';
+        ImGui::CloseCurrentPopup();
       }
       RemixGui::SetTooltipToLastWidgetOnHover("Binds any id the game reports: a form id, an editor name or a weather class.");
+      ImGui::EndPopup();
     }
 
     // A popup that asks for a name. Returns true on the frame the name is confirmed, with the name in `out`.
@@ -1399,50 +2159,65 @@ namespace dxvk {
                                                     : "Save failed: " + error;
     }
 
+    // The preset's name, which turns into a text field on a click. The field renames the preset and its
+    // file when it loses focus. Escape restores the old name, so nothing is renamed.
+    void presetName(NumosWeather& weather, NumosWeather::Preset& p, PresetWindow& window) {
+      if (!window.renaming) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(p.name.c_str());
+        if (ImGui::IsItemClicked()) {
+          window.renaming = true;
+          window.renameFocus = true;
+        }
+        RemixGui::SetTooltipToLastWidgetOnHover("Click to rename the preset and its file.");
+        if (p.dirty) {
+          ImGui::SameLine();
+          ImGui::TextColored(attentionColor(), "unsaved");
+        }
+        return;
+      }
+      if (window.renameFocus) {
+        ImGui::SetKeyboardFocusHere();
+        window.renameFocus = false;
+      }
+      ImGui::SetNextItemWidth(ImGui::GetFontSize() * 16.0f);
+      ImGui::InputText("##name", window.nameBuffer, sizeof(window.nameBuffer));
+      if (ImGui::IsItemDeactivated()) {
+        if (p.name != window.nameBuffer) {
+          std::string error;
+          window.status = weather.rename(p, window.nameBuffer, &error) ? "Renamed to " + p.name + "." : "Rename failed: " + error;
+          window.selected = p.name;
+        }
+        window.renaming = false;
+        window.nameFor.clear();
+      }
+      RemixGui::SetTooltipToLastWidgetOnHover("Renames the preset and its file. Escape keeps the old name.");
+    }
+
     // Draws the selected preset's editor. Returns false when the preset list changed (the preset may
     // have moved), so the caller stops drawing it this frame.
     bool presetEditor(NumosWeather& weather, NumosWeather::Preset& p, PresetWindow& window) {
       if (window.nameFor != p.name) {
         std::snprintf(window.nameBuffer, sizeof(window.nameBuffer), "%s", p.name.c_str());
         window.nameFor = p.name;
-        window.confirmDelete = false;
+        window.renaming = false;
       }
-      ImGui::SetNextItemWidth(220.0f);
-      const bool enter = ImGui::InputText("Name", window.nameBuffer, sizeof(window.nameBuffer), ImGuiInputTextFlags_EnterReturnsTrue);
-      ImGui::SameLine();
-      if ((ImGui::Button("Rename") || enter) && p.name != window.nameBuffer) {
-        std::string error;
-        window.status = weather.rename(p, window.nameBuffer, &error) ? "Renamed to " + p.name + "." : "Rename failed: " + error;
-        window.selected = p.name;
-        window.nameFor.clear();
-      }
-      RemixGui::SetTooltipToLastWidgetOnHover("Renames the preset and its file.");
-      ImGui::SameLine();
-      ImGui::BeginDisabled(weather.tuning());
-      if (ImGui::Button("Save as new file...")) {
-        openNamePopup("SaveAsPopup", window, weather.uniqueName(p.name + " copy"));
-      }
-      ImGui::EndDisabled();
-      RemixGui::SetTooltipToLastWidgetOnHover("Saves this preset, edits included, as a new preset file under a new name. "
-                                              "Weathers are not copied: a weather belongs to one preset.");
-      std::string newName;
-      if (namePopup("SaveAsPopup", "Name of the new preset file:", window, newName)) {
-        const NumosWeather::Preset copy = p;
-        saveNew(weather, weather.create(weather.uniqueName(newName), &copy), window, "Saved as");
-        return false;
-      }
+      const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
 
+      // The header line: name, switches, actions, and the menu with the rarer actions.
+      presetName(weather, p, window);
+      sameLineIfFits(ImGui::GetFrameHeight() + ImGui::CalcTextSize("Enabled").x + ImGui::GetStyle().ItemInnerSpacing.x, right);
       if (ImGui::Checkbox("Enabled", &p.enabled)) {
         p.dirty = true;
       }
       RemixGui::SetTooltipToLastWidgetOnHover("Off: the preset ignores its weathers (it still shows when chosen or previewed).");
-      ImGui::SameLine();
+      sameLineIfFits(ImGui::GetFrameHeight() + ImGui::CalcTextSize("Preview").x + ImGui::GetStyle().ItemInnerSpacing.x, right);
       bool preview = weather.preview() == p.name;
-      if (ImGui::Checkbox("Preview (force this preset)", &preview)) {
+      if (ImGui::Checkbox("Preview", &preview)) {
         weather.setPreview(preview ? p.name : std::string());
       }
       RemixGui::SetTooltipToLastWidgetOnHover("Shows this preset whatever the weather, until unticked. Edits show live.");
-      ImGui::SameLine();
+      sameLineIfFits(buttonWidth("Revert"), right);
       ImGui::BeginDisabled(!weather.hasSavedCopy(p) || !p.dirty || weather.tuning());
       if (ImGui::Button("Revert")) {
         weather.revert(p);
@@ -1452,133 +2227,304 @@ namespace dxvk {
       ImGui::EndDisabled();
       RemixGui::SetTooltipToLastWidgetOnHover("Back to this preset as last saved.");
       if (p.numosBuiltIn) {
-        ImGui::SameLine();
+        sameLineIfFits(buttonWidth("Reset to built-in"), right);
         if (ImGui::Button("Reset to built-in")) {
           weather.resetToNumos(p);
           window.status = "Reset " + p.name + " to the built-in definition (not saved).";
         }
         RemixGui::SetTooltipToLastWidgetOnHover("Replaces the settings with the sky library's own definition of this preset. Weathers stay.");
       }
-
-      bool ownTransition = p.transitionSeconds >= 0.0f;
-      if (ImGui::Checkbox("Own transition time", &ownTransition)) {
-        p.transitionSeconds = ownTransition ? NumosWeather::transitionSeconds() : -1.0f;
-        p.dirty = true;
+      sameLineIfFits(buttonWidth("..."), right);
+      if (ImGui::Button("...###PresetMenuButton")) {
+        ImGui::OpenPopup("PresetMenu");
       }
-      RemixGui::SetTooltipToLastWidgetOnHover("How long the sky takes to blend into this preset. Off: the Ease time above.");
-      if (ownTransition) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(120.0f);
-        if (ImGui::DragFloat("s###PresetTransition", &p.transitionSeconds, 0.1f, 0.0f, 600.0f, "%.1f", kClamp)) {
+      RemixGui::SetTooltipToLastWidgetOnHover("More actions for this preset.");
+      bool saveAs = false;
+      if (ImGui::BeginPopup("PresetMenu")) {
+        if (ImGui::MenuItem("Rename")) {
+          window.renaming = true;
+          window.renameFocus = true;
+        }
+        if (ImGui::MenuItem("Save as new file...", nullptr, false, !weather.tuning())) {
+          saveAs = true;
+        }
+        RemixGui::SetTooltipToLastWidgetOnHover("Saves this preset, edits included, as a new preset file under a new name. "
+                                                "Weathers are not copied: a weather belongs to one preset.");
+        ImGui::EndPopup();
+      }
+      if (saveAs) {
+        openNamePopup("SaveAsPopup", window, weather.uniqueName(p.name + " copy"));
+      }
+      std::string newName;
+      if (namePopup("SaveAsPopup", "Name of the new preset file:", window, newName)) {
+        const NumosWeather::Preset copy = p;
+        saveNew(weather, weather.create(weather.uniqueName(newName), &copy), window, "Saved as");
+        return false;
+      }
+
+      // The weathers and the transition time, aligned with the setting rows below.
+      ImGui::Spacing();
+      const float labelWidth = presetLabelWidth(p);
+      if (ImGui::BeginTable("presetProperties", 2, ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, labelWidth);
+        ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthStretch);
+
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::TextUnformatted("Weathers");
+        RemixGui::SetTooltipToLastWidgetOnHover("The game weathers this preset applies to.");
+        ImGui::TableSetColumnIndex(1);
+        presetWeathers(weather, p, window);
+
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Transition");
+        ImGui::TableSetColumnIndex(1);
+        bool ownTransition = p.transitionSeconds >= 0.0f;
+        if (ImGui::Checkbox("Own time", &ownTransition)) {
+          p.transitionSeconds = ownTransition ? NumosWeather::transitionSeconds() : -1.0f;
           p.dirty = true;
         }
-      }
-
-      if (ImGui::CollapsingHeader("Weathers", ImGuiTreeNodeFlags_DefaultOpen)) {
-        presetWeathers(weather, p, window);
-      }
-
-      ImGui::TextDisabled("Tick a setting to override it in this preset. Edits apply live; Save writes the file.");
-      for (const PresetSection& section : presetSections()) {
-        if (!ImGui::CollapsingHeader(section.title, section.open ? ImGuiTreeNodeFlags_DefaultOpen : 0)) {
-          continue;
-        }
-        // Layer 2's base is relative to the camera while it follows, else a height.
-        const numos::SettingInfo* follow = numos::findSetting("rtx.atmosphere.cloudLayer2FollowCamera");
-        bool follows = false;
-        if (follow != nullptr) {
-          const size_t fi = size_t(follow - numos::settingInfos().data());
-          follows = p.set[fi] ? presetField<bool>(*p.values, *follow) : presetField<bool>(weather.current(), *follow);
-        }
-        for (const PresetRow& row : section.rows) {
-          if ((row.follow > 0 && !follows) || (row.follow < 0 && follows)) {
-            continue;
+        RemixGui::SetTooltipToLastWidgetOnHover("How long the sky takes to blend into this preset. Off: the Ease time.");
+        ImGui::SameLine();
+        if (ownTransition) {
+          ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
+          if (ImGui::DragFloat("##PresetTransition", &p.transitionSeconds, 0.1f, 0.0f, 600.0f, "%.1f s", kClamp)) {
+            p.dirty = true;
           }
-          presetRow(weather, p, row);
+        } else {
+          ImGui::TextColored(hintTextColor(), "Ease time, %.1f s", NumosWeather::transitionSeconds());
         }
+
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(0);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Precipitation");
+        ImGui::TableSetColumnIndex(1);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
+        if (ImGui::DragFloat("Rain##PresetRain", &p.rain, 0.01f, 0.0f, 1.0f, "%.2f", kClamp)) {
+          p.dirty = true;
+        }
+        RemixGui::SetTooltipToLastWidgetOnHover("How much rain the raster particles show while this preset shows (0..1). "
+                                                "Needs Raster Particles enabled.");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
+        if (ImGui::DragFloat("Snow##PresetSnow", &p.snow, 0.01f, 0.0f, 1.0f, "%.2f", kClamp)) {
+          p.dirty = true;
+        }
+        RemixGui::SetTooltipToLastWidgetOnHover("How much snow the raster particles show while this preset shows (0..1).");
+        ImGui::EndTable();
       }
-      if (ImGui::CollapsingHeader("Other settings")) {
-        otherSettings(weather, p, window);
-      }
+
+      ImGui::Separator();
+      presetSettings(weather, p, window, labelWidth);
       return true;
     }
 
+    // The name a preset has in the list, with its unsaved mark.
+    std::string presetListName(const NumosWeather::Preset& p) {
+      return p.name + (p.dirty ? " *" : "");
+    }
+
+    // Each row draws the name on the left, clipped before the share of the sky the preset makes up.
+    // The share is right-aligned in the hint color, and only drawn while it is above zero.
+    // A disabled preset's name is drawn in the hint color.
     void presetListEntries(NumosWeather& weather, PresetWindow& window, bool builtIn) {
+      const ImU32 hint = ImGui::GetColorU32(hintTextColor());
       for (const NumosWeather::Preset& p : weather.presets()) {
         if (p.numosBuiltIn != builtIn) {
           continue;
         }
-        char label[256];
-        std::snprintf(label, sizeof(label), "%s%s%s  %.0f%%###preset_%s", p.enabled ? "" : "(off) ", p.name.c_str(),
-                      p.dirty ? " *" : "", showingWeight(weather, p) * 100.0f, p.name.c_str());
-        if (ImGui::Selectable(label, window.selected == p.name)) {
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        const float right = pos.x + ImGui::GetContentRegionAvail().x;
+        const std::string id = "###preset_" + p.name;
+        if (ImGui::Selectable(id.c_str(), window.selected == p.name)) {
           window.selected = p.name;
+        }
+        const float weight = showingWeight(weather, p) * 100.0f;
+        char percent[16] = {};
+        if (weight >= 0.5f) {
+          std::snprintf(percent, sizeof(percent), "%.0f%%", weight);
+        }
+        const float percentWidth = percent[0] ? ImGui::CalcTextSize(percent).x + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+        const std::string name = presetListName(p);
+        const float nameRight = right - percentWidth;
+        if (!p.enabled) {
+          const std::string tip = name + " is off: it ignores its weathers.";
+          RemixGui::SetTooltipToLastWidgetOnHover(tip.c_str());
+        } else if (pos.x + ImGui::CalcTextSize(name.c_str()).x > nameRight) {
+          RemixGui::SetTooltipToLastWidgetOnHover(name.c_str());
+        }
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->PushClipRect(pos, ImVec2(nameRight, pos.y + ImGui::GetTextLineHeight()), true);
+        draw->AddText(pos, p.enabled ? ImGui::GetColorU32(ImGuiCol_Text) : hint, name.c_str());
+        draw->PopClipRect();
+        if (percent[0]) {
+          draw->AddText(ImVec2(right - ImGui::CalcTextSize(percent).x, pos.y), hint, percent);
         }
       }
     }
 
-    // The preset list: the game's presets, then the built-in ones, and Add / Duplicate / Delete.
+    // Wide enough for the longest name, its share and the list's buttons, up to 40% of the window.
+    float presetListWidth(NumosWeather& weather) {
+      const ImGuiStyle& style = ImGui::GetStyle();
+      float names = 0.0f;
+      for (const NumosWeather::Preset& p : weather.presets()) {
+        names = std::max(names, ImGui::CalcTextSize(presetListName(p).c_str()).x);
+      }
+      const float rows = names + style.ItemSpacing.x + ImGui::CalcTextSize("100%").x;
+      const float buttons = buttonWidth("Add") + buttonWidth("Duplicate") + buttonWidth("Delete") + style.ItemSpacing.x * 2.0f;
+      const float content = std::max(rows, buttons) + style.WindowPadding.x * 2.0f + style.ScrollbarSize;
+      return std::min(content, ImGui::GetContentRegionAvail().x * 0.4f);
+    }
+
+    // The preset list: the custom presets, then the built-in ones, and Add / Duplicate / Delete below it.
     void presetList(NumosWeather& weather, PresetWindow& window) {
-      ImGui::BeginChild("presetList", ImVec2(230.0f, 0.0f), true);
-      presetListEntries(weather, window, false);
-      ImGui::Spacing();
-      ImGui::TextDisabled("Built-in");
+      const ImVec4 hint = hintTextColor();
+      ImGui::BeginGroup();
+      ImGui::BeginChild("presetList", ImVec2(window.listWidth, -ImGui::GetFrameHeightWithSpacing()), true);
+      const bool anyCustom = std::any_of(weather.presets().begin(), weather.presets().end(),
+                                         [](const NumosWeather::Preset& p) { return !p.numosBuiltIn; });
+      if (anyCustom) {
+        ImGui::TextColored(hint, "Custom");
+        RemixGui::SetTooltipToLastWidgetOnHover("Every preset that is not built in: the game's and your own.");
+        ImGui::Separator();
+        presetListEntries(weather, window, false);
+        ImGui::Spacing();
+      }
+      ImGui::TextColored(hint, "Built-in");
       RemixGui::SetTooltipToLastWidgetOnHover("The sky library's own presets (Clear ... Altostratus), as files that can be edited and "
                                               "bound like any other.");
       ImGui::Separator();
       presetListEntries(weather, window, true);
-      ImGui::Separator();
-
-      NumosWeather::Preset* selected = weather.find(window.selected);
-      if (window.confirmDelete && selected != nullptr) {
-        ImGui::TextWrapped("Delete %s.conf?", selected->name.c_str());
-        if (ImGui::Button("Really delete the file")) {
-          std::string error;
-          const std::string name = selected->name;
-          window.status = weather.remove(name, &error) ? "Deleted " + name + ".conf." : "Delete failed: " + error;
-          window.selected.clear();
-          window.confirmDelete = false;
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Keep")) {
-          window.confirmDelete = false;
-        }
-        ImGui::EndChild();
-        return;
-      }
-      window.confirmDelete = false;
+      ImGui::EndChild();
 
       ImGui::BeginDisabled(weather.tuning());
-      if (ImGui::Button("Add")) {
+      if (ImGui::SmallButton("Add")) {
         const NumosWeather::Preset empty;
         window.selected = weather.create(weather.uniqueName("New preset"), &empty).name;
         window.status = "Added " + window.selected + " (not saved).";
       }
-      RemixGui::SetTooltipToLastWidgetOnHover("A new empty preset: tick the settings it should set.");
+      RemixGui::SetTooltipToLastWidgetOnHover("A new empty preset: add the settings it should override.");
       ImGui::SameLine();
-      selected = weather.find(window.selected);
+      NumosWeather::Preset* selected = weather.find(window.selected);
       ImGui::BeginDisabled(selected == nullptr);
-      if (ImGui::Button("Duplicate") && selected != nullptr) {
+      if (ImGui::SmallButton("Duplicate") && selected != nullptr) {
         const NumosWeather::Preset copy = *selected;
         window.selected = weather.create(weather.uniqueName(copy.name + " copy"), &copy).name;
         window.status = "Duplicated as " + window.selected + " (not saved; weathers are not copied, a weather belongs to one preset).";
       }
       ImGui::SameLine();
-      if (ImGui::Button("Delete")) {
-        window.confirmDelete = true;
+      if (ImGui::SmallButton("Delete")) {
+        ImGui::OpenPopup("DeletePopup");
       }
       RemixGui::SetTooltipToLastWidgetOnHover("Deletes the selected preset and its file.");
       ImGui::EndDisabled();
       ImGui::EndDisabled();
+
+      selected = weather.find(window.selected);
+      if (ImGui::BeginPopup("DeletePopup")) {
+        if (selected == nullptr) {
+          ImGui::CloseCurrentPopup();
+        } else {
+          ImGui::Text("Delete %s.conf?", selected->name.c_str());
+          if (ImGui::Button("Delete the file")) {
+            std::string error;
+            const std::string name = selected->name;
+            window.status = weather.remove(name, &error) ? "Deleted " + name + ".conf." : "Delete failed: " + error;
+            window.selected.clear();
+            ImGui::CloseCurrentPopup();
+          }
+          ImGui::SameLine();
+          if (ImGui::Button("Keep")) {
+            ImGui::CloseCurrentPopup();
+          }
+        }
+        ImGui::EndPopup();
+      }
+      ImGui::EndGroup();
+    }
+
+    // The preset list and the selected preset's editor side by side, split by a bar that can be dragged.
+    void presetPanes(NumosWeather& weather, PresetWindow& window) {
+      if (weather.find(window.selected) == nullptr) {
+        window.selected = weather.presets().empty() ? std::string() : weather.presets().front().name;
+      }
+      const float avail = ImGui::GetContentRegionAvail().x;
+      if (window.listWidth <= 0.0f) {
+        window.listWidth = presetListWidth(weather);
+      }
+      const float minWidth = ImGui::GetFontSize() * 8.0f;
+      window.listWidth = std::clamp(window.listWidth, minWidth, std::max(minWidth, avail * 0.5f));
+      presetList(weather, window);
+
+      ImGui::SameLine(0.0f, 0.0f);
+      const float splitterWidth = std::max(ImGui::GetStyle().ItemSpacing.x * 2.0f, 6.0f);
+      const ImVec2 splitterPos = ImGui::GetCursorScreenPos();
+      const float splitterHeight = std::max(ImGui::GetContentRegionAvail().y, 1.0f);
+      ImGui::InvisibleButton("##splitter", ImVec2(splitterWidth, splitterHeight));
+      const bool hovered = ImGui::IsItemHovered();
+      const bool active = ImGui::IsItemActive();
+      if (hovered || active) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+      }
+      if (active) {
+        window.listWidth += ImGui::GetIO().MouseDelta.x;
+      }
+      const ImU32 lineColor = ImGui::GetColorU32(active ? ImGuiCol_SeparatorActive : hovered ? ImGuiCol_SeparatorHovered : ImGuiCol_Separator);
+      const float lineX = std::floor(splitterPos.x + splitterWidth * 0.5f);
+      ImGui::GetWindowDrawList()->AddLine(ImVec2(lineX, splitterPos.y), ImVec2(lineX, splitterPos.y + splitterHeight), lineColor,
+                                          active || hovered ? 2.0f : 1.0f);
+
+      ImGui::SameLine(0.0f, 0.0f);
+      ImGui::BeginChild("presetEdit", ImVec2(0.0f, 0.0f), false);
+      if (NumosWeather::Preset* p = weather.find(window.selected)) {
+        presetEditor(weather, *p, window);
+      } else {
+        hintText("Select or add a preset.");
+      }
       ImGui::EndChild();
     }
 
+    // The Files tab: loading a preset file, the preset folder and the import of an older preset file.
     void presetFiles(NumosWeather& weather, PresetWindow& window) {
-      if (!ImGui::TreeNode("Files")) {
-        return;
+      ImGui::BeginDisabled(weather.tuning());
+      if (ImGui::Button("Load preset file...")) {
+        ImGui::OpenPopup("LoadFilePopup");
       }
+      RemixGui::SetTooltipToLastWidgetOnHover("Loads a preset file from anywhere (a shared one, or a backup) into the preset folder.");
+      if (ImGui::BeginPopup("LoadFilePopup")) {
+        ImGui::TextUnformatted("Path of the preset file (.conf), absolute or relative to the game's folder:");
+        if (ImGui::IsWindowAppearing()) {
+          ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(420.0f);
+        const bool enter = ImGui::InputText("##path", window.loadPath, sizeof(window.loadPath), ImGuiInputTextFlags_EnterReturnsTrue);
+        if ((ImGui::Button("Load") || enter) && window.loadPath[0]) {
+          std::string path = window.loadPath;
+          path.erase(std::remove(path.begin(), path.end(), '"'), path.end());
+          std::string error;
+          if (NumosWeather::Preset* loaded = weather.loadFile(path, &error)) {
+            window.selected = loaded->name;
+            window.nameFor.clear();
+            window.status = "Loaded " + path + " as " + loaded->name + ".";
+          } else {
+            window.status = "Load failed: " + error;
+          }
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+          ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+      }
+      ImGui::EndDisabled();
+      hintText("Folder in use: " + weather.directory());
+
       if (RemixGui::InputText("Preset folder", &NumosWeather::presetDirectoryObject())) {
-        window.status = "Folder changed: press Reload from file to load it.";
+        window.status = "Folder changed: press Reload to load it.";
       }
       RemixGui::SetTooltipToLastWidgetOnHover("Folder of the preset files, relative to the game's folder unless absolute.");
       RemixGui::InputText("Older preset file", &NumosWeather::legacyPresetFileObject());
@@ -1602,7 +2548,6 @@ namespace dxvk {
         }
       }
       ImGui::EndDisabled();
-      ImGui::TreePop();
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1638,8 +2583,10 @@ namespace dxvk {
       return w;
     }
 
+    // The Seed tab: random weathers and seeds, and saving a seed's look as a preset.
     void seedTools(DxvkContext* ctx, NumosWeather& weather, PresetWindow& window) {
       RtxNumos& numosObject = ctx->getCommonObjects()->metaNumos();
+      const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
       ImGui::BeginDisabled(weather.tuning());
       if (ImGui::Button("Randomize")) {
         const numos::WeatherSnapshot w = randomWeather(weather.current());
@@ -1649,10 +2596,10 @@ namespace dxvk {
         window.seedStatus = "A random weather is showing; its seed is in the box. Save seed as preset keeps it.";
       }
       RemixGui::SetTooltipToLastWidgetOnHover(
-        "Shows a new random weather: each weather setting of the sections below (clouds, second layer, wind, air and "
-        "haze density, fog, lightning) is drawn from its slider range. Colours, heights, placement and scale stay as "
+        "Shows a new random weather: each weather setting of the editor's sections (clouds, second layer, wind, air and "
+        "haze density, fog, lightning) is drawn from its slider range. Colors, heights, placement and scale stay as "
         "they are, and your own settings are not changed. It shows until a preset or the game's weather takes over.");
-      ImGui::SameLine();
+      sameLineIfFits(buttonWidth("Load from seed"), right);
       if (ImGui::Button("Load from seed")) {
         numos::SeedContents contents;
         std::string error;
@@ -1679,7 +2626,7 @@ namespace dxvk {
       }
       RemixGui::SetTooltipToLastWidgetOnHover("Applies the seed in the box: its settings become your settings (user layer), and its "
                                               "weather shows until a preset or the game's weather takes over.");
-      ImGui::SameLine();
+      sameLineIfFits(buttonWidth("Copy seed"), right);
       if (ImGui::Button("Copy seed")) {
         const std::string seed = currentSeed(ctx, weather.currentSnapshot());
         ImGui::SetClipboardText(seed.c_str());
@@ -1688,20 +2635,21 @@ namespace dxvk {
       }
       RemixGui::SetTooltipToLastWidgetOnHover("Copies a text seed of the current sky: every sky setting, the weather and the clouds' "
                                               "accumulated motion. Paste it here (or in the NUMOS viewer) to get the same sky back.");
-      ImGui::SameLine();
+      sameLineIfFits(buttonWidth("Paste"), right);
       if (ImGui::Button("Paste")) {
         if (const char* clip = ImGui::GetClipboardText()) {
           std::snprintf(window.seedText, sizeof(window.seedText), "%s", clip);
         }
       }
-      ImGui::SameLine();
+      RemixGui::SetTooltipToLastWidgetOnHover("Puts the clipboard's text in the seed box.");
+      sameLineIfFits(buttonWidth("Save seed as preset..."), right);
       ImGui::BeginDisabled(window.seedText[0] == '\0');
       if (ImGui::Button("Save seed as preset...")) {
         openNamePopup("SeedPresetPopup", window, weather.uniqueName("Seed"));
       }
       ImGui::EndDisabled();
       RemixGui::SetTooltipToLastWidgetOnHover("Writes the look of the seed in the box to a new preset file: every weather setting and "
-                                              "every setting of the sections below, as the seed has them.");
+                                              "every setting of the editor's sections, as the seed has them.");
       std::string name;
       if (namePopup("SeedPresetPopup", "Name of the new preset file:", window, name)) {
         numos::SeedContents contents;
@@ -1718,21 +2666,49 @@ namespace dxvk {
         }
       }
       ImGui::EndDisabled();
-      ImGui::InputText("Seed###NumosSeed", window.seedText, sizeof(window.seedText));
+      ImGui::SetNextItemWidth(-FLT_MIN);
+      ImGui::InputTextWithHint("##NumosSeed", "Seed: paste one here, or press Copy seed", window.seedText, sizeof(window.seedText));
       if (!window.seedStatus.empty()) {
-        ImGui::TextWrapped("%s", window.seedStatus.c_str());
+        hintText(window.seedStatus);
       }
     }
 
-    void presetWindowBody(DxvkContext* ctx, NumosWeather& weather, PresetWindow& window) {
-      bool anyDirty = false;
-      for (const NumosWeather::Preset& p : weather.presets()) {
-        anyDirty = anyDirty || p.dirty;
+    // The last part of a path, for a short display of the preset folder.
+    std::string folderName(const std::string& path) {
+      const size_t end = path.find_last_not_of("/\\");
+      if (end == std::string::npos) {
+        return path;
+      }
+      const size_t start = path.find_last_of("/\\", end);
+      return path.substr(start == std::string::npos ? 0 : start + 1, end - (start == std::string::npos ? 0 : start + 1) + 1);
+    }
+
+    // The header line: the preset folder and its unsaved count, then Save, Reload and the tools toggle
+    // on the right.
+    void presetHeader(NumosWeather& weather, PresetWindow& window) {
+      const ImGuiStyle& style = ImGui::GetStyle();
+      const int dirty = int(std::count_if(weather.presets().begin(), weather.presets().end(),
+                                          [](const NumosWeather::Preset& p) { return p.dirty; }));
+      const std::string directory = weather.directory();
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextColored(hintTextColor(), "Folder:");
+      ImGui::SameLine();
+      ImGui::TextUnformatted(folderName(directory).c_str());
+      RemixGui::SetTooltipToLastWidgetOnHover(directory.c_str());
+      ImGui::SameLine();
+      if (dirty > 0) {
+        ImGui::TextColored(attentionColor(), "%d unsaved", dirty);
+      } else {
+        ImGui::TextColored(hintTextColor(), "all saved");
       }
 
-      // Files and global controls.
-      ImGui::TextWrapped("Folder: %s%s", weather.directory().c_str(), anyDirty ? "   * unsaved changes" : "");
+      const char* toolsLabel = "Files & seeds";
+      const float buttons = buttonWidth("Save") + buttonWidth("Reload") + buttonWidth(toolsLabel) + style.ItemSpacing.x * 2.0f;
+      const float rightX = ImGui::GetWindowContentRegionMax().x - buttons;
+      const float minX = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + style.ItemSpacing.x;
+      ImGui::SameLine(std::max(rightX, minX));
       ImGui::BeginDisabled(weather.tuning());
+      ImGui::BeginDisabled(dirty == 0);
       if (ImGui::Button("Save")) {
         size_t saved = 0;
         std::string errors;
@@ -1749,53 +2725,117 @@ namespace dxvk {
         }
         window.status = "Saved " + std::to_string(saved) + " presets." + (errors.empty() ? "" : " Failed:" + errors);
       }
+      ImGui::EndDisabled();
       RemixGui::SetTooltipToLastWidgetOnHover("Writes every edited preset to its file.");
       ImGui::SameLine();
-      if (ImGui::Button("Reload from file")) {
+      if (ImGui::Button("Reload")) {
         weather.reload();
         window.status = "Reloaded the preset files (unsaved edits discarded).";
       }
       RemixGui::SetTooltipToLastWidgetOnHover("Reads every preset file in the folder again. Unsaved edits are discarded.");
-      ImGui::SameLine();
-      if (ImGui::Button("Load preset file...")) {
-        ImGui::OpenPopup("LoadFilePopup");
-      }
-      RemixGui::SetTooltipToLastWidgetOnHover("Loads a preset file from anywhere (a shared one, or a backup) into the preset folder.");
-      if (ImGui::BeginPopup("LoadFilePopup")) {
-        ImGui::TextUnformatted("Path of the preset file (.conf), absolute or relative to the game's folder:");
-        if (ImGui::IsWindowAppearing()) {
-          ImGui::SetKeyboardFocusHere();
-        }
-        ImGui::SetNextItemWidth(420.0f);
-        const bool enter = ImGui::InputText("##path", window.loadPath, sizeof(window.loadPath), ImGuiInputTextFlags_EnterReturnsTrue);
-        if ((ImGui::Button("Load") || enter) && window.loadPath[0]) {
-          std::string path = window.loadPath;
-          path.erase(std::remove(path.begin(), path.end(), '"'), path.end());
-          std::string error;
-          if (NumosWeather::Preset* loaded = weather.loadFile(path, &error)) {
-            window.selected = loaded->name;
-            window.nameFor.clear();
-            window.status = "Loaded " + path + " as " + loaded->name + ".";
-          } else {
-            window.status = "Load failed: " + error;
-          }
-          ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
-          ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-      }
       ImGui::EndDisabled();
       ImGui::SameLine();
-      RemixGui::Checkbox("Follow game weather", &NumosWeather::followGameObject());
+      const bool toolsOpen = window.showTools;
+      if (toolsOpen) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+      }
+      if (ImGui::Button(toolsLabel)) {
+        window.showTools = !window.showTools;
+      }
+      if (toolsOpen) {
+        ImGui::PopStyleColor();
+      }
+      RemixGui::SetTooltipToLastWidgetOnHover("Shows or hides the seed tools (random weathers, seeds) and the file tools (loading a "
+                                              "preset file, the preset folder, importing an older preset file).");
+    }
+
+    // The status strip: the game's weather and what the sky shows, then how the presets follow the game.
+    void presetStatus(NumosWeather& weather, PresetWindow& window) {
+      const ImVec4 hint = hintTextColor();
+      const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+      const std::string gameIds = NumosWeather::gameWeather();
+      NumosWeather::Preset* bound = gameIds.empty() ? nullptr : weather.boundPreset(gameIds);
+
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextColored(hint, "Game weather:");
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(120.0f);
-      RemixGui::DragFloat("Ease (s)", &NumosWeather::transitionSecondsObject(), 0.1f, 0.0f, 600.0f, "%.1f", kClamp);
+      if (gameIds.empty()) {
+        ImGui::TextUnformatted("none");
+        RemixGui::SetTooltipToLastWidgetOnHover("The game reports no weather (interior, menu, or no game integration).");
+      } else {
+        ImGui::Text("%s  ->  %s", gameIds.c_str(), bound ? bound->name.c_str() : "no preset");
+        RemixGui::SetTooltipToLastWidgetOnHover("The ids the game reports, most specific first, and the preset bound to them.");
+        const std::string outgoing = NumosWeather::gameWeatherOutgoing();
+        if (!outgoing.empty() && outgoing != gameIds && NumosWeather::gameWeatherBlend() >= 0.0f) {
+          const NumosWeather::Preset* out = weather.boundPreset(outgoing);
+          char text[512];
+          std::snprintf(text, sizeof(text), "(from %s  ->  %s, %.0f%% done)", outgoing.c_str(), out ? out->name.c_str() : "no preset",
+                        NumosWeather::gameWeatherBlend() * 100.0f);
+          sameLineIfFits(ImGui::CalcTextSize(text).x, right);
+          ImGui::TextColored(hint, "%s", text);
+        }
+      }
+      const std::string& active = weather.activePreset();
+      const std::string showing = (active.empty() ? std::string("settings only") : active) + (weather.preview().empty() ? "" : " (preview)");
+      sameLineIfFits(ImGui::CalcTextSize("Showing:").x + ImGui::GetStyle().ItemSpacing.x + ImGui::CalcTextSize(showing.c_str()).x, right);
+      ImGui::TextColored(hint, "Showing:");
+      ImGui::SameLine();
+      ImGui::TextUnformatted(showing.c_str());
+      if (weather.transitionProgress() < 1.0f) {
+        const float barWidth = ImGui::GetFontSize() * 6.0f;
+        sameLineIfFits(barWidth, right);
+        ImGui::ProgressBar(weather.transitionProgress(), ImVec2(barWidth, 0.0f), "blending");
+      }
+
+      // Follow game weather and Ease are options, so their edits go through the option layer checks.
+      bool follow = NumosWeather::followGame();
+      if (ImGui::Checkbox("Follow game weather", &follow)) {
+        RemixGui::CheckRtxOptionPopups(&NumosWeather::followGameObject());
+        NumosWeather::followGameObject().setDeferred(follow);
+      }
+      RemixGui::SetTooltipToLastWidgetOnHover("Shows the preset bound to the weather the game reports. Off: the preset chosen for "
+                                              "\"Without a game weather\" only.");
+      const float easeWidth = ImGui::GetFontSize() * 5.0f;
+      sameLineIfFits(ImGui::CalcTextSize("Ease").x + ImGui::GetStyle().ItemSpacing.x + easeWidth, right);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted("Ease");
+      RemixGui::SetTooltipToLastWidgetOnHover("Blend time into a new weather, for presets without a transition time of their own. "
+                                              "0 is instant.");
+      ImGui::SameLine();
+      float ease = NumosWeather::transitionSeconds();
+      ImGui::SetNextItemWidth(easeWidth);
+      if (ImGui::DragFloat("##Ease", &ease, 0.1f, 0.0f, 600.0f, "%.1f s", kClamp)) {
+        RemixGui::CheckRtxOptionPopups(&NumosWeather::transitionSecondsObject());
+        NumosWeather::transitionSecondsObject().setDeferred(ease);
+      }
+      RemixGui::SetTooltipToLastWidgetOnHover("Blend time into a new weather, for presets without a transition time of their own. "
+                                              "0 is instant.");
+
+      bool gameSky = NumosWeather::gameSky();
+      if (ImGui::Checkbox("Game sky values", &gameSky)) {
+        RemixGui::CheckRtxOptionPopups(&NumosWeather::gameSkyObject());
+        NumosWeather::gameSkyObject().setDeferred(gameSky);
+      }
+      RemixGui::SetTooltipToLastWidgetOnHover("Applies the sky settings the game reports from its own live weather (fog, sunlight) "
+                                              "over the presets, which then fill in the rest.");
+      if (!weather.gameSkyKeys().empty()) {
+        std::string keys;
+        for (const std::string& key : weather.gameSkyKeys()) {
+          keys += (keys.empty() ? "" : ", ") + key;
+        }
+        ImGui::TextColored(hint, "From the game:");
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", keys.c_str());
+      }
+
       const std::string chosen = NumosWeather::preset();
-      ImGui::SetNextItemWidth(220.0f);
-      if (ImGui::BeginCombo("Without a game weather", chosen.empty() ? "(settings only)" : chosen.c_str())) {
+      const float comboWidth = ImGui::GetFontSize() * 10.0f;
+      sameLineIfFits(ImGui::CalcTextSize("Without a game weather").x + ImGui::GetStyle().ItemSpacing.x + comboWidth, right);
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted("Without a game weather");
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(comboWidth);
+      if (ImGui::BeginCombo("##WithoutGameWeather", chosen.empty() ? "(settings only)" : chosen.c_str())) {
         if (ImGui::Selectable("(settings only)", chosen.empty())) {
           NumosWeather::presetObject().setDeferred(std::string());
         }
@@ -1808,72 +2848,52 @@ namespace dxvk {
       }
       RemixGui::SetTooltipToLastWidgetOnHover("The preset shown while the game reports no weather bound to a preset (or Follow game "
                                               "weather is off).");
-      presetFiles(weather, window);
-      if (!window.status.empty()) {
-        ImGui::TextDisabled("%s", window.status.c_str());
-      }
-
-      // The current weather.
-      ImGui::Separator();
-      const std::string gameIds = NumosWeather::gameWeather();
-      NumosWeather::Preset* bound = gameIds.empty() ? nullptr : weather.boundPreset(gameIds);
-      if (!gameIds.empty()) {
-        ImGui::Text("Current weather: %s  ->  %s", gameIds.c_str(), bound ? bound->name.c_str() : "no preset");
-        const std::string outgoing = NumosWeather::gameWeatherOutgoing();
-        if (!outgoing.empty() && outgoing != gameIds && NumosWeather::gameWeatherBlend() >= 0.0f) {
-          const NumosWeather::Preset* out = weather.boundPreset(outgoing);
-          ImGui::Text("Changing from: %s  ->  %s   %.0f%% done", outgoing.c_str(), out ? out->name.c_str() : "no preset",
-                      NumosWeather::gameWeatherBlend() * 100.0f);
-        }
-      } else {
-        ImGui::TextDisabled("The game reports no weather (interior, menu, or no game integration).");
-      }
-      const std::string& active = weather.activePreset();
-      ImGui::Text("Showing: %s%s", active.empty() ? "the settings alone" : active.c_str(),
-                  weather.preview().empty() ? "" : "  [preview]");
-      if (weather.transitionProgress() < 1.0f) {
-        ImGui::SameLine();
-        ImGui::ProgressBar(weather.transitionProgress(), ImVec2(-1.0f, 0.0f), "Blending");
-      }
 
       // Tuning and saving the current look.
       const std::string weatherId = firstId(gameIds);
       if (!weather.tuning()) {
-        NumosWeather::Preset* selected = weather.find(window.selected);
-        const bool canTune = !weatherId.empty() || selected != nullptr;
-        ImGui::BeginDisabled(!canTune);
-        if (ImGui::Button("Tune this weather with the Sky sliders...")) {
-          weather.setPreview(std::string());
-          if (!weatherId.empty()) {
-            weather.beginTuning(bound ? bound->name : std::string(), weatherId);
-          } else {
-            weather.beginTuning(selected->name, std::string());
+        sameLineIfFits(buttonWidth("Look..."), right);
+        if (ImGui::Button("Look...")) {
+          ImGui::OpenPopup("LookMenu");
+        }
+        RemixGui::SetTooltipToLastWidgetOnHover("Tunes the current weather with the Sky sliders, or saves what is on screen to it.");
+        if (ImGui::BeginPopup("LookMenu")) {
+          NumosWeather::Preset* selected = weather.find(window.selected);
+          const bool canTune = !weatherId.empty() || selected != nullptr;
+          if (ImGui::MenuItem("Tune this weather with the Sky sliders", nullptr, false, canTune)) {
+            weather.setPreview(std::string());
+            if (!weatherId.empty()) {
+              weather.beginTuning(bound ? bound->name : std::string(), weatherId);
+            } else {
+              weather.beginTuning(selected->name, std::string());
+            }
+            window.status = "Tuning: adjust the Sky tabs (Sky, Clouds, Haze), then press Save look.";
           }
-          window.status = "Tuning: adjust the Sky tabs (Sky, Clouds, Haze), then press Save look.";
+          RemixGui::SetTooltipToLastWidgetOnHover(
+            "Copies what you see now into the normal Sky tabs and pauses the presets, so the sliders show exactly what "
+            "will be saved. Then press Save look. Your own settings are put back afterwards. Without a game weather it "
+            "tunes the selected preset.");
+          if (ImGui::MenuItem("Save current look to this weather", nullptr, false, canTune)) {
+            NumosWeather::Preset* target = !weatherId.empty() ? bound : selected;
+            NumosWeather::Preset& stored = weather.storeLook(target, weatherId);
+            std::string error;
+            window.selected = stored.name;
+            window.status = weather.save(stored, &error) ? "Saved the current look to " + stored.name + "."
+                                                         : "Save failed: " + error;
+          }
+          RemixGui::SetTooltipToLastWidgetOnHover(
+            "One click: stores exactly what is on screen now (clouds, second layer, air and haze, fog, wind, lightning, and "
+            "every other setting the preset already sets) into this weather's preset, a new one if the weather has none, "
+            "and saves its file. Without a game weather it stores into the selected preset.");
+          ImGui::EndPopup();
         }
-        RemixGui::SetTooltipToLastWidgetOnHover(
-          "Copies what you see now into the normal Sky tabs and pauses the presets, so the sliders show exactly what "
-          "will be saved. Then press Save look. Your own settings are put back afterwards. Without a game weather it "
-          "tunes the selected preset.");
-        ImGui::SameLine();
-        if (ImGui::Button("Save current look to this weather")) {
-          NumosWeather::Preset* target = !weatherId.empty() ? bound : selected;
-          NumosWeather::Preset& stored = weather.storeLook(target, weatherId);
-          std::string error;
-          window.selected = stored.name;
-          window.status = weather.save(stored, &error) ? "Saved the current look to " + stored.name + "."
-                                                       : "Save failed: " + error;
-        }
-        RemixGui::SetTooltipToLastWidgetOnHover(
-          "One click: stores exactly what is on screen now (clouds, second layer, air and haze, fog, wind, lightning, and "
-          "every other setting the preset already sets) into this weather's preset, a new one if the weather has none, "
-          "and saves its file. Without a game weather it stores into the selected preset.");
-        ImGui::EndDisabled();
       } else {
         const std::string& target = weather.tuningPreset();
-        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "Tuning %s  ->  %s",
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(attentionColor(), "Tuning %s  ->  %s",
                            weather.tuningWeather().empty() ? "the selected preset" : weather.tuningWeather().c_str(),
                            target.empty() ? "a new preset" : target.c_str());
+        ImGui::SameLine();
         if (ImGui::Button("Save look")) {
           if (NumosWeather::Preset* stored = weather.finishTuning(true)) {
             window.selected = stored->name;
@@ -1888,25 +2908,30 @@ namespace dxvk {
           window.status = "Tuning cancelled; your settings are restored.";
         }
       }
+    }
 
-      // Seeds.
-      ImGui::Separator();
-      seedTools(ctx, weather, window);
-
-      // The preset list and the selected preset's editor.
-      ImGui::Separator();
-      if (weather.find(window.selected) == nullptr) {
-        window.selected = weather.presets().empty() ? std::string() : weather.presets().front().name;
+    void presetWindowBody(DxvkContext* ctx, NumosWeather& weather, PresetWindow& window) {
+      presetHeader(weather, window);
+      if (window.showTools) {
+        if (ImGui::BeginTabBar("PresetTools")) {
+          if (ImGui::BeginTabItem("Seed")) {
+            seedTools(ctx, weather, window);
+            ImGui::EndTabItem();
+          }
+          if (ImGui::BeginTabItem("Files")) {
+            presetFiles(weather, window);
+            ImGui::EndTabItem();
+          }
+          ImGui::EndTabBar();
+        }
       }
-      presetList(weather, window);
-      ImGui::SameLine();
-      ImGui::BeginChild("presetEdit", ImVec2(0.0f, 0.0f), false);
-      if (NumosWeather::Preset* p = weather.find(window.selected)) {
-        presetEditor(weather, *p, window);
-      } else {
-        ImGui::TextDisabled("Select or add a preset.");
+      ImGui::Separator();
+      presetStatus(weather, window);
+      if (!window.status.empty()) {
+        hintText(window.status);
       }
-      ImGui::EndChild();
+      ImGui::Separator();
+      presetPanes(weather, window);
     }
   }
 
@@ -1935,7 +2960,8 @@ namespace dxvk {
       return;
     }
     RtxOptionLayerTarget layerTarget(RtxOptionEditTarget::User);
-    ImGui::SetNextWindowSize(ImVec2(820.0f, 760.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(900.0f, 760.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(560.0f, 360.0f), ImVec2(FLT_MAX, FLT_MAX));
     if (!ImGui::Begin("Weather Presets", &window.open)) {
       ImGui::End();
       return;

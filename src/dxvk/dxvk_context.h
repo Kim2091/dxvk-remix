@@ -26,6 +26,7 @@
 #include "dxvk_cmdlist.h"
 #include "dxvk_context_state.h"
 #include "dxvk_data.h"
+#include "dxvk_frame_timeline.h"
 #include <optional>
 
 namespace dxvk {
@@ -113,6 +114,17 @@ namespace dxvk {
      * \returns Active command list
      */
     Rc<DxvkCommandList> endRecording();
+
+    // NV-DXVK start: Discard a partially recorded command list
+    /**
+     * \brief Discards the active command list
+     *
+     * Drops the active command list and all pending barriers without
+     * submitting them. Use this after an exception interrupts recording,
+     * since pending barriers can reference resources that no longer exist.
+     */
+    void discardRecording();
+    // NV-DXVK end
 
     /**
      * \brief Flushes command buffer
@@ -1153,9 +1165,47 @@ namespace dxvk {
     /**
      * \brief Writes to a timestamp query
      * \param [in] query The timestamp query
+     * \param [in] cmdBuffer Command buffer of the current list that writes it
      */
     void writeTimestamp(
-      const Rc<DxvkGpuQuery>&   query);
+      const Rc<DxvkGpuQuery>&   query,
+            DxvkCmdBuffer       cmdBuffer = DxvkCmdBuffer::ExecBuffer);
+
+    /**
+     * \brief Names the kind of the GPU work recorded from here on
+     *
+     * With rtx.profile.detailedLogging, the ray tracing context times the kinds
+     * on the sampled frames. A plain context ignores it.
+     * \param [in] work The kind
+     * \returns The kind before
+     */
+    virtual perf::GpuWork setGpuWork(perf::GpuWork work) { return work; }
+
+    /**
+     * \brief Names the kind of the game's next draws by the bound render targets
+     *
+     * The frontends call it after they bound the game's render targets.
+     */
+    virtual void setGpuWorkFromTargets() { }
+
+    /**
+     * \brief Names the kind of the next command in the init command buffer
+     *
+     * That buffer runs before all other commands of the list. The ray tracing
+     * context counts and times its commands per kind. A plain context ignores it.
+     */
+    virtual void onInitWork(perf::GpuWork work, VkDeviceSize bytes) { }
+
+    /**
+     * \brief Times the command lists of this context as one kind of work
+     *
+     * For contexts that submit to the graphics queue beside the ray tracing one.
+     * With rtx.profile.detailedLogging, every list then writes a timestamp at its
+     * start and at its end (DxvkObjects::gpuListTimes).
+     */
+    void setListWork(perf::GpuWork work) {
+      m_listWork = work;
+    }
     
     /**
      * \brief Queues a signal
@@ -1315,6 +1365,15 @@ namespace dxvk {
     DxvkBarrierControlFlags m_barrierControl;
     
     DxvkGpuQueryManager     m_queryManager;
+
+    // The kind of this context's command lists (setListWork), and the timestamp at the start of the open one.
+    perf::GpuWork           m_listWork = perf::GpuWork::Count;
+    Rc<DxvkGpuQuery>        m_listBegin;
+
+    // Called before the first and after the last command of every command list.
+    virtual void onListStart();
+    virtual void onListEnd();
+
     DxvkStagingBuffer       m_staging;
     
     DxvkRenderTargetLayouts m_rtLayouts = { };
@@ -1503,7 +1562,7 @@ namespace dxvk {
     
     virtual void updateComputeShaderResources();
     virtual void updateRaytracingShaderResources();
-    void updateGraphicsShaderResources();
+    virtual void updateGraphicsShaderResources();
 
     template<VkPipelineBindPoint BindPoint>
     void updateShaderResources(
@@ -1616,4 +1675,27 @@ namespace dxvk {
             VkDeviceSize              size);
   };
   
+
+  /**
+   * \brief Names the kind of the GPU work recorded in its lifetime
+   *
+   * Puts the kind before it back at the end (DxvkContext::setGpuWork).
+   */
+  class DxvkGpuWorkScope {
+  public:
+    DxvkGpuWorkScope(DxvkContext& ctx, perf::GpuWork work)
+    : m_ctx(ctx), m_previous(ctx.setGpuWork(work)) { }
+
+    ~DxvkGpuWorkScope() {
+      m_ctx.setGpuWork(m_previous);
+    }
+
+    DxvkGpuWorkScope(const DxvkGpuWorkScope&) = delete;
+    DxvkGpuWorkScope& operator=(const DxvkGpuWorkScope&) = delete;
+
+  private:
+    DxvkContext& m_ctx;
+    perf::GpuWork m_previous;
+  };
+
 }

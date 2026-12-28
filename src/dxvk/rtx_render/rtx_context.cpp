@@ -34,7 +34,9 @@
 #include "rtx_session_log.h"
 #include "rtx_asset_exporter.h"
 #include "rtx_options.h"
+#include "rtx_host_particles.h"
 #include "rtx_pre_exposure.h"
+#include "rtx_host_calibration.h"
 #include "rtx_bindless_resource_manager.h"
 #include "rtx_opacity_micromap_manager.h"
 #include "rtx_asset_replacer.h"
@@ -42,6 +44,7 @@
 #include "rtx_texture_manager.h"
 #include "rtx_neural_radiance_cache.h"
 #include "rtx_sharc.h"
+#include "rtx_pt_performance.h"
 #include "rtx_fork_hooks.h"
 #include "rtx_fork_light_bvh_pass.h"
 #include "rtx_fork_shadow_rays.h"
@@ -156,6 +159,11 @@ namespace dxvk {
     };
 
     ctx->blitImage(dstImage, swizzle, srcImage, swizzle, blitInfo, filter);
+  }
+
+  void RtxContext::stretchCompositeToOutput(Rc<DxvkContext> ctx, const Resources::RaytracingOutput& rtOutput) {
+    blitImageHelper(ctx, rtOutput.m_compositeOutput.image(Resources::AccessType::Read),
+                    rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image, VK_FILTER_LINEAR);
   }
 
   RtxContext::RtxContext(const Rc<DxvkDevice>& device)
@@ -421,6 +429,14 @@ namespace dxvk {
     }
 
     const RtCamera& mainCamera = getSceneManager().getCamera();
+    // What restarted the temporal history this frame, for the log line below.
+    std::string resetReasons = m_resetHistory ? "start, resolution or mode change; " : "";
+    if (mainCamera.isCameraCut()) {
+      resetReasons += str::format("camera jumped ",
+        length(mainCamera.getViewToWorld()[3] - mainCamera.getPreviousViewToWorld()[3]), " units; ");
+    } else if (mainCamera.isViewHistoryInvalidated(m_device->getCurrentFrameId())) {
+      resetReasons += "view history invalidated (camera cut signal or camera medium change); ";
+    }
     m_resetHistory = m_resetHistory || mainCamera.isViewHistoryInvalidated(m_device->getCurrentFrameId());
 
     // Call onFrameBegin callbacks for RtxPases
@@ -430,21 +446,34 @@ namespace dxvk {
                                       upscaledExtent, m_resetHistory, mainCamera.isCameraCut());
 
     // Force history reset on integrate indirect mode change to discard incompatible history 
-    if (RtxOptions::integrateIndirectMode() != m_prevIntegrateIndirectMode) {
+    if (RtxOptions::resolvedIntegrateIndirectMode() != m_prevIntegrateIndirectMode) {
       m_resetHistory = true;
-      m_prevIntegrateIndirectMode = RtxOptions::integrateIndirectMode();
+      resetReasons += "indirect mode change; ";
+      m_prevIntegrateIndirectMode = RtxOptions::resolvedIntegrateIndirectMode();
     }
 
     // A sparse rendering sampling rate change resets history, so the image converges at the new rate from scratch.
     const float sparseRenderingSamplingRate = m_common->metaSparseRendering().getSamplingRate();
     if (sparseRenderingSamplingRate != m_prevSparseRenderingSamplingRate) {
       m_resetHistory = true;
+      resetReasons += str::format("sparse rendering rate ", m_prevSparseRenderingSamplingRate, " -> ", sparseRenderingSamplingRate, "; ");
       m_prevSparseRenderingSamplingRate = sparseRenderingSamplingRate;
     }
 
-    if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache &&
+    if (RtxOptions::resolvedIntegrateIndirectMode() == IntegrateIndirectMode::NeuralRadianceCache &&
         m_common->metaNeuralRadianceCache().isResettingHistory()) {
       m_resetHistory = true;
+      resetReasons += "neural radiance cache reset; ";
+    }
+
+    // One line per restart (a run of reset frames counts once): the image darkens and blurs for about a second after it.
+    static uint32_t s_lastResetFrame = 0;
+    if (m_resetHistory) {
+      const uint32_t frame = m_device->getCurrentFrameId();
+      if (s_lastResetFrame == 0 || frame > s_lastResetFrame + 1) {
+        Logger::info(str::format("[HistoryReset] frame ", frame, ": ", resetReasons));
+      }
+      s_lastResetFrame = frame;
     }
 
     // Release resources when switching upscalers
@@ -605,13 +634,9 @@ namespace dxvk {
       m_frameLastInjected = m_device->getCurrentFrameId();
     }
 
-    if (RtxOptions::upscalerType() == UpscalerType::DLSS && !common->metaDLSS().supportsDLSS()) {
-      RtxOptions::upscalerType.setDeferred(UpscalerType::TAAU);
-    }
+    RtxOptions::replaceUnsupportedUpscaler(m_device.ptr());
 
-    if (DxvkDLFG::enable() && !common->metaDLFG().supportsDLFG()) {
-      DxvkDLFG::enable.setDeferred(false);
-    }
+    common->metaFrameGenerationStatus().update();
     
 #ifdef REMIX_DEVELOPMENT
     // Update the Shader Manager
@@ -620,8 +645,6 @@ namespace dxvk {
 #endif
 
     common->getTextureManager().processAllHotReloadRequests();
-
-    RtxPerfLog::syncGlobals();
 
     const float gpuIdleTimeMilliseconds = getGpuIdleTimeSinceLastCall();
     Metrics::TestTraceSample testTraceSample;
@@ -663,7 +686,7 @@ namespace dxvk {
 
       if (captureTestScreenshot) {
         Logger::info(str::format("RTX: Test screenshot capture triggered"));
-        Logger::info(str::format("RTX: Use separate denoiser ", RtxOptions::denoiseDirectAndIndirectLightingSeparately()));
+        Logger::info(str::format("RTX: Use separate denoiser ", RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately()));
         Logger::info(str::format("RTX: Use rtxdi ", RtxOptions::useRTXDI()));
         Logger::info(str::format("RTX: Use dlss ", RtxOptions::isDLSSOrRayReconstructionEnabled()));
         Logger::info(str::format("RTX: Use ray reconstruction ", RtxOptions::isRayReconstructionEnabled()));
@@ -684,6 +707,8 @@ namespace dxvk {
       this->spillRenderPass(false);
 
       {
+        const perf::TimedPart timedPart;
+        const DxvkGpuWorkScope gpuWork(*this, perf::GpuWork::TextureUpload);
         const auto texUploadStart = std::chrono::steady_clock::now();
         getCommonObjects()->getTextureManager().submitTexturesToDeviceLocal(this, m_execBarriers, m_execAcquires);
         m_perfCpu.texUploadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - texUploadStart).count();
@@ -692,8 +717,11 @@ namespace dxvk {
       m_execBarriers.recordCommands(m_cmd);
 
       ScopedGpuProfileZone(this, "InjectRTX");
+      perf::TimedPart timedInject;
       const auto frameTimingInjectStart = std::chrono::steady_clock::now();
       double frameTimingScenePrepMs = 0.0;
+      m_stageCpuNs = m_perfLog.active() ? perf::nowNs() : 0;
+      m_gpuOutputExtent = { targetImage->info().extent.width, targetImage->info().extent.height };
 
       // Signal Reflex rendering start
 
@@ -705,10 +733,12 @@ namespace dxvk {
       m_submitContainsInjectRtx = true;
       m_cachedReflexFrameId = cachedReflexFrameId;
 
+      // Performance mode's first hit Auto picks this frame's path before any pass reads it.
+      m_common->metaRasterFirstHit().onFrameBegin();
       beginGpuStageTiming();
 
       // Resolved once per frame, so a mid-frame option change cannot split twice.
-      const uint32_t preGatePoint = RtxPerfLog::presentWaitPacing() ? std::min(RtxPerfLog::presentWaitPreGateFlush(), 4u) : 0u;
+      const uint32_t preGatePoint = RtxPerfLog::presentWaitPacingActive() ? std::min(RtxPerfLog::presentWaitPreGateFlush(), 4u) : 0u;
       uint64_t preGateBuildBase[8] = {};
       if (preGatePoint) {
         getSceneManager().getAccelManager().getCumulativeBuildCounts(preGateBuildBase);
@@ -724,11 +754,19 @@ namespace dxvk {
         pipelineManager.remixShaderCompilationCount() + pipelineManager.backgroundShaderCompilationCount());
       m_device->getCommon()->getRtxInitializer().onRaytracedFrame();
 
+      bookStageCpu("FrameSetup");
+
       // Update all the GPU buffers needed to describe the scene
       {
         const auto scenePrepStart = std::chrono::steady_clock::now();
+        // The scene preparation times its own phases on the CPU.
+        const uint64_t stageCpuNs = std::exchange(m_stageCpuNs, 0);
+        // A render origin shift moves last frame's positions before any pass reads them. The first one is the particle
+        // simulation in prepareSceneData.
+        dispatchOriginShiftHistory(getResourceManager().getRaytracingOutput());
         getSceneManager().prepareSceneData(this, m_execBarriers);
         frameTimingScenePrepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scenePrepStart).count();
+        m_stageCpuNs = stageCpuNs != 0 ? perf::nowNs() : 0;
       }
       recordGpuStageTiming("ScenePreparation");
 
@@ -768,6 +806,31 @@ namespace dxvk {
         // The frame feature mask, after the TLAS build and the light upload, before every pass that reads it.
         m_frameFeatures = computeFrameFeatures(*this, rtOutput.m_raytraceArgs);
         logFrameFeatures(m_frameFeatures);
+        ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Relief, m_frameFeatures.reliefExtras());
+        ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Unordered, m_frameFeatures.indirectUnordered());
+        ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Layers, m_frameFeatures.layers());
+        // Split coat PSR's flag bits are cleared and set only by the kernels with the layer code, so without them its
+        // readers must not trust the bits (documentation/EnergyConservingBsdf.md, "Split coat PSR").
+        if (!m_frameFeatures.layers() && rtOutput.m_raytraceArgs.opaqueMaterialArgs.enableSplitCoatPsr) {
+          rtOutput.m_raytraceArgs.opaqueMaterialArgs.enableSplitCoatPsr = 0;
+          const uint32_t splitOff = 0;
+          writeToBuffer(getResourceManager().getConstantsBuffer(),
+                        offsetof(RaytraceArgs, opaqueMaterialArgs) + offsetof(OpaqueMaterialArgs, enableSplitCoatPsr),
+                        sizeof(splitOff), &splitOff);
+        }
+        // The water coat needs the layer images, which exist only with the layers kernels. Kernels that carry the
+        // layer code without a twin would otherwise take the coat path on such a frame (documentation/Wetness.md,
+        // "Wetness as a coat").
+        if (!m_frameFeatures.layers() && rtOutput.m_raytraceArgs.wetnessCoat) {
+          rtOutput.m_raytraceArgs.wetnessCoat = 0;
+          const uint32_t coatOff = 0;
+          writeToBuffer(getResourceManager().getConstantsBuffer(), offsetof(RaytraceArgs, wetnessCoat), sizeof(coatOff), &coatOff);
+        }
+        // The layer images, from the first frame with a layered material on (kept: the scene bit is sticky).
+        if (m_frameFeatures.layers() && !rtOutput.m_primaryLayers.isValid()) {
+          auto thisRef = Rc<DxvkContext> { this };
+          rtOutput.createLayerImages(thisRef, downscaledExtent);
+        }
         recordGpuStageTiming("RaytraceArgsAfterAtmosphere");
         preGateFlush(2);
 
@@ -801,8 +864,13 @@ namespace dxvk {
         
         if (captureScreenImage && captureDebugImage) {
           takeScreenshot("baseReflectivity", rtOutput.m_primaryBaseReflectivity.image(Resources::AccessType::Read));
-          takeScreenshot("sharedSubsurfaceData", rtOutput.m_sharedSubsurfaceData.image);
-          takeScreenshot("sharedSubsurfaceDiffusionProfileData", rtOutput.m_sharedSubsurfaceDiffusionProfileData.image);
+          // The subsurface buffers only exist while the scene has subsurface or thin opaque materials, see Resources::onFrameBegin.
+          if (rtOutput.m_sharedSubsurfaceData.isValid()) {
+            takeScreenshot("sharedSubsurfaceData", rtOutput.m_sharedSubsurfaceData.image);
+          }
+          if (rtOutput.m_sharedSubsurfaceDiffusionProfileData.isValid()) {
+            takeScreenshot("sharedSubsurfaceDiffusionProfileData", rtOutput.m_sharedSubsurfaceDiffusionProfileData.image);
+          }
         }
 
         // Demodulation
@@ -860,6 +928,9 @@ namespace dxvk {
           dispatchNIS(rtOutput);
         } else if (m_currentUpscaler == InternalUpscaler::TAAU){
           dispatchTemporalAA(rtOutput);
+        } else if (rtOutput.m_compositeOutputExtent != rtOutput.m_finalOutputExtent) {
+          // The selected upscaler set the render resolution but could not start in this frame.
+          stretchCompositeToOutput(this, rtOutput);
         } else {
           copyImage(
             rtOutput.m_finalOutput.resource(Resources::AccessType::Write).image,
@@ -883,6 +954,19 @@ namespace dxvk {
         const bool dlssNrEnabled = dispatchDlssNR(rtOutput);
         recordGpuStageTiming("DlssNR");
         m_perfCpu.dlssNr = dlssNrEnabled;
+
+        // Raster particles are drawn after DLSS-NR, which would denoise their streaks, and before the
+        // post-processing stack, so every post effect applies to them.
+        m_common->metaRasterParticles().dispatch(*this, m_state, rtOutput);
+        recordGpuStageTiming("RasterParticles");
+
+        // The wetness cover map, against this frame's TLAS, for the next frame's surfaces.
+        m_common->metaWetness().dispatchCoverMap(*this, rtOutput);
+        recordGpuStageTiming("WetnessCoverMap");
+
+        // The shadow in a game's light in the air, for the effects of the post-processing stack.
+        m_common->metaAirShadow().dispatch(*this, rtOutput);
+        recordGpuStageTiming("AirShadow");
 
         // Final output pass converts the linear post-tonemap LDR image to sRGB and applies
         // dithering as the very last step. SRGB conversion is suppressed for screenshot
@@ -910,6 +994,10 @@ namespace dxvk {
             takeScreenshot("worldMotion", rtOutput.m_primaryVirtualMotionVector.image(Resources::AccessType::Read));
             takeScreenshot("linearZ", rtOutput.m_primaryLinearViewZ.image);
           }
+        }
+
+        if (m_common->metaRayViews().dispatch(*this, rtOutput, !performSRGBConversion)) {
+          recordGpuStageTiming("RayView");
         }
 
         // Set up output src
@@ -940,6 +1028,13 @@ namespace dxvk {
 
       endGpuStageTiming();
       const double injectMsForTiming = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameTimingInjectStart).count();
+      timedInject.end();
+      if (m_perfLog.active()) {
+        m_commandClock.change(uint32_t(m_gpuWork), perf::nowNs());
+        for (uint32_t i = 0; i < perf::kGpuWorkCount; ++i) {
+          m_perfCpu.commandMs[i] = m_commandClock.takeMs(i);
+        }
+      }
       recordPerfWindow(injectMsForTiming, frameTimingScenePrepMs);
       if (m_perfLog.active()) {
         m_perfCpu.injectMs = injectMsForTiming;
@@ -954,6 +1049,7 @@ namespace dxvk {
           m_perfCpu.transientKept = transient.kept;
           m_perfCpu.transientMoved = transient.moved;
           m_perfCpu.transientPosed = transient.posed;
+          m_perfCpu.transientWind = transient.wind;
           m_perfCpu.transientBuilt = transient.built;
           m_perfCpu.transientDeclined = transient.declined;
           m_perfCpu.transientUnseenKept = transient.unseenKept;
@@ -962,8 +1058,10 @@ namespace dxvk {
           m_perfCpu.transientBuiltMovedFull = transient.builtMovedFull;
           m_perfCpu.transientBuiltDescription = transient.builtDescription;
           m_perfCpu.transientBuiltAssets = transient.builtAssets;
+          m_perfCpu.transientContent = transient.content;
           m_perfCpu.transientBuiltBlocked = transient.builtBlocked;
           m_perfCpu.lightSlotsUploaded = getSceneManager().getLightManager().getLightSlotsUploaded();
+          m_perfCpu.apiLightsReplaced = getSceneManager().getLightManager().getExternalLightsReplaced();
         }
         m_perfLog.onFrame(*this, m_perfCpu);
       }
@@ -975,9 +1073,12 @@ namespace dxvk {
 
     // The settings sweep changes options here so this frame's option update applies them.
     m_common->metaSettingsSweep().onFrameEnd(*this, isCameraValid, raytracedThisFrame);
+    m_common->metaSkyHazeTiming().onFrameEnd(*this, isCameraValid, raytracedThisFrame);
 
     // apply changes to RtxOptions after the frame has ended
     RtxOptionManager::applyPendingValues(m_device.ptr(), /* forceOnChange */ false);
+    // Clears before the next frame, so that it does not render the old scene with the new options.
+    getSceneManager().clearIfRequested(this);
 
     // Update stats
     updateMetrics(gpuIdleTimeMilliseconds);
@@ -987,10 +1088,19 @@ namespace dxvk {
 
   void RtxContext::endFrame(std::uint64_t cachedReflexFrameId, Rc<DxvkImage> targetImage, bool callInjectRtx) {
 
+    // Runs on every Remix present, including frames that skip ray tracing (menus, loading screens), so the present
+    // path and the submission thread see the configured values from the first present on.
+    RtxPerfLog::syncGlobals();
+
     if (callInjectRtx) {
       // Fallback inject (is a no-op if already injected this frame, or no valid RT scene)
       injectRTX(cachedReflexFrameId, targetImage);
+    } else if (m_frameLastInjected != m_device->getCurrentFrameId()) {
+      // A frame of an API host that is not ray traced (a main menu, a loading screen): injectRTX does not run, so the
+      // option changes are applied here. Otherwise the Remix menu's own hotkey only took effect in the next world.
+      RtxOptionManager::applyPendingValues(m_device.ptr(), /* forceOnChange */ false);
     }
+    stepGpuFrameTiming();
 
 #ifdef REMIX_DEVELOPMENT
     queryAvailableResourceAliasing();
@@ -1069,6 +1179,8 @@ namespace dxvk {
       }
       return;
     }
+    const perf::TimedPart timedPart;
+    const DxvkGpuWorkScope gpuWork(*this, perf::GpuWork::SceneUpdate);
     const auto start = std::chrono::steady_clock::now();
     SceneManager& sceneManager = getSceneManager();
     sceneManager.m_timeApiDraws = m_perfCpuActive;
@@ -1092,6 +1204,8 @@ namespace dxvk {
   }
 
   void RtxContext::drainSceneCommands(uint64_t bound) {
+    const perf::SpentScope spent { perf::Spent::Objects };
+    const DxvkGpuWorkScope gpuWork(*this, perf::GpuWork::SceneUpdate);
     stress::delay(stress::Site::SceneCommands);
     scene::SceneCommandQueue& queue = getSceneManager().retainedScene().queue();
     frontend::SceneInterface sceneInterface { *this };
@@ -1165,13 +1279,15 @@ namespace dxvk {
     }
   }
 
-  void RtxContext::commitRetainedExternalGeometry(const Vector3& sceneOrigin) {
+  void RtxContext::commitRetainedExternalGeometry() {
+    const perf::TimedPart timedPart;
+    const DxvkGpuWorkScope gpuWork(*this, perf::GpuWork::SceneUpdate);
     const auto start = std::chrono::steady_clock::now();
     SceneManager& sceneManager = getSceneManager();
     SceneManager::RetainedReplayStats stats;
     // The scene's direct lane first, then the legacy lane replays what it kept.
     RetainedScene::FrameStats direct;
-    sceneManager.retainedScene().frame(this, sceneOrigin, direct);
+    sceneManager.retainedScene().frame(this, direct);
     m_perfCpu.sceneDirect += direct.direct;
     m_perfCpu.sceneLegacy += direct.legacy;
     m_perfCpu.sceneCreated += direct.created;
@@ -1179,7 +1295,6 @@ namespace dxvk {
     m_perfCpu.sceneOmmPending += direct.ommPending;
     m_perfCpu.sceneServiced += direct.serviced;
     m_perfCpu.retainedMoved += direct.moved;
-    sceneManager.setRetainedSceneOrigin(sceneOrigin);
     sceneManager.submitRetainedExternalDraws(this, m_perfCpuActive ? &stats : nullptr);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (m_perfWindow.started) {
@@ -1550,7 +1665,7 @@ namespace dxvk {
 
   void RtxContext::getDenoiseArgs(NrdArgs& outPrimaryDirectNrdArgs, NrdArgs& outPrimaryIndirectNrdArgs, NrdArgs& outSecondaryNrdArgs) {
     const bool realtimeDenoiserEnabled = RtxOptions::useDenoiser() && !RtxOptions::useDenoiserReferenceMode();
-    const bool separateDenoiserEnabled = RtxOptions::denoiseDirectAndIndirectLightingSeparately();
+    const bool separateDenoiserEnabled = RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately();
 
     auto& denoiser0 = (separateDenoiserEnabled ? m_common->metaPrimaryDirectLightDenoiser() : m_common->metaPrimaryCombinedLightDenoiser());
     auto& denoiser1 = (separateDenoiserEnabled ? m_common->metaPrimaryIndirectLightDenoiser() : m_common->metaPrimaryCombinedLightDenoiser());
@@ -1586,6 +1701,11 @@ namespace dxvk {
     const uint32_t frameIdx = m_device->getCurrentFrameId();
 
     constants.camera = camera.getShaderConstants();
+
+    // The render origin's cache space and the ray offset floor of the merged BLASes (rtx_render_origin.h).
+    constants.renderToCacheOffset = getSceneManager().renderOrigin().renderToCacheOffset();
+    constants.renderOrigin = Vector3(getSceneManager().renderOrigin().origin());
+    constants.blasPositionErrorFloor = getSceneManager().getAccelManager().getBlasPositionErrorFloor();
 
     // Set the Raytraced Render Target camera matrices
     auto const& renderTargetCamera { getSceneManager().getCameraManager().getCamera(CameraType::RenderToTexture) };
@@ -1627,8 +1747,8 @@ namespace dxvk {
     constants.russianRouletteMaxContinueProbability = RtxOptions::russianRouletteMaxContinueProbability();
     constants.russianRoulette1stBounceMinContinueProbability = RtxOptions::russianRoulette1stBounceMinContinueProbability();
     constants.russianRoulette1stBounceMaxContinueProbability = RtxOptions::russianRoulette1stBounceMaxContinueProbability();
-    constants.pathMinBounces = RtxOptions::pathMinBounces();
-    constants.pathMaxBounces = RtxOptions::pathMaxBounces();
+    constants.pathMinBounces = RtxOptions::resolvedPathMinBounces();
+    constants.pathMaxBounces = RtxOptions::resolvedPathMaxBounces();
     // Note: Probability adjustments always in the 0-1 range and therefore less than FLOAT16_MAX.
     constants.opaqueDiffuseLobeSamplingProbabilityZeroThreshold =
       glm::packHalf1x16(RtxOptions::opaqueDiffuseLobeSamplingProbabilityZeroThreshold());
@@ -1660,6 +1780,7 @@ namespace dxvk {
     constants.emissiveBlendOverrideEmissiveIntensity = glm::packHalf1x16(RtxOptions::emissiveBlendOverrideEmissiveIntensity());
     constants.emissiveIntensity = glm::packHalf1x16(RtxOptions::emissiveIntensity());
     constants.particleSoftnessFactor = glm::packHalf1x16(RtxOptions::particleSoftnessFactor());
+    constants.particleSoftnessMaxDistance = std::max(RtxOptions::particleSoftnessMaxMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale();
 
     constants.psrrMaxBounces = RtxOptions::psrrMaxBounces();
     constants.pstrMaxBounces = RtxOptions::pstrMaxBounces();
@@ -1668,12 +1789,15 @@ namespace dxvk {
     constants.enableEmissiveBlendEmissiveOverride = RtxOptions::enableEmissiveBlendEmissiveOverride();
     constants.enableRtxdi = RtxOptions::rtxdiActive();
     constants.enableSecondaryBounces = RtxOptions::enableSecondaryBounces();
-    constants.enableSeparatedDenoisers = RtxOptions::denoiseDirectAndIndirectLightingSeparately();
+    constants.enableSeparatedDenoisers = RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately();
     constants.enableCalculateVirtualShadingNormals = RtxOptions::useVirtualShadingNormalsForDenoising();
     constants.enableViewModelVirtualInstances = RtxOptions::ViewModel::enableVirtualInstances();
     constants.enablePSRR = RtxOptions::enablePSRR();
     constants.enablePSTR = RtxOptions::enablePSTR();
     constants.psrMaxDistance = std::max(RtxOptions::psrMaxDistanceMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale();
+    constants.psrFadeStart = RtxOptions::psrFadeStartMeters() > 0.0f
+      ? std::min(RtxOptions::psrFadeStartMeters() * RtxOptions::getMeterToWorldUnitScale(), constants.psrMaxDistance)
+      : constants.psrMaxDistance;
     constants.coreMaterialTable = getSceneManager().getCoreMaterialTableIndex();
     constants.coreMaterialExtTable = getSceneManager().getCoreMaterialExtTableIndex();
     constants.legacySurfaceTable = getSceneManager().getLegacySurfaceTableIndex();
@@ -1703,7 +1827,9 @@ namespace dxvk {
     constants.enableIndirectAlphaBlendShadows = RtxOptions::enableIndirectAlphaBlendShadows();
     constants.enableRussianRoulette = RtxOptions::enableRussianRoulette();
     constants.enableDemodulateRoughness = m_common->metaDemodulate().demodulateRoughness();
-    constants.enableReplaceDirectSpecularHitTWithIndirectSpecularHitT = RtxOptions::replaceDirectSpecularHitTWithIndirectSpecularHitT();
+    // A combined denoiser denoises the direct specular light with its own hit distance.
+    constants.enableReplaceDirectSpecularHitTWithIndirectSpecularHitT =
+      RtxOptions::replaceDirectSpecularHitTWithIndirectSpecularHitT() && RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately();
     constants.enablePortalFadeInEffect = RtxOptions::enablePortalFadeInEffect();
     constants.enableEnhanceBSDFDetail = (shouldUseDLSS() || useRR || shouldUseTAA()) && m_common->metaComposite().enableDLSSEnhancement();
     constants.enhanceBSDFIndirectMode = (uint32_t)m_common->metaComposite().dlssEnhancementMode();
@@ -1712,7 +1838,9 @@ namespace dxvk {
     constants.enhanceBSDFDirectLightMaxValue = m_common->metaComposite().dlssEnhancementDirectLightMaxValue();
     constants.enhanceBSDFIndirectLightMaxValue = m_common->metaComposite().dlssEnhancementIndirectLightMaxValue();
     constants.enhanceBSDFIndirectLightMinRoughness = m_common->metaComposite().dlssEnhancementIndirectLightMinRoughness();
-    constants.enableFirstBounceLobeProbabilityDithering = RtxOptions::enableFirstBounceLobeProbabilityDithering();
+    // Sparse rendering turns the dithering off, since it adds to correlation artifacts with ray reconstruction.
+    constants.enableFirstBounceLobeProbabilityDithering =
+      RtxOptions::enableFirstBounceLobeProbabilityDithering() && !m_common->metaSparseRendering().isActive();
     constants.enableUnorderedResolveInIndirectRays = RtxOptions::enableUnorderedResolveInIndirectRays();
     constants.enableProbabilisticUnorderedResolveInIndirectRays = RtxOptions::enableProbabilisticUnorderedResolveInIndirectRays();
     constants.enableTransmissionApproximationInIndirectRays = RtxOptions::enableTransmissionApproximationInIndirectRays();
@@ -1747,12 +1875,14 @@ namespace dxvk {
     if (constants.pomMode == DisplacementMode::Off) {
       constants.pomEnableDirectLighting = false;
       constants.pomEnableIndirectLighting = false;
+      constants.pomEnableIndirectHit = false;
       constants.pomEnableNEECache = false;
       constants.pomEnableReSTIRGI = false;
       constants.pomEnablePSR = true; // enable PSR for materials with heightmaps if POM is completely disabled.
     } else {
       constants.pomEnableDirectLighting = RtxOptions::Displacement::enableDirectLighting();
       constants.pomEnableIndirectLighting = RtxOptions::Displacement::enableIndirectLighting();
+      constants.pomEnableIndirectHit = RtxOptions::Displacement::enableIndirectHit();
       constants.pomEnableNEECache = RtxOptions::Displacement::enableNEECache();
       constants.pomEnableReSTIRGI = RtxOptions::Displacement::enableReSTIRGI();
       constants.pomEnablePSR = RtxOptions::Displacement::enablePSR();
@@ -1803,6 +1933,7 @@ namespace dxvk {
     constants.sssTransmissionSingleScatteringSampleCount = RtxOptions::SubsurfaceScattering::transmissionSingleScatteringSampleCount();
     constants.enableTransmissionDiffusionProfileCorrection = RtxOptions::SubsurfaceScattering::enableTransmissionDiffusionProfileCorrection();
     constants.metersToWorldUnitScale = RtxOptions::getMeterToWorldUnitScale();
+    constants.viewModelDistanceScale = getSceneManager().getInstanceManager().getViewModelDistanceScale();
     constants.enableHeuristicSingleScatteringTransmission = RtxOptions::SubsurfaceScattering::enableHeuristicSingleScatteringTransmission();
     constants.sssArgs.diffusionProfileDebuggingPixel = u16vec2 {
       static_cast<uint16_t>(RtxOptions::SubsurfaceScattering::diffusionProfileDebugPixelPosition().x),
@@ -1813,7 +1944,7 @@ namespace dxvk {
     // Stealing pixels requires indirect light stored in separated buffers instead of combined with direct light,
     // steal samples if separated denoiser is disabled.
     if (restirGISampleStealingMode == ReSTIRGISampleStealing::StealPixel 
-        && !RtxOptions::denoiseDirectAndIndirectLightingSeparately()) {
+        && !RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately()) {
       restirGISampleStealingMode = ReSTIRGISampleStealing::StealSample;
     }
     constants.enableReSTIRGI = restirGI.isActive();
@@ -1868,8 +1999,31 @@ namespace dxvk {
 
     m_common->metaNeeCache().setRaytraceArgs(constants, m_resetHistory);
     constants.surfaceCount = getSceneManager().getAccelManager().getSurfaceCount();
+    constants.neeCacheArgs.previousSurfaceCount = getSceneManager().getAccelManager().getLastFramePrimitiveIDPrefixSumSurfaceCount();
 
     m_common->metaSparseRendering().setSparseRenderingArgs(*this, constants.sparseRenderingArgs);
+    constants.ptPerformanceCounters = PtPerformance::active() || RtxPerfLog::countIndirectMisses();
+
+    // The cheaper rays after the primary hit, set by performance mode's indirect options.
+    uint32_t secondaryRayFlags = 0;
+    float secondaryRayMaxDistance = 0.0f;
+    float secondaryAlphaOpaqueDistance = 0.0f;
+    if (PtPerformance::active()) {
+      const bool nvidiaGpu = m_device->adapter()->deviceProperties().vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
+      const float alphaOpaqueDistance = PtPerformance::resolvedIndirectAlphaOpaqueDistance(nvidiaGpu);
+      secondaryRayFlags |= alphaOpaqueDistance >= 0.0f ? SECONDARY_RAY_FLAG_ALPHA_AS_OPAQUE : 0u;
+      secondaryRayFlags |= PtPerformance::indirectSimpleShading() ? SECONDARY_RAY_FLAG_SIMPLE_SHADING : 0u;
+      secondaryRayMaxDistance = PtPerformance::indirectRayMaxDistance();
+      secondaryAlphaOpaqueDistance = std::max(alphaOpaqueDistance, 0.0f) * RtxOptions::getMeterToWorldUnitScale();
+    }
+    constants.secondaryRayFlags = secondaryRayFlags;
+    constants.secondaryAlphaOpaqueDistance = secondaryAlphaOpaqueDistance;
+    constants.secondaryRayMaxDistance = secondaryRayMaxDistance > 0.0f
+      ? secondaryRayMaxDistance * RtxOptions::getMeterToWorldUnitScale()
+      : std::numeric_limits<float>::max();
+    constants.secondaryGradientScale = (secondaryRayFlags & SECONDARY_RAY_FLAG_SIMPLE_SHADING) != 0
+      ? std::exp2(std::clamp(PtPerformance::secondaryMipBias(), 0.0f, 6.0f))
+      : 1.0f;
 
     auto* cameraTeleportDirectionInfo = getSceneManager().getRayPortalManager().getCameraTeleportationRayPortalDirectionInfo();
     constants.teleportationPortalIndex = cameraTeleportDirectionInfo ? cameraTeleportDirectionInfo->entryPortalInfo.portalIndex + 1 : 0;
@@ -1973,11 +2127,36 @@ namespace dxvk {
       constants.underwaterMurkAbsorbB = murk.z;
     }
 
+    // The room's own light, see rtx/algorithm/room_light.slangh.
+    {
+      // On the same scale as a lamp's radiance (RtLight::writeGPUData): pre-exposure and the lights' calibration.
+      const float strength =
+        std::max(RtxOptions::RoomLight::strength(), 0.0f) * PreExposure::get() * HostCalibration::lightScale();
+      const float reach = RtxOptions::RoomLight::reach() > 0.0f
+        ? RtxOptions::RoomLight::reach()
+        : 1.5f * RtxOptions::getMeterToWorldUnitScale();
+      const Vector3 posX = RtxOptions::RoomLight::posX() * strength;
+      const Vector3 negX = RtxOptions::RoomLight::negX() * strength;
+      const Vector3 posY = RtxOptions::RoomLight::posY() * strength;
+      const Vector3 negY = RtxOptions::RoomLight::negY() * strength;
+      const Vector3 posZ = RtxOptions::RoomLight::posZ() * strength;
+      const Vector3 negZ = RtxOptions::RoomLight::negZ() * strength;
+      const Vector3 total = posX + negX + posY + negY + posZ + negZ;
+      constants.roomLightActive = total.x + total.y + total.z > 0.0f ? 1u : 0u;
+      constants.roomLightInverseReach = 1.0f / std::max(reach, 1e-4f);
+      constants.roomLightPosX = posX;
+      constants.roomLightNegX = negX;
+      constants.roomLightPosY = posY;
+      constants.roomLightNegY = negY;
+      constants.roomLightPosZ = posZ;
+      constants.roomLightNegZ = negZ;
+    }
+
     m_common->metaRtxdiRayQuery().setRaytraceArgs(rtOutput);
     getSceneManager().getLightManager().setRaytraceArgs(
       constants,
-      m_common->metaRtxdiRayQuery().initialSampleCount(),
-      RtxGlobalVolumetrics::initialRISSampleCount(),
+      DxvkRtxdiRayQuery::effectiveInitialSampleCount(),
+      m_common->metaGlobalVolumetrics().effectiveInitialRISSampleCount(),
       RtxOptions::risLightSampleCount());
 
     constants.resolveTransparencyThreshold = RtxOptions::resolveTransparencyThreshold();
@@ -1988,11 +2167,42 @@ namespace dxvk {
     constants.skyBrightness = RtxOptions::skyBrightness() * PreExposure::get();
     constants.preExposure = PreExposure::get();
     constants.preExposureHistoryRatio = PreExposure::historyRatio();
+    // Emissive-blend surfaces are capped at a display level for the exposure of the last metered frames
+    // (rtx_host_calibration.h).
+    constants.emissiveFollowsAlphaBlend = HostCalibration::emissiveFollowsAlphaBlend() ? 1u : 0u;
+    constants.emissiveBlendGain = HostCalibration::emissiveBlendGain(PreExposure::trackedExposure());
+    constants.emissiveBlendAddedOver = HostCalibration::addedOver();
+    constants.glowingSurfaceMost = HostCalibration::glowingSurfaceMost(PreExposure::trackedExposure());
+    constants.viewerLight = HostCalibration::viewerLightRadiance(PreExposure::averageLight());
+    constants.emissiveBlendOne = HostCalibration::emissiveBlendOne(RtxOptions::emissiveIntensity(), PreExposure::trackedExposure());
+    constants.emissiveBlendExposureScale = 0.0f;
+    if (HostCalibration::exposureRelativeEmissiveBlends()) {
+      const float exposure = PreExposure::trackedExposure();
+      if (std::isfinite(exposure) && exposure > 0.0f) {
+        constants.emissiveBlendExposureScale = HostCalibration::emissiveBlendDisplayLevel() / exposure;
+      }
+    }
+    constants.glowTextureFollowsSurface = HostCalibration::glowTextureFollowsSurface() ? 1u : 0u;
+    // View model emitters are held at their authored level for the reference exposure (rtx_host_calibration.h).
+    constants.viewModelEmissiveExposureScale = 0.0f;
+    if (HostCalibration::exposureRelativeViewModelEmissive()) {
+      const float exposure = PreExposure::trackedExposure();
+      if (std::isfinite(exposure) && exposure > 0.0f) {
+        const float reference = std::clamp(HostCalibration::viewModelEmissiveReferenceExposure(), 0.01f, 64.0f);
+        constants.viewModelEmissiveExposureScale = reference / exposure;
+      }
+    }
+
+    // Surface wetness (rtx_wetness.h): advanced once per frame here, before the constants are written.
+    {
+      RtxWetness& wetness = m_common->metaWetness();
+      wetness.update(*this);
+      wetness.fillConstants(constants);
+    }
 
     constants.skyMode = static_cast<uint32_t>(RtxOptions::skyMode());
-    // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE, at full
-    // strength. Nothing creates such materials at present.
-    constants.particleSkyAmbientScale = 1.0f;
+    // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE.
+    constants.particleSkyAmbientScale = RtxParticleSystemManager::skyAmbientScale();
 
     const SkyMode currentSkyMode = RtxOptions::skyMode();
     if (currentSkyMode != m_lastSkyMode) {
@@ -2070,6 +2280,10 @@ namespace dxvk {
     constants.wboitEnergyLossCompensation = RtxOptions::wboitEnergyLossCompensation();
     constants.wboitDepthWeightTuning = RtxOptions::wboitDepthWeightTuning();
     constants.wboitEnabled = RtxOptions::wboitEnabled();
+    constants.unorderedSkipHitOpacity = RtxOptions::skipTransparentHits()
+      ? std::max(RtxOptions::skipOpacityThreshold(), 0.0f)
+      : -1.0f;
+    constants.psrUnorderedResolveMaxSteps = secondary_rays::psrMaxSteps(RtxOptions::psrMaxSteps());
 
     constants.eyeArgs.enableEyes = RtxOptions::Eye::enable();
     constants.eyeArgs.normalBendingEyeball = RtxOptions::Eye::eyeballSphereOffset();
@@ -2081,7 +2295,9 @@ namespace dxvk {
     constants.shadowTerminatorArgs.soften = RtxOptions::ShadowTerminator::soften();
 
     // Note: shadow terminator image are allocated/freed based on this RtxOption
-    constants.shadowTerminatorArgs.enableOffset = RtxOptions::ShadowTerminator::enableOffset();
+    // 1 = on, 2 = on and ended in front of the first surface it would pass through
+    constants.shadowTerminatorArgs.enableOffset = !RtxOptions::ShadowTerminator::enableOffset() ? 0u
+      : RtxOptions::ShadowTerminator::stopAtSurfaces() ? 2u : 1u;
     constants.shadowTerminatorArgs.maxArea = std::max(0.f, RtxOptions::ShadowTerminator::maxArea() * RtxOptions::getMeterToWorldUnitScale() * RtxOptions::getMeterToWorldUnitScale());
     constants.shadowTerminatorArgs.maxLength = std::max(0.f, RtxOptions::ShadowTerminator::maxLength() * RtxOptions::getMeterToWorldUnitScale());
 
@@ -2145,6 +2361,8 @@ namespace dxvk {
 
     // Sky provider (NUMOS) outputs, slots 200-213.
     getCommonObjects()->metaNumos().bindCommonResources(*this);
+    // The surface wetness cover map, slot 214.
+    getCommonObjects()->metaWetness().bind(*this);
   }
 
   void RtxContext::bindResourceView(const uint32_t slot, const Rc<DxvkImageView>& imageView, const Rc<DxvkBufferView>& bufferView)
@@ -2208,11 +2426,36 @@ namespace dxvk {
     }
 
     // SHARC is the default mode, so a device without its features falls back before the first frame.
-    if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::Sharc &&
-        !RtxSharc::checkIsSupported(m_device.ptr())) {
+    const char* sharcMissingFeature = RtxSharc::missingFeature(m_device.ptr());
+    if (sharcMissingFeature != nullptr) {
+      Logger::warn(str::format("[RTX] SHARC is not supported: the device lacks ", sharcMissingFeature, "."));
+    }
+    if (RtxOptions::integrateIndirectMode() == IntegrateIndirectMode::Sharc && sharcMissingFeature != nullptr) {
       Logger::warn(str::format("[RTX] SHARC is not supported. Switching indirect illumination mode to ReSTIR GI."));
       RtxOptions::integrateIndirectMode.setImmediately(IntegrateIndirectMode::ReSTIRGI, RtxOptionLayer::getQualityLayer());
     }
+
+    // rtx.sharc.indirectFromCache would select SHARC on its own, so it is turned off as well.
+    if (RtxSharc::indirectFromCache() && sharcMissingFeature != nullptr) {
+      Logger::warn(str::format("[RTX] SHARC is not supported. Turning off rtx.sharc.indirectFromCache."));
+      RtxSharc::indirectFromCache.setImmediately(false, RtxOptionLayer::getQualityLayer());
+    }
+
+    // Performance mode selects SHARC through a runtime flag rather than an option, so the flag follows the device.
+    PtPerformance::setCacheSupported(sharcMissingFeature == nullptr);
+
+    // Off NVIDIA, SHARC runs as compute kernels in every indirect mode (DxvkPathtracerIntegrateIndirect::sharcUsesCompute).
+    const bool nvidiaGpu = m_device->adapter()->deviceProperties().vendorID == static_cast<uint32_t>(DxvkGpuVendor::Nvidia);
+    std::string ptPerformanceCachePath;
+    if (sharcMissingFeature != nullptr) {
+      ptPerformanceCachePath = str::format("the preset's indirect mode (the device lacks ", sharcMissingFeature, ")");
+    } else if (nvidiaGpu) {
+      ptPerformanceCachePath = "SHARC (NVIDIA GPU)";
+    } else {
+      ptPerformanceCachePath = "SHARC as compute kernels";
+    }
+    Logger::info(str::format("[PtPerformance] Indirect light in performance mode: ", ptPerformanceCachePath, ", performance mode is ",
+                             PtPerformance::active() ? "on." : "off."));
   }
 
   void RtxContext::dispatchVolumetrics(const Resources::RaytracingOutput& rtOutput) {
@@ -2225,6 +2468,43 @@ namespace dxvk {
     }
   }
 
+  namespace {
+    // The timestamp queries are reset in the init command buffer of the same submission that writes them (dxvk_cmdlist.h
+    // cmdResetQuery, no host reset). Until that submission runs, a recycled query still reports its previous value as
+    // "available", so wait until the sample's submission has certainly executed.
+    constexpr uint32_t kGpuStageReadDelayFrames = 8;
+    // A whole frame waits two frames longer, so the command lists of other contexts beside it are read back by then.
+    constexpr uint32_t kGpuFrameReadDelayFrames = kGpuStageReadDelayFrames + 2;
+    // Timestamps that are not there by then were recorded into a command list that nothing submitted.
+    constexpr uint32_t kGpuSampleMaxAgeFrames = 64;
+
+    // Reads the first `count` timestamps. Any status but Available means that at least one of them is missing.
+    DxvkGpuQueryStatus readTimestamps(const std::vector<Rc<DxvkGpuQuery>>& queries, uint32_t count, std::vector<uint64_t>& times) {
+      times.resize(count);
+      for (uint32_t i = 0; i < count; ++i) {
+        DxvkQueryData data;
+        const DxvkGpuQueryStatus status = queries[i]->getData(data);
+        if (status != DxvkGpuQueryStatus::Available) {
+          return status;
+        }
+        times[i] = data.timestamp.time;
+      }
+      return DxvkGpuQueryStatus::Available;
+    }
+  }
+
+  uint32_t RtxContext::gpuSamplePeriod() const {
+    // Performance mode's first hit Auto and the sky and haze timing test sample every frame while they measure.
+    if (m_common->metaRasterFirstHit().autoMeasuring() || m_common->metaSkyHazeTiming().wantsStageTimestamps()) {
+      return 1u;
+    }
+    if (gpuStages()) {
+      return 120u;
+    }
+    const bool detailed = m_perfLog.active() || RtxPerfLog::liveTraceReadout() || m_common->metaSettingsSweep().isMeasuring();
+    return detailed ? std::max(1u, RtxPerfLog::detailedGpuSamplePeriod()) : 30u;
+  }
+
   void RtxContext::beginGpuStageTiming() {
     m_gpuStageSlot = -1;
     const bool perfWindowOn = m_perfWindow.started;
@@ -2232,46 +2512,34 @@ namespace dxvk {
     const bool liveTraceOn = RtxPerfLog::liveTraceReadout();
     RtxSettingsSweep& sweep = m_common->metaSettingsSweep();
     const bool sweepOn = sweep.isMeasuring();
-    if (!(gpuStages() || perfWindowOn || perfLogOn || liveTraceOn || sweepOn) || !m_device->adapter()->deviceProperties().limits.timestampComputeAndGraphics) {
+    RtxSkyHazeTiming& skyHazeTiming = m_common->metaSkyHazeTiming();
+    const bool skyHazeOn = skyHazeTiming.measuringStages() || skyHazeTiming.wantsStageTimestamps();
+    RtxRasterFirstHit& rasterFirstHit = m_common->metaRasterFirstHit();
+    const bool firstHitAutoOn = rasterFirstHit.autoMeasuring();
+    const bool overlayOn = RtxPerfOverlay::enable() && RtxPerfOverlay::showPasses();
+    if (!(gpuStages() || perfWindowOn || perfLogOn || liveTraceOn || sweepOn || skyHazeOn || firstHitAutoOn || overlayOn) || !m_device->adapter()->deviceProperties().limits.timestampComputeAndGraphics) {
       return;
+    }
+    if (perfLogOn) {
+      readGpuListTimes();
     }
     for (auto& frame : m_gpuStageFrames) {
       if (!frame.pending) {
         continue;
       }
-      // The timestamp queries are reset in the init command buffer of the same submission that
-      // writes them (dxvk_cmdlist.h cmdResetQuery, no host reset). Until that submission runs, a
-      // recycled query still reports its previous value as "available", so wait until the
-      // sample's submission has certainly executed.
-      static constexpr uint32_t kGpuStageReadDelayFrames = 8;
-      if (m_device->getCurrentFrameId() - frame.frameId < kGpuStageReadDelayFrames) {
+      const uint32_t age = m_device->getCurrentFrameId() - frame.frameId;
+      if (age < (frame.wholeFrame ? kGpuFrameReadDelayFrames : kGpuStageReadDelayFrames)) {
         continue;
       }
-      std::array<DxvkQueryData, 64> data;
-      bool ready = true;
-      for (uint32_t i = 0; i < frame.count; ++i) {
-        const auto status = frame.queries[i]->getData(data[i]);
-        if (status != DxvkGpuQueryStatus::Available) {
-          ready = false;
-          if (status != DxvkGpuQueryStatus::Pending) {
-            frame.pending = false;
-          }
-          break;
-        }
-      }
-      if (!ready) {
+      std::vector<uint64_t> times;
+      const DxvkGpuQueryStatus status = readTimestamps(frame.queries, frame.count, times);
+      if (status != DxvkGpuQueryStatus::Available) {
+        frame.pending = status == DxvkGpuQueryStatus::Pending && age < kGpuSampleMaxAgeFrames;
         continue;
       }
       // A sample whose timestamps are not monotonic is stale or mixed. Drop it so an unsigned wrap
       // cannot poison the averages.
-      bool monotonic = true;
-      for (uint32_t i = 1; i < frame.count; ++i) {
-        if (data[i].timestamp.time < data[i - 1].timestamp.time) {
-          monotonic = false;
-          break;
-        }
-      }
-      if (!monotonic) {
+      if (!std::is_sorted(times.begin(), times.end())) {
         if (perfWindowOn) {
           m_perfWindow.stageSamplesDropped++;
         }
@@ -2279,22 +2547,23 @@ namespace dxvk {
         continue;
       }
       const double scale = m_device->adapter()->deviceProperties().limits.timestampPeriod * 1e-6;
+      std::vector<double> stageMs(frame.count, 0.0);
       // The present-wait idle gap is not Remix GPU work, so it is kept out of the measured total and
       // reported as its own stage.
       double presentGateGapMs = 0.0;
       for (uint32_t i = 1; i < frame.count; ++i) {
-        if (std::strcmp(frame.labels[i], "PresentGateGap") == 0) {
-          presentGateGapMs += double(data[i].timestamp.time - data[i - 1].timestamp.time) * scale;
+        stageMs[i] = double(times[i] - times[i - 1]) * scale;
+        if (std::strcmp(frame.labels[i], perf::kPresentGateGapLabel) == 0) {
+          presentGateGapMs += stageMs[i];
         }
       }
-      if ((perfLogOn || liveTraceOn || sweepOn) && frame.count > 1) {
-        std::array<double, 80> stageMs;
-        for (uint32_t i = 1; i < frame.count; ++i) {
-          stageMs[i] = double(data[i].timestamp.time - data[i - 1].timestamp.time) * scale;
-        }
-        const double measuredMs = double(data[frame.count - 1].timestamp.time - data[0].timestamp.time) * scale - presentGateGapMs;
+      const double measuredMs = double(times.back() - times.front()) * scale - presentGateGapMs;
+      if (frame.count > 1) {
         if (perfLogOn) {
           m_perfLog.onGpuSample(frame.frameId, frame.labels.data() + 1, stageMs.data() + 1, frame.count - 1, measuredMs);
+          if (frame.wholeFrame) {
+            readWholeGpuFrame(frame, times, scale);
+          }
         }
         if (liveTraceOn) {
           RtxPerfLog::onLiveTraceSample(frame.frameId, frame.labels.data() + 1, stageMs.data() + 1, frame.count - 1, measuredMs);
@@ -2302,64 +2571,86 @@ namespace dxvk {
         if (sweepOn) {
           sweep.onGpuSample(frame.frameId, measuredMs);
         }
+        if (skyHazeOn) {
+          skyHazeTiming.onGpuSample(frame.frameId, frame.labels.data() + 1, stageMs.data() + 1, frame.count - 1, measuredMs);
+        }
+        if (overlayOn) {
+          m_common->metaPerfOverlay().onGpuSample(frame.labels.data() + 1, stageMs.data() + 1, frame.count - 1);
+        }
       }
       for (uint32_t i = 1; i < frame.count; ++i) {
-        const double milliseconds = double(data[i].timestamp.time - data[i - 1].timestamp.time) * scale;
         if (perfWindowOn) {
           auto stageIt = std::find_if(m_perfWindow.stages.begin(), m_perfWindow.stages.end(),
             [&](const PerfWindow::Stage& s) { return std::strcmp(s.label, frame.labels[i]) == 0; });
           if (stageIt == m_perfWindow.stages.end()) {
-            m_perfWindow.stages.push_back({ frame.labels[i], milliseconds });
+            m_perfWindow.stages.push_back({ frame.labels[i], stageMs[i] });
           } else {
-            stageIt->ms += milliseconds;
+            stageIt->ms += stageMs[i];
           }
         }
         if (gpuStages()) {
           Logger::info(str::format("[GPU stages] frame=", frame.frameId, " stage=", frame.labels[i],
-            " ms=", milliseconds));
+            " ms=", stageMs[i]));
+        }
+      }
+      if (firstHitAutoOn) {
+        double rasterMs = 0.0;
+        double gbufferMs = -1.0;
+        bool rasterRan = false;
+        for (uint32_t i = 1; i < frame.count; ++i) {
+          if (std::strcmp(frame.labels[i], "RasterFirstHit") == 0) {
+            rasterRan = true;
+            rasterMs = stageMs[i];
+          } else if (std::strcmp(frame.labels[i], "GBuffer") == 0) {
+            gbufferMs = stageMs[i];
+          }
+        }
+        if (gbufferMs >= 0.0) {
+          rasterFirstHit.onGpuSample(frame.frameId, rasterRan, rasterMs, gbufferMs);
         }
       }
       if (gpuStages()) {
-        Logger::info(str::format("[GPU stages] frame=", frame.frameId, " stage=MeasuredSequence ms=",
-          double(data[frame.count - 1].timestamp.time - data[0].timestamp.time) * scale - presentGateGapMs));
+        Logger::info(str::format("[GPU stages] frame=", frame.frameId, " stage=MeasuredSequence ms=", measuredMs));
       }
       if (perfWindowOn && frame.count > 1) {
         m_perfWindow.stageSamples++;
-        m_perfWindow.stageMeasuredMs += double(data[frame.count - 1].timestamp.time - data[0].timestamp.time) * scale - presentGateGapMs;
+        m_perfWindow.stageMeasuredMs += measuredMs;
       }
       frame.pending = false;
     }
-    const uint32_t samplePeriod = gpuStages() ? 120u
-                                : (perfLogOn || liveTraceOn || sweepOn) ? std::max(1u, RtxPerfLog::detailedGpuSamplePeriod()) : 30u;
-    if (m_gpuStageSampleCounter++ % samplePeriod != 0) {
-      return;
+
+    if (perfLogOn) {
+      // stepGpuFrameTiming chose the sampled frames, because it times them as a whole.
+      if (m_gpuFrameSlot < 0 || m_gpuStageFrames[m_gpuFrameSlot].stagesDone) {
+        return;
+      }
+      m_gpuStageSlot = m_gpuFrameSlot;
+    } else {
+      if (m_gpuStageSampleCounter++ % gpuSamplePeriod() != 0) {
+        return;
+      }
+      const uint32_t slot = m_gpuStageNextSlot++ % m_gpuStageFrames.size();
+      if (m_gpuStageFrames[slot].pending) {
+        return;
+      }
+      m_gpuStageFrames[slot].wholeFrame = false;
+      m_gpuStageSlot = int(slot);
     }
-    const uint32_t slot = m_gpuStageNextSlot++ % m_gpuStageFrames.size();
-    auto& frame = m_gpuStageFrames[slot];
-    if (frame.pending) {
-      return;
-    }
+    GpuStageFrame& frame = m_gpuStageFrames[m_gpuStageSlot];
     frame.count = 0;
+    frame.overLimit = false;
     frame.frameId = m_device->getCurrentFrameId();
-    m_gpuStageSlot = int(slot);
-    recordGpuStageTiming("Begin");
+    if (frame.wholeFrame) {
+      markGpuWork(perf::GpuWork::Stage, true);
+    }
+    writeGpuStageStamp(frame, "Begin");
   }
 
-  void RtxContext::recordGpuStageTiming(const char* label) {
-    m_cmd->perfInfo().lastStage = label; // [GpuStall] context
-    if (m_gpuStageSlot < 0) {
-      return;
+  void RtxContext::writeGpuStageStamp(GpuStageFrame& frame, const char* label) {
+    if (frame.queries.size() <= frame.count) {
+      frame.queries.push_back(m_device->createGpuQuery(VK_QUERY_TYPE_TIMESTAMP, 0, 0));
+      frame.labels.push_back(nullptr);
     }
-    auto& frame = m_gpuStageFrames[m_gpuStageSlot];
-    if (frame.count >= frame.queries.size()) {
-      m_gpuStageSlot = -1;
-      return;
-    }
-    auto& query = frame.queries[frame.count];
-    if (query == nullptr) {
-      query = m_device->createGpuQuery(VK_QUERY_TYPE_TIMESTAMP, 0, 0);
-    }
-    frame.labels[frame.count++] = label;
     // rtx.profile.serializeGpuStageTimestamps: drain everything recorded so far before the stamp,
     // so work still in flight is charged to the stage that recorded it, not to the next one.
     if (RtxPerfLog::serializeGpuStageTimestamps()) {
@@ -2367,17 +2658,246 @@ namespace dxvk {
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
     }
-    writeTimestamp(query);
+    frame.labels[frame.count] = label;
+    writeTimestamp(frame.queries[frame.count]);
+    ++frame.count;
+  }
+
+  void RtxContext::bookStageCpu(const char* label) {
+    if (m_stageCpuNs == 0) {
+      return;
+    }
+    const uint64_t now = perf::nowNs();
+    m_perfCpu.stageMs.add(label, double(now - m_stageCpuNs) / 1e6);
+    m_stageCpuNs = now;
+  }
+
+  void RtxContext::recordGpuStageTiming(const char* label) {
+    m_cmd->perfInfo().lastStage = label; // [GpuStall] context
+    bookStageCpu(label);
+    if (m_gpuStageSlot < 0) {
+      return;
+    }
+    GpuStageFrame& frame = m_gpuStageFrames[m_gpuStageSlot];
+    // The last timestamp closes the frame (endGpuStageTiming).
+    if (frame.count + 1 >= kMaxGpuStageStamps) {
+      ONCE(Logger::warn(str::format("[PerfGpu] A sampled frame took more than ", kMaxGpuStageStamps,
+                                    " GPU stage timestamps. The time after the limit is logged as ", perf::kStageLimitLabel, ".")));
+      frame.overLimit = true;
+      return;
+    }
+    writeGpuStageStamp(frame, label);
   }
 
   void RtxContext::endGpuStageTiming() {
+    static constexpr const char* kLastStage = "OutputAndFrameGeneration";
+    bookStageCpu(kLastStage);
+    m_stageCpuNs = 0;
     if (m_gpuStageSlot >= 0) {
-      recordGpuStageTiming("OutputAndFrameGeneration");
-      if (m_gpuStageSlot >= 0) {
-        m_gpuStageFrames[m_gpuStageSlot].pending = true;
-        m_gpuStageSlot = -1;
+      GpuStageFrame& frame = m_gpuStageFrames[m_gpuStageSlot];
+      writeGpuStageStamp(frame, frame.overLimit ? perf::kStageLimitLabel : kLastStage);
+      frame.stagesDone = true;
+      frame.pending = !frame.wholeFrame;
+      m_gpuStageSlot = -1;
+    }
+    if (m_perfLog.active()) {
+      markGpuWork(perf::GpuWork::FrameEnd, true);
+    }
+  }
+
+  void RtxContext::stepGpuFrameTiming() {
+    if (m_gpuFrameSlot >= 0) {
+      GpuStageFrame& frame = m_gpuStageFrames[m_gpuFrameSlot];
+      m_gpuFrameSlot = -1;
+      // A frame without ray tracing is not logged.
+      if (frame.stagesDone) {
+        writeTimestamp(frame.frameEnd);
+        frame.pending = true;
       }
     }
+    if (!m_perfLog.active() || !m_device->adapter()->deviceProperties().limits.timestampComputeAndGraphics) {
+      m_commandClock.stop();
+      return;
+    }
+    markGpuWork(perf::GpuWork::Other, true);
+    setGpuWorkFromTargets();
+    if (m_gpuStageSampleCounter++ % gpuSamplePeriod() != 0) {
+      return;
+    }
+    const uint32_t slot = m_gpuStageNextSlot++ % m_gpuStageFrames.size();
+    GpuStageFrame& frame = m_gpuStageFrames[slot];
+    if (frame.pending) {
+      return;
+    }
+    if (frame.frameStart == nullptr) {
+      frame.frameStart = m_device->createGpuQuery(VK_QUERY_TYPE_TIMESTAMP, 0, 0);
+      frame.frameEnd = m_device->createGpuQuery(VK_QUERY_TYPE_TIMESTAMP, 0, 0);
+    }
+    frame.count = 0;
+    frame.wholeFrame = true;
+    frame.stagesDone = false;
+    frame.startWork = m_gpuWork;
+    frame.workCount = 0;
+    frame.lastExecMark = 0;
+    frame.initWork = {};
+    m_gpuWorkCommands = m_cmd->workCommandCount();
+    m_gpuInitWork = perf::GpuWork::Count;
+    m_gpuFrameSlot = int(slot);
+    writeTimestamp(frame.frameStart);
+  }
+
+  perf::GpuWork RtxContext::setGpuWork(perf::GpuWork work) {
+    const perf::GpuWork previous = m_gpuWork;
+    // Inside injectRTX the stages take the time.
+    if (work != previous && previous != perf::GpuWork::Stage && perf::g_perfDetailed.load(std::memory_order_relaxed)) {
+      markGpuWork(work, false);
+    }
+    return previous;
+  }
+
+  void RtxContext::setGpuWorkFromTargets() {
+    if (!perf::g_perfDetailed.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const DxvkRenderTargets& targets = m_state.om.renderTargets;
+    for (const DxvkAttachment& color : targets.color) {
+      if (color.view != nullptr) {
+        const VkExtent3D extent = color.view->mipLevelExtent(0);
+        const bool outputSize = extent.width == m_gpuOutputExtent.width && extent.height == m_gpuOutputExtent.height;
+        setGpuWork(outputSize ? perf::GpuWork::RasterScreen : perf::GpuWork::RasterOffscreen);
+        return;
+      }
+    }
+    // Without any target the kind stays, because a game also unbinds its targets to read them.
+    if (targets.depth.view != nullptr) {
+      setGpuWork(perf::GpuWork::RasterDepth);
+    }
+  }
+
+  void RtxContext::markGpuWork(perf::GpuWork work, bool force) {
+    m_gpuWork = work;
+    m_commandClock.change(uint32_t(work), perf::nowNs());
+    if (m_gpuFrameSlot < 0) {
+      return;
+    }
+    GpuStageFrame& frame = m_gpuStageFrames[m_gpuFrameSlot];
+    if (!force) {
+      perf::GpuWork& last = frame.lastExecMark != 0 ? frame.workKinds[frame.lastExecMark - 1] : frame.startWork;
+      // Without a command since the last mark, that mark takes the new kind, which saves a timestamp.
+      if (m_cmd->workCommandCount() == m_gpuWorkCommands) {
+        last = work;
+        return;
+      }
+      if (frame.workCount >= kMaxGpuWorkMarks - kReservedGpuWorkMarks) {
+        if (last == perf::GpuWork::Untracked) {
+          return;
+        }
+        work = perf::GpuWork::Untracked;
+      }
+    }
+    if (writeGpuWorkMark(frame, work, DxvkCmdBuffer::ExecBuffer)) {
+      frame.lastExecMark = frame.workCount;
+      m_gpuWorkCommands = m_cmd->workCommandCount();
+    }
+  }
+
+  bool RtxContext::writeGpuWorkMark(GpuStageFrame& frame, perf::GpuWork work, DxvkCmdBuffer cmdBuffer) {
+    if (frame.workCount >= kMaxGpuWorkMarks) {
+      return false;
+    }
+    if (frame.workQueries.size() <= frame.workCount) {
+      frame.workQueries.push_back(m_device->createGpuQuery(VK_QUERY_TYPE_TIMESTAMP, 0, 0));
+      frame.workKinds.push_back(work);
+    }
+    if (cmdBuffer == DxvkCmdBuffer::ExecBuffer && RtxPerfLog::serializeGpuStageTimestamps()) {
+      this->spillRenderPass(false);
+      emitMemoryBarrier(0,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+    }
+    frame.workKinds[frame.workCount] = work;
+    writeTimestamp(frame.workQueries[frame.workCount], cmdBuffer);
+    ++frame.workCount;
+    return true;
+  }
+
+  void RtxContext::onInitWork(perf::GpuWork work, VkDeviceSize bytes) {
+    if (m_gpuFrameSlot < 0) {
+      return;
+    }
+    GpuStageFrame& frame = m_gpuStageFrames[m_gpuFrameSlot];
+    perf::InitWorkCount& count = frame.initWork[uint32_t(work)];
+    ++count.calls;
+    count.bytes += bytes;
+    if (work != m_gpuInitWork && frame.workCount < kMaxGpuWorkMarks - kReservedGpuWorkMarks) {
+      m_gpuInitWork = work;
+      writeGpuWorkMark(frame, work, DxvkCmdBuffer::InitBuffer);
+    }
+  }
+
+  void RtxContext::onListStart() {
+    m_gpuInitWork = perf::GpuWork::Count;
+    if (m_gpuFrameSlot >= 0) {
+      onInitWork(perf::GpuWork::ListInit, 0);
+      markGpuWork(m_gpuListWork, true);
+    }
+  }
+
+  void RtxContext::onListEnd() {
+    if (m_gpuFrameSlot >= 0) {
+      m_gpuListWork = m_gpuWork;
+      markGpuWork(perf::GpuWork::WaitForCpu, true);
+    }
+  }
+
+  void RtxContext::readGpuListTimes() {
+    for (DxvkGpuListTime& time : m_common->gpuListTimes().take()) {
+      m_gpuListTimes.push_back(std::move(time));
+    }
+    const uint32_t currentFrame = m_device->getCurrentFrameId();
+    const auto readOrDrop = [&](const DxvkGpuListTime& time) {
+      const uint32_t age = currentFrame - time.frameId;
+      if (age < kGpuStageReadDelayFrames) {
+        return false;
+      }
+      std::vector<uint64_t> times;
+      if (readTimestamps({ time.begin, time.end }, 2, times) == DxvkGpuQueryStatus::Available) {
+        m_gpuLists.push_back({ time.frameId, { times[0], times[1], time.work } });
+        return true;
+      }
+      return age >= kGpuSampleMaxAgeFrames;
+    };
+    m_gpuListTimes.erase(std::remove_if(m_gpuListTimes.begin(), m_gpuListTimes.end(), readOrDrop), m_gpuListTimes.end());
+    m_gpuLists.erase(std::remove_if(m_gpuLists.begin(), m_gpuLists.end(), [&](const auto& list) {
+      return currentFrame - list.first >= kGpuSampleMaxAgeFrames;
+    }), m_gpuLists.end());
+  }
+
+  void RtxContext::readWholeGpuFrame(GpuStageFrame& frame, const std::vector<uint64_t>& stageTimes, double msPerTick) {
+    std::vector<uint64_t> ends;
+    std::vector<uint64_t> workTimes;
+    if (readTimestamps({ frame.frameStart, frame.frameEnd }, 2, ends) != DxvkGpuQueryStatus::Available ||
+        readTimestamps(frame.workQueries, frame.workCount, workTimes) != DxvkGpuQueryStatus::Available || ends[1] <= ends[0]) {
+      return;
+    }
+    std::vector<perf::GpuWorkMark> marks;
+    marks.reserve(frame.workCount);
+    for (uint32_t i = 0; i < frame.workCount; ++i) {
+      marks.push_back({ workTimes[i], frame.workKinds[i] });
+    }
+    std::vector<perf::GpuStageStamp> stamps;
+    stamps.reserve(frame.count);
+    for (uint32_t i = 0; i < frame.count; ++i) {
+      stamps.push_back({ stageTimes[i], frame.labels[i] });
+    }
+    std::vector<perf::GpuListSpan> lists;
+    lists.reserve(m_gpuLists.size());
+    for (const auto& list : m_gpuLists) {
+      lists.push_back(list.second);
+    }
+    m_perfLog.onGpuFrame(frame.frameId,
+                         perf::splitGpuFrame(ends[0], ends[1], frame.startWork, marks, stamps, lists, msPerTick),
+                         frame.initWork);
   }
 
   void RtxContext::dispatchIntegrate(const Resources::RaytracingOutput& rtOutput) {
@@ -2399,6 +2919,14 @@ namespace dxvk {
   }
 
   void RtxContext::dispatchPathTracing(const Resources::RaytracingOutput& rtOutput) {
+
+    // Performance mode's raster first hit: the visibility buffer the G-buffer pass takes the camera rays' first hit from.
+    RtxRasterFirstHit& rasterFirstHit = m_common->metaRasterFirstHit();
+    rasterFirstHit.dispatch(*this, m_state, rtOutput, DxvkPathtracerGbuffer::canReadRasterFirstHit(
+      rtOutput.m_raytraceArgs, m_common->metaNeuralRadianceCache().isActive()));
+    if (rasterFirstHit.isActive()) {
+      recordGpuStageTiming("RasterFirstHit");
+    }
 
     // Gbuffer Raytracing
     m_common->metaPathtracerGbuffer().dispatch(this, rtOutput);
@@ -2442,7 +2970,7 @@ namespace dxvk {
 
   void RtxContext::dispatchDenoise(const Resources::RaytracingOutput& rtOutput) {
     // Primary direct denoiser used for primary direct lighting when separated, otherwise a special combined direct+indirect denoiser is used when both direct and indirect signals are combined.
-    DxvkDenoise& denoiser0 = RtxOptions::denoiseDirectAndIndirectLightingSeparately() ? m_common->metaPrimaryDirectLightDenoiser() : m_common->metaPrimaryCombinedLightDenoiser();
+    DxvkDenoise& denoiser0 = RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately() ? m_common->metaPrimaryDirectLightDenoiser() : m_common->metaPrimaryCombinedLightDenoiser();
     DxvkDenoise& referenceDenoiserSecondLobe0 = m_common->metaReferenceDenoiserSecondLobe0();
     // Primary Indirect denoiser used for primary indirect lighting when separated.
     DxvkDenoise& denoiser1 = m_common->metaPrimaryIndirectLightDenoiser();
@@ -2462,6 +2990,14 @@ namespace dxvk {
       referenceDenoiserSecondLobe1.releaseResources();
       referenceDenoiserSecondLobe2.releaseResources();
       return;
+    }
+
+    // The primary instances this frame does not run release their resources.
+    if (RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately()) {
+      m_common->metaPrimaryCombinedLightDenoiser().releaseResources();
+    } else {
+      m_common->metaPrimaryDirectLightDenoiser().releaseResources();
+      denoiser1.releaseResources();
     }
 
     ScopedGpuProfileZone(this, "Denoising");
@@ -2519,7 +3055,7 @@ namespace dxvk {
     }
 
     // Primary Indirect light denoiser, if separate denoiser is used.
-    if (RtxOptions::denoiseDirectAndIndirectLightingSeparately())
+    if (RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately())
     {
       ScopedGpuProfileZone(this, "Primary Indirect Denoising");
 
@@ -2766,7 +3302,8 @@ namespace dxvk {
       primaryDirectNrdArgs.missLinearViewZ,
       rtOutput,
       GlobalTime::get().deltaTimeMs(),
-      mainCamera.isViewHistoryInvalidated(m_device->getCurrentFrameId()));
+      mainCamera.isViewHistoryInvalidated(m_device->getCurrentFrameId()),
+      getSceneManager().getCameraManager().getFreeCamera().getDofLens());
   }
 
   void RtxContext::dispatchPostFxLensEffects(Resources::RaytracingOutput& rtOutput) {
@@ -3111,14 +3648,15 @@ namespace dxvk {
     const bool dlfg = isDLFGEnabled();
     const bool fsrfg = !dlfg && isFSRFGEnabled();
     if (!dlfg && !fsrfg) {
+      // Restores the saved V-Sync choice after frame generation is turned off.
+      if (RtxOptions::enableVsync() != EnableVsync::WaitingForImplicitSwapchain) {
+        RtxOptions::enableVsyncState = RtxOptions::enableVsync();
+      }
       return;
     }
 
-    // force vsync off if frame generation is enabled, as we don't properly support FG + vsync
-    if (RtxOptions::enableVsyncState != EnableVsync::Off) {
-      RtxOptions::enableVsync.setDeferred(EnableVsync::Off);
-      RtxOptions::enableVsyncState = EnableVsync::Off;
-    }
+    // Frame generation does not support V-Sync, so it is off while frame generation runs. The saved choice is kept.
+    RtxOptions::enableVsyncState = EnableVsync::Off;
 
     Resources::RaytracingOutput& rtOutput = getResourceManager().getRaytracingOutput();
 
@@ -3138,6 +3676,9 @@ namespace dxvk {
       dlfgInfo.frameTimeMs = GlobalTime::get().realDeltaTimeMs();
     }
     m_device->setupFrameInterpolation(dlfgInfo);
+    if (RtxPerfOverlay::enable() && dlfgInfo.valid()) {
+      m_common->metaPerfOverlay().onFramesGenerated(dlfgInfo.interpolatedFrameCount);
+    }
   }
 
   // rtx.present.midFrameFlushes. Same submit path as flushCommandList, minus the
@@ -3237,6 +3778,7 @@ namespace dxvk {
 
   void RtxContext::flushCommandList() {
     ScopedCpuProfileZone();
+    const perf::TimedPart timedPart;
     const auto flushStart = std::chrono::steady_clock::now();
 
     m_cmd->perfInfo().injectRtx = m_cmd->perfInfo().injectRtx || m_submitContainsInjectRtx; // [GpuStall] context
@@ -3306,6 +3848,31 @@ namespace dxvk {
                                   BINDING_SET_BINDLESS_RAW_BUFFER);
 
       m_cmd->cmdBindDescriptorSet(VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout->pipelineLayout(), 
+                                  getSceneManager().getBindlessResourceManager().getGlobalBindlessTableSet(BindlessResourceManager::Samplers),
+                                  BINDING_SET_BINDLESS_SAMPLER);
+    }
+  }
+
+  void RtxContext::invalidateGraphicsState() {
+    unbindGraphicsPipeline();
+    m_flags.set(DxvkContextFlag::GpDirtyFramebuffer, DxvkContextFlag::DirtyPushConstants);
+  }
+
+  void RtxContext::updateGraphicsShaderResources() {
+    ScopedCpuProfileZone();
+    DxvkContext::updateGraphicsShaderResources();
+
+    auto&& layout = m_state.gp.pipeline->layout();
+    if (layout->requiresExtraDescriptorSet()) {
+      m_cmd->cmdBindDescriptorSet(VK_PIPELINE_BIND_POINT_GRAPHICS, layout->pipelineLayout(),
+                                  getSceneManager().getBindlessResourceManager().getGlobalBindlessTableSet(BindlessResourceManager::Textures),
+                                  BINDING_SET_BINDLESS_TEXTURE2D);
+
+      m_cmd->cmdBindDescriptorSet(VK_PIPELINE_BIND_POINT_GRAPHICS, layout->pipelineLayout(),
+                                  getSceneManager().getBindlessResourceManager().getGlobalBindlessTableSet(BindlessResourceManager::Buffers),
+                                  BINDING_SET_BINDLESS_RAW_BUFFER);
+
+      m_cmd->cmdBindDescriptorSet(VK_PIPELINE_BIND_POINT_GRAPHICS, layout->pipelineLayout(),
                                   getSceneManager().getBindlessResourceManager().getGlobalBindlessTableSet(BindlessResourceManager::Samplers),
                                   BINDING_SET_BINDLESS_SAMPLER);
     }
@@ -3484,6 +4051,7 @@ namespace dxvk {
     if (!terrainBaker.enableBaking()) {
       return;
     }
+    const DxvkGpuWorkScope gpuWork(*this, perf::GpuWork::GroundBake);
 
     OpaqueMaterialData* opaqueReplacementMaterial = nullptr;
 

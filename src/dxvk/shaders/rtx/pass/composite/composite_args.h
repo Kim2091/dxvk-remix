@@ -124,6 +124,7 @@ struct CompositeArgs {
   uint skyCloudsValid;
   // Writes BiasCurrentColorMask with the share of each pixel's radiance from the sky provider's temporally
   // filtered layer, so the upscaler does not reproject it with surface motion. 0 when no upscaler reads it.
+  // 1 = every pixel by its share, 2 = 1 for sky well away from any surface, else 0 (isOpenSky, rtx.numos.upscalerSkyMask).
   uint skyWriteBiasMask;
   // Keeps the geometry resolver's unordered-emissive bits in the mask. When off, the mask holds the sky layer only.
   uint skyBiasMaskKeepUnorderedEmissive;
@@ -142,7 +143,45 @@ struct CompositeArgs {
   float denoiserToFrame;
 
   uint stochasticAlphaBlendAverageSearchMatches;
-  uint alphaBlendSearchPad0;
-  uint alphaBlendSearchPad1;
-  uint alphaBlendSearchPad2;
+  // RaytraceArgs::skyVisibleToCamera: 0 = no clouds, sky disks or haze over a pixel without a surface.
+  uint skyVisibleToCamera;
+  // rtx.skyProvider.displayLimit as a radiance of this frame (sky_display_limit.slangh). 0 = no limit.
+  float skyDisplayLimit;
+  // rtx.skyProvider.glowFog*: a fog that shines by itself (glow_fog.slangh). The largest share of the picture it takes, 0 = off.
+  float glowFogMax;
+
+  vec3 glowFogRadiance;     // of this frame, pre-exposed
+  float glowFogStart;       // world units
+
+  float glowFogInverseRange;
+  float glowFogPower;
+  uint glowFogDisplayBlend; // 1 = blended as on the finished picture (glowFogWeights)
+  float hazeDisplayBlend;   // rtx.skyProvider.hazeDisplayBlend (applyHazeDisplayBlend), 0 = off
+
+  uint storeHazeForMeter;   // 1 = rtx.autoExposure.halo.excludeHaze needs the haze of each surface (storeHazeForMeter)
+  float skyDisplayLimitThinHaze;  // rtx.skyProvider.displayLimitThinHaze (applySkyDisplayLimit), 0..1
+  float farVeilInverseRange;  // rtx.skyProvider.farVeilMeters, 1 / world units (applyFarVeil)
+  float farVeilMax;           // rtx.skyProvider.farVeilMax, 0 = off
+
+  vec3 skyDisplayGain;      // rtx.skyProvider.displayGain (applySkyDisplayLimit)
+  uint glowFogCutAtMax;     // rtx.skyProvider.glowFogCutAtMax (glowFogShare)
+
+  vec3 glowFogNearRadiance; // the thin part of the fog, of this frame, pre-exposed (glowFogRadianceAt)
+  float glowFogSurfaceLight; // rtx.skyProvider.glowFogSurfaceLight as a radiance of this frame (glowFogSurfaceKept), 0 = not known
+
+  vec3 skyDisplayFloor;     // rtx.skyProvider.displayFloor as a radiance of this frame (skyDisplayLifted), 0 = none
+  float padSkyDisplayFloor;
+
+  vec3 farVeilNearColor;    // rtx.skyProvider.farVeilNearColor, next to the air's own colour (farVeilColor)
+  float padFarVeilNearColor;
+
+  vec3 farVeilFarColor;     // rtx.skyProvider.farVeilFarColor
+  float layerFogLift;       // how much a see-through layer that glows is brightened to stand at the glowing fog's level (applyLayerFog)
+
+  vec3 farVeilAirColor;     // rtx.skyProvider.farVeilAirColor, strongest channel 1 (farVeilColor)
+  float farVeilAirShare;    // how much of it, 0 = the air's own colour
+
+  vec4 layerFog;            // rtx.skyProvider.layerFog*: start and 1 / range in world units, power, max (glowFogShare), max 0 = off
+
+  SkyPaletteArgs skyPalette;  // rtx.skyProvider.palette* (applySkyDisplayLimit)
 };

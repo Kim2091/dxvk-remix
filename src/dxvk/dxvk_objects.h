@@ -22,6 +22,7 @@
 #pragma once
 
 #include "dxvk_gpu_event.h"
+#include "dxvk_gpu_list_times.h"
 #include "dxvk_gpu_query.h"
 #include "dxvk_memory.h"
 #include "dxvk_meta_blit.h"
@@ -60,10 +61,18 @@
 #include "rtx_render/rtx_reflex.h"
 #include "rtx_render/rtx_game_capturer.h"
 #include "rtx_render/rtx_dust_particles.h"
+#include "rtx_render/rtx_raster_particles.h"
+#include "rtx_render/rtx_wetness.h"
+#include "rtx_render/rtx_air_shadow.h"
+#include "rtx_render/rtx_ray_views.h"
 #include "rtx_render/rtx_particle_system.h"
 #include "rtx_render/rtx_point_instancer_system.h"
+#include "rtx_render/rtx_raster_first_hit.h"
+#include "rtx_render/rtx_perf_overlay.h"
 #include "rtx_render/rtx_settings_sweep.h"
+#include "rtx_render/rtx_sky_haze_timing.h"
 #include "rtx_render/rtx_frame_export.h"
+#include "rtx_render/rtx_frame_generation_status.h"
 #include "rtx_render/rtx_fork_pom_cone_map.h"
 #include "rtx_render/rtx_fork_sccr_shell.h"
 #include "rtx_render/rtx_gpu_crash.h"
@@ -120,6 +129,11 @@ namespace dxvk {
 
     DxvkGpuEventPool& eventPool() {
       return m_eventPool;
+    }
+
+    // The times of the command lists that other contexts submit (rtx.profile.detailedLogging).
+    DxvkGpuListTimes& gpuListTimes() {
+      return m_gpuListTimes;
     }
 
     DxvkGpuQueryPool& queryPool() {
@@ -272,6 +286,10 @@ namespace dxvk {
       return m_fsrFrameGen.get();
     }
 
+    FrameGenerationStatus& metaFrameGenerationStatus() {
+      return m_frameGenerationStatus.get();
+    }
+
     DxvkRCAS& metaRCAS() {
       return m_rcas.get();
     }
@@ -324,8 +342,16 @@ namespace dxvk {
       return m_settingsSweep.get(m_device);
     }
 
+    RtxSkyHazeTiming& metaSkyHazeTiming() {
+      return m_skyHazeTiming.get(m_device);
+    }
+
     RtxScreenshot& metaScreenshot() {
       return m_screenshot.get(m_device);
+    }
+
+    RtxPerfOverlay& metaPerfOverlay() {
+      return m_perfOverlay.get(m_device);
     }
 
     RtxFrameExport& metaFrameExport() {
@@ -370,12 +396,32 @@ namespace dxvk {
       return m_dustParticles.get(m_device);
     }
 
+    RtxRasterParticles& metaRasterParticles() {
+      return m_rasterParticles.get(m_device);
+    }
+
+    RtxWetness& metaWetness() {
+      return m_wetness.get(m_device);
+    }
+
+    RtxAirShadow& metaAirShadow() {
+      return m_airShadow.get(m_device);
+    }
+
     RtxParticleSystemManager& metaParticleSystem() {
       return m_particleSystem.get(m_device);
     }
 
     RtxPointInstancerSystem& metaPointInstancerSystem() {
       return m_pointInstancerSystem.get(m_device);
+    }
+
+    RtxRasterFirstHit& metaRasterFirstHit() {
+      return m_rasterFirstHit.get(m_device);
+    }
+
+    RtxRayViews& metaRayViews() {
+      return m_rayViews.get(m_device);
     }
 
     PomConeMapManager& metaPomConeMaps() {
@@ -405,6 +451,7 @@ namespace dxvk {
 
     DxvkGpuEventPool                  m_eventPool;
     DxvkGpuQueryPool                  m_queryPool;
+    DxvkGpuListTimes                  m_gpuListTimes;
 
     DxvkUnboundResources              m_dummyResources;
 
@@ -458,6 +505,7 @@ namespace dxvk {
     Active<DxvkXeSS>                        m_xess;
     Active<DxvkFSR>                         m_fsr;
     Active<DxvkFSRFrameGen>                 m_fsrFrameGen;
+    Active<FrameGenerationStatus>           m_frameGenerationStatus;
     Active<DxvkRCAS>                        m_rcas;
     Active<CompositePass>                   m_composite;
     Active<GpuCrashPass>                    m_gpuCrash;
@@ -471,11 +519,18 @@ namespace dxvk {
     Active<DxvkSRGBDither>                  m_srgbDither;
     Lazy<RtxReflex>                         m_reflex;
     Lazy<RtxSettingsSweep>                  m_settingsSweep;
+    Lazy<RtxSkyHazeTiming>                  m_skyHazeTiming;
     Lazy<RtxScreenshot>                     m_screenshot;
+    Lazy<RtxPerfOverlay>                    m_perfOverlay;
     Lazy<RtxFrameExport>                    m_frameExport;
     Lazy<RtxDustParticles>                  m_dustParticles;
+    Lazy<RtxRasterParticles>                m_rasterParticles;
+    Lazy<RtxWetness>                        m_wetness;
+    Lazy<RtxAirShadow>                      m_airShadow;
     Lazy<RtxParticleSystemManager>          m_particleSystem;
     Lazy<RtxPointInstancerSystem>            m_pointInstancerSystem;
+    Lazy<RtxRasterFirstHit>                  m_rasterFirstHit;
+    Lazy<RtxRayViews>                        m_rayViews;
     Lazy<PomConeMapManager>                  m_pomConeMaps;
     Lazy<SccrShellManager>                   m_sccrShell;
 

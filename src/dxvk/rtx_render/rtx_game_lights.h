@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "rtx_frontend_interface.h"
+#include "rtx_render_origin.h"
 #include "rtx_types.h"
 
 namespace dxvk {
@@ -49,21 +50,33 @@ namespace dxvk {
     void collect();
     // Returns the counters since the last call.
     frontend::GameLightStats takeStats();
+    // The render origin moved (rtx_render_origin.h): the entries are keyed again at their moved positions, so a light
+    // the frontend sends again around the new origin finds its entry and keeps its replacement lights.
+    void shiftOrigin(const Vector3d& delta);
 
   private:
     struct Entry {
       std::shared_ptr<const ReplacementBucket> bucket;
       std::vector<RtLight*> lights;     // one per light replacement, in bucket order (null = not created)
       Matrix4 transform;                // LightUtils::getLightTransform of the game light
+      Vector3 position;                 // the game light's position, which the key hashes with assetHash
+      XXH64_hash_t assetHash = 0;
       AxisAlignedBoundingBox lightBounds;
       uint32_t frameCreated = 0;
       uint32_t frameLastSeen = 0;
+      // The values the light was last sent with, which origin shifts move from.
+      render_origin::ShiftSource positionSource;
+      render_origin::ShiftSource transformSource;
     };
 
     static void destroy(Entry& entry);
 
     SceneManager& m_scene;
     std::unordered_map<XXH64_hash_t, Entry> m_entries;
+    // The keys shiftOrigin gave in the frame of the last shift. A light sent again whose rounding differs from its
+    // moved copy is matched to one of these within 2 cm.
+    std::vector<XXH64_hash_t> m_shiftedKeys;
+    uint32_t m_shiftFrame = ~0u;
     uint32_t m_collectFrame = ~0u;
     uint64_t m_clearEpoch = ~0ull;
     frontend::GameLightStats m_stats;

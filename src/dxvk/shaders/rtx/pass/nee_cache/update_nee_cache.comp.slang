@@ -64,7 +64,7 @@ int convertToThisFramePrefixSumID(int lastID, out int surfaceID, out int primiti
     return NEE_CACHE_INVALID_ID;
   }
   int surfaceIDLast, primitiveIDLast;
-  if (!NEECacheUtils.convertPrefixSumIDToID(lastID, LastPrimitiveIDPrefixSum, surfaceIDLast, primitiveIDLast))
+  if (!NEECacheUtils.convertPrefixSumIDToID(lastID, LastPrimitiveIDPrefixSum, cb.neeCacheArgs.previousSurfaceCount, surfaceIDLast, primitiveIDLast))
   {
     return NEE_CACHE_INVALID_ID;
   }
@@ -91,7 +91,8 @@ int convertToThisFramePrefixSumID(int lastID, out int surfaceID, out int primiti
     }
   }
 
-  return NEECacheUtils.convertIDToPrefixSumID(surfaceIDThis, primitiveIDLast, PrimitiveIDPrefixSum);
+  // A primitive past the last ID has none.
+  return min(NEECacheUtils.convertIDToPrefixSumID(surfaceIDThis, primitiveIDLast, PrimitiveIDPrefixSum), NEE_CACHE_INVALID_ID);
 }
 
 int convertLightIndex(int lightIndex)
@@ -226,7 +227,10 @@ void updateTriangleTask(NEECell cell, uint2 localIndex)
     int surfaceID, primitiveID;
     uint oldRange = (value.x & ~PRIMITIVE_INDEX_MAX_VALUE);
     value.x = convertToThisFramePrefixSumID(value.x & PRIMITIVE_INDEX_MAX_VALUE, surfaceID, primitiveID);
-    value.x |= oldRange;
+    if (value.x != NEE_CACHE_INVALID_ID)
+    {
+      value.x |= oldRange;
+    }
     int delta = max(value.y * cb.neeCacheArgs.learningRate, 1);
     value.y = clamp(int(value.y) - delta, 0, 1 << 25);
 
@@ -353,7 +357,7 @@ void updateTriangleTask(NEECell cell, uint2 localIndex)
       uint newValue = data.x;
 
       int newSurfaceID, newPrimitiveID;
-      NEECacheUtils.convertPrefixSumIDToID(newPrefixSumID, PrimitiveIDPrefixSum, newSurfaceID, newPrimitiveID);
+      NEECacheUtils.convertPrefixSumIDToID(newPrefixSumID, PrimitiveIDPrefixSum, cb.surfaceCount, newSurfaceID, newPrimitiveID);
       int primitiveCount = NEECacheUtils.getSurfacePrimitiveCount(newSurfaceID, PrimitiveIDPrefixSum);
       int gab = min(cb.neeCacheArgs.triangleExplorationMaxRange, cb.neeCacheArgs.triangleExplorationRangeRatio * primitiveCount) * 
         cb.neeCacheArgs.triangleExplorationAcceptRangeRatio + 1;
@@ -419,7 +423,7 @@ void updateTriangleTask(NEECell cell, uint2 localIndex)
     int candidateID = localIndex.x;
     uint2 task = s_candidateList[candidateID][localIndex.y];
     int surfaceID, primitiveID;
-    NEECacheUtils.convertPrefixSumIDToID(task.x & PRIMITIVE_INDEX_MAX_VALUE, PrimitiveIDPrefixSum, surfaceID, primitiveID);
+    NEECacheUtils.convertPrefixSumIDToID(task.x & PRIMITIVE_INDEX_MAX_VALUE, PrimitiveIDPrefixSum, cb.surfaceCount, surfaceID, primitiveID);
     NEECandidate candidate = NEECandidate.create(surfaceID, primitiveID, max(1, task.x >> PRIMITIVE_INDEX_BIT_COUNT));
 
     candidate.setSampleProbability(s_candidateLight[candidateID][localIndex.y]);
@@ -498,6 +502,16 @@ void updateTriangleSample(NEECell cell, uint2 localIndex, uint3 threadIndex)
         sample.radiance = lightSample.radiance;
         sample.triangleID = NEECacheUtils.convertIDToPrefixSumID(candidate.getSurfaceID(), primitiveID, PrimitiveIDPrefixSum);
       }
+      cell.setSample(i, sample);
+    }
+  }
+  else if (cb.preExposureHistoryRatio != 1.0f)
+  {
+    // The preserved samples hold radiance at the pre-exposure of the frame that wrote them (rtx_pre_exposure.h).
+    for (int i = localIndex.x; i < NEE_CACHE_SAMPLES; i += NEE_CACHE_ELEMENTS)
+    {
+      NEESample sample = cell.getSample(i);
+      sample.radiance *= cb.preExposureHistoryRatio;
       cell.setSample(i, sample);
     }
   }

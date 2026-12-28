@@ -113,6 +113,9 @@
 #define INTEGRATE_DIRECT_SPLIT_FLAG_RTXDI      (1u << 1) // the local sample came from the RTXDI reservoir
 #define INTEGRATE_DIRECT_SPLIT_FLAG_SUN        (1u << 2) // a valid dedicated sun sample
 #define INTEGRATE_DIRECT_SPLIT_FLAG_ORIGIN     (1u << 3) // the origin plane holds the secondary surface's origin
+// The visibility ray leaves on the far side of a thin-opaque surface (rayCreatePositionSubsurface).
+#define INTEGRATE_DIRECT_SPLIT_FLAG_LOCAL_THROUGH (1u << 4) // the local sample's ray
+#define INTEGRATE_DIRECT_SPLIT_FLAG_SUN_THROUGH   (1u << 5) // the sun sample's ray
 
 // Aliased Inputs/Outputs
 
@@ -125,6 +128,12 @@
 #define INTEGRATE_DIRECT_BINDING_ALIASED_DATA_2   154
 #define INTEGRATE_DIRECT_BINDING_SECONDARY_POSITION_ERROR_INPUT            (INTEGRATE_DIRECT_BINDING_ALIASED_DATA_2 + 0)
 #define INTEGRATE_DIRECT_BINDING_INDIRECT_FIRST_SAMPLED_LOBE_DATA_OUTPUT   (INTEGRATE_DIRECT_BINDING_ALIASED_DATA_2 + 1)
+
+// The layer images (RG8: the pixel's OpenPBR coat weight and roughness), read by the kernels with the layer code.
+#define INTEGRATE_DIRECT_BINDING_PRIMARY_LAYERS_INPUT                   160
+#define INTEGRATE_DIRECT_BINDING_SECONDARY_LAYERS_INPUT                 161
+// The secondary surface of a split coat PSR pixel: its material data 0 and surface index.
+#define INTEGRATE_DIRECT_BINDING_SECONDARY_LAYER_SURFACE_INPUT          162
 
 #define INTEGRATE_DIRECT_MIN_BINDING                           INTEGRATE_DIRECT_BINDING_SKYPROBE
 

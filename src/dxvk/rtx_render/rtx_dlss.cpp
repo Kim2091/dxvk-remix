@@ -119,8 +119,8 @@ namespace dxvk {
     if (RtxOptions::graphicsPreset() == GraphicsPreset::Medium) {
       // When using medium preset, bias DLSS more towards performance
       desiredProfile = (DLSSProfile)std::max(0, (int) desiredProfile - 1);
-    } else if (RtxOptions::graphicsPreset() == GraphicsPreset::Low) {
-      // When using low preset, give me all the perf I can get!!!
+    } else if (RtxOptions::graphicsPreset() == GraphicsPreset::Low || RtxOptions::graphicsPreset() == GraphicsPreset::VeryLow) {
+      // The Low and Very Low presets bias DLSS two steps toward performance.
       desiredProfile = (DLSSProfile) std::max(0, (int) desiredProfile - 2);
     }
 
@@ -128,6 +128,30 @@ namespace dxvk {
     assert(desiredProfile != DLSSProfile::Auto);
 
     return desiredProfile;
+  }
+
+  void DxvkDLSS::logRenderSize(const char* upscaler, DLSSProfile profile, const uint32_t displaySize[2],
+                               const uint32_t optimalSize[2], const uint32_t minSize[2], const uint32_t maxSize[2]) {
+    float usualScale = 1.f;
+    switch (profile) {
+    case DLSSProfile::UltraPerf: usualScale = 1.f / 3.f; break;
+    case DLSSProfile::MaxPerf: usualScale = 0.5f; break;
+    case DLSSProfile::Balanced: usualScale = 0.58f; break;
+    case DLSSProfile::MaxQuality: usualScale = 2.f / 3.f; break;
+    default: break;
+    }
+
+    const std::string sizes = str::format(upscaler, " ", dlssProfileToString(profile), " for ", displaySize[0], "x", displaySize[1],
+                                          ": NGX render size ", optimalSize[0], "x", optimalSize[1],
+                                          " (allowed ", minSize[0], "x", minSize[1], " to ", maxSize[0], "x", maxSize[1], ")");
+    const bool overridden = usualScale < 1.f && float(optimalSize[0]) > (usualScale + 0.1f) * float(displaySize[0]);
+    if (overridden) {
+      Logger::warn(str::format("[DLSS] ", sizes, ", far above the profile's usual ", int(usualScale * 100.f + 0.5f),
+                               "% scale. A driver-level DLSS override (NVIDIA App DLSS Override, NVIDIA Profile Inspector or a",
+                               " DLSS tweak DLL) sets the render size, so the quality setting in the Remix menu has no effect."));
+    } else {
+      Logger::info(str::format("[DLSS] ", sizes));
+    }
   }
 
   void DxvkDLSS::setSetting(const uint32_t displaySize[2], const DLSSProfile profile, uint32_t outRenderSize[2]) {
@@ -144,7 +168,7 @@ namespace dxvk {
       outRenderSize[1] = mInputSize[1];
       return;
     }
-    
+
     mActualProfile = actualProfile;
 
     // We need to force a recreation of resources before running DLSS.
@@ -157,10 +181,21 @@ namespace dxvk {
     if (!m_dlssContext) {
       m_dlssContext = m_device->getCommon()->metaNGXContext().createDLSSContext();
     }
-    const auto optimalSettings = m_dlssContext->queryOptimalSettings(displaySize, perfQuality);
 
-    mInputSize[0] = outRenderSize[0] = optimalSettings.optimalRenderSize[0];
-    mInputSize[1] = outRenderSize[1] = optimalSettings.optimalRenderSize[1];
+    NGXDLSSContext::OptimalSettings optimalSettings;
+    if (m_dlssContext && m_dlssContext->queryOptimalSettings(displaySize, perfQuality, optimalSettings)) {
+      logRenderSize("DLSS", mActualProfile, displaySize, optimalSettings.optimalRenderSize,
+                    optimalSettings.minRenderSize, optimalSettings.maxRenderSize);
+      mInputSize[0] = optimalSettings.optimalRenderSize[0];
+      mInputSize[1] = optimalSettings.optimalRenderSize[1];
+    } else {
+      // The display size is always a valid DLSS input size.
+      mInputSize[0] = displaySize[0];
+      mInputSize[1] = displaySize[1];
+    }
+
+    outRenderSize[0] = mInputSize[0];
+    outRenderSize[1] = mInputSize[1];
 
     mDLSSOutputSize[0] = displaySize[0];
     mDLSSOutputSize[1] = displaySize[1];
@@ -218,6 +253,12 @@ namespace dxvk {
     {
       // Hack to bypass ownership check for aliased resources
       rtOutput.m_rayReconstructionHitDistance.view(Resources::AccessType::Write);
+    }
+
+    if (!m_dlssContext) {
+      RtxOptions::replaceFailedUpscaler(device(), UpscalerType::DLSS, "DLSS", /* hadStarted */ false, m_startRanOutOfVideoMemory);
+      RtxContext::stretchCompositeToOutput(ctx.ptr(), rtOutput);
+      return;
     }
 
     {
@@ -282,7 +323,8 @@ namespace dxvk {
       auto depthInput = &rtOutput.m_primaryDepth;
       // Note: Texture contains specular albedo in this case as DLSS happens after demodulation
       auto specularAlbedoInput = &rtOutput.m_primarySpecularAlbedo.resource(Resources::AccessType::Read);
-      m_dlssContext->setWorldToViewMatrix(camera.getWorldToView());
+      // The camera in cache space, so a render origin shift is no camera move for DLSS (rtx_render_origin.h).
+      m_dlssContext->setWorldToViewMatrix(camera.getCacheWorldToView());
       m_dlssContext->setViewToProjectionMatrix(camera.getViewToProjection());
 
       // Note: Add texture inputs added here to the pInputs array above to properly access the images.
@@ -305,7 +347,7 @@ namespace dxvk {
       settings.motionVectorScale[0] = motionVectorScale[0];
       settings.motionVectorScale[1] = motionVectorScale[1];
 
-      m_dlssContext->evaluateDLSS(ctx, buffers, settings);
+      const bool evaluated = m_dlssContext->evaluateDLSS(ctx, buffers, settings);
 
       for (auto output : pOutputs) {
         barriers.accessImage(
@@ -322,6 +364,11 @@ namespace dxvk {
         ctx->getCommandList()->trackResource<DxvkAccess::Write>(output->image());
       }
       barriers.recordCommands(ctx->getCommandList());
+
+      if (!evaluated) {
+        RtxOptions::replaceFailedUpscaler(device(), UpscalerType::DLSS, "DLSS", /* hadStarted */ true, m_dlssContext->ranOutOfVideoMemory());
+        RtxContext::stretchCompositeToOutput(ctx.ptr(), rtOutput);
+      }
     }
   }
 
@@ -334,9 +381,16 @@ namespace dxvk {
     // Use waitForIdle() to prevent racing conditions.
     m_device->waitForIdle();
 
+    m_startRanOutOfVideoMemory = false;
+
     if (!m_dlssContext) {
       m_dlssContext = m_device->getCommon()->metaNGXContext().createDLSSContext();
     }
+
+    if (!m_dlssContext) {
+      return;
+    }
+
     m_dlssContext->releaseNGXFeature();
 
     // Note: Use "actual profile" here not the set profile as this value should have any auto profiles resolved to an actual DLSS profile which is
@@ -358,6 +412,10 @@ namespace dxvk {
       break;
     }
 
-    m_dlssContext->initialize(renderContext, mInputSize, mDLSSOutputSize, mIsHDR, mInverseDepth, mAutoExposure, false, dlssPreset, perfQuality);
+    // A context without a feature would leave the output unwritten on every frame, so it is dropped and dispatch() falls back.
+    if (!m_dlssContext->initialize(renderContext, mInputSize, mDLSSOutputSize, mIsHDR, mInverseDepth, mAutoExposure, false, dlssPreset, perfQuality)) {
+      m_startRanOutOfVideoMemory = m_dlssContext->ranOutOfVideoMemory();
+      m_dlssContext = nullptr;
+    }
   }
 }

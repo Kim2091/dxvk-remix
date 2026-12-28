@@ -71,11 +71,42 @@ Set these in `rtx.conf`, or in the developer menu's Performance Logging section 
 
 | Option | Default | What you get |
 | :-- | :-- | :-- |
-| `rtx.profile.detailedLogging` | Off | Every `rtx.profile.detailedLogIntervalFrames` (300) ray traced frames: `[PerfFrame]`, `[PerfGpu]` (all GPU stages with percentiles), `[PerfCpu]` and `[SceneStats]`, plus `[Spike]` breakdowns of slow frames. |
+| `rtx.profile.detailedLogging` | Off | Every `rtx.profile.detailedLogIntervalFrames` (300) ray traced frames: `[PerfFrame]`, `[PerfGpu]` (all GPU stages with percentiles), `[PerfCpu]` and `[SceneStats]`, plus `[Spike]` breakdowns of slow frames. `[FrameBalance]` and `[PerfGpuOrder]` account for the whole frame, see below. |
 | `rtx.profile.splitGBufferStages` | Off | Splits `GBuffer` in `[PerfGpu]` into `GBufferPrimaryRays`, `GBufferDecals`, `GBufferPSRPrepare`, `GBufferReflectionPSR` and `GBufferTransmissionPSR`. `GBuffer` then reads about 0. It costs a few timestamps on sampled frames. |
+| `rtx.profile.splitAtmosphereStages` | Off | One stage per pass of the sky and haze, named `Numos` and the pass. `AtmosphereFinish` and `CloudScreen` then read about 0. |
+| `rtx.profile.splitPostStages` | Off | Splits `Composition` and `UpscalingOrRayReconstruction` into their passes, and gives every post effect a stage named `PostFx` and the effect. |
 | `rtx.d3d9v2.log` | Off | `[D3D9v2]` lines every 300 frames that count what the game's draws did. See [Game behaviors](#6-game-behaviors-that-hurt). |
 
 Detailed logging takes GPU timestamps, so compare whole-frame times with it on in both runs or off in both.
+
+**Where the whole frame goes.** `[PerfGpu]` covers the ray tracing only. The two `[FrameBalance]` lines of each interval
+split the average frame into steps that add up to it. `side=card` is the graphics card, over the sampled frames, and
+`side=render` is the thread that records Remix's work, over all frames. Each line starts with the sums: `steps`, `small`
+(the steps under 0.05 ms together), `idle` and `unexplained`, in ms. The parts follow, largest first.
+
+| In `side=card` | What it is |
+| :-- | :-- |
+| `BeforeInject.*`, `AfterInject.*` | Work before and after the ray tracing. |
+| `*.RasterScreen`, `*.RasterOffscreen`, `*.RasterDepth` | The game's own draws into targets of the output's size, of another size, and with only a depth target. |
+| `*.GameCompute`, `*.GameCopies` | The game's own compute, and its copies, clears and uploads. In D3D9 games these count for the draws around them. |
+| `*.SceneUpdate`, `*.TextureUpload`, `*.OverlayCopy`, `*.GroundBake`, `*.Skinning`, `*.NewResources` | Meshes and objects taken into the scene, textures moved to video memory, the host's overlay images, terrain baking, skinning, and new buffers and textures of the game. |
+| `*.ListInit`, `*.InitCopy`, `*.InitUpdate` | The start of a command list: barriers, and small buffers replaced. |
+| `Present.Copy` | The present's own command list: the copy to the screen image, the HUD and the developer menu. |
+| `Present.WaitForImage`, `Present.Gap`, `*.WaitForCpu` | Idle: before the present, after it, and between other command lists. |
+| `*.Other`, `*.Untracked`, `StagesOverLimit` | Unexplained: work without a name, or after a limit. |
+| All other names | The stages of `[PerfGpu]`. |
+
+| In `side=render` | What it is |
+| :-- | :-- |
+| `inject.*`, `prep.*` | Recording the ray tracing, by the stage names of `[PerfGpu]`, and preparing the scene. |
+| `retainedReplay`, `apiDraws`, `texUpload`, `flush` | Objects and draws from the Remix API, texture uploads, and submitting command lists. |
+| `commands.*` | The game's other commands, by the kinds above. |
+| `gameThread.*` | Idle: the render thread has no commands, and this is what the game's thread does meanwhile. |
+| `waitsInsideSteps` | Waits for the card, a present or a lock that the steps contain. |
+
+`[PerfGpuOrder]` shows one sampled frame of the interval with its parts of 0.03 ms and more in the order the card ran
+them. Work that runs at the same time as other work counts for the part that finishes it, unless
+`rtx.profile.serializeGpuStageTimestamps` is on.
 
 **Measure fairly.** Change one thing at a time, at one camera position, with the GPU otherwise free. Hold the camera
 still when you read scene counters. Turn off V-Sync and frame limits. Turn off diagnostics such as
@@ -275,6 +306,11 @@ testing can cost at **5.6 ms with OMMs and 8.1 ms without**.
 - The budget is `rtx.opacityMicromap.cache.maxBudgetSizeMB` (1536) and `maxVidmemSizePercentage` (15%). The
   `[VramBudget]` line shows use against budget, such as `OMM 167 MiB / 1078 MiB`.
 - OMMs are built at a throttled pace, so a new scene can take several seconds to get them. Measure after it settles.
+  `rtx.opacityMicromap.building.maxMicroTrianglesToBakeMillionPerSecond` (300) sets that pace. When `[OmmCoverage]`
+  shows `framesBudgetSpent` close to its frame count and many `pending` triangles, the pace is what holds coverage
+  back. Raising it costs GPU time only while meshes wait (watch `OmmBakeAndBuild` in `[PerfGpu]`).
+- `rtx.opacityMicromap.cache.maxItemSizeMB` (16) gives meshes whose micromap would be larger a lower subdivision
+  level, so large foliage and combined meshes bake sooner and fit the budget. The image does not change.
 - `rtx.opacityMicromap.building.force2StateOpacityMicromaps` (off) exists, and no preset sets it. We have no measurement
   for it.
 
@@ -491,8 +527,9 @@ minus 526 MiB free inside chunks, to release 0 MiB | dxvk allocated 1849 MiB, us
 | app buffers 44 MiB, app textures 590 MiB ..., accel 11 MiB, material textures 3 MiB, OMM 167 MiB / 1078 MiB ...
 ```
 
-**Read `demand`, not driver usage.** Demand is the process's GPU memory use minus free space inside Remix's memory
-blocks, which new allocations fill first. Driver usage overstates it, here by 526 MiB.
+**Read `demand`, not driver usage.** Demand is the process's GPU memory use minus the free space inside Remix's memory
+blocks that new allocations can fill (gaps of 1 MiB or more). Driver usage overstates it, here by 526 MiB. High
+driver usage alone never lowers quality: Remix only frees idle memory and empty blocks then.
 
 | Level | Starts at (`demand` / `budget`) | What Remix does |
 | :-- | :-- | :-- |
@@ -501,10 +538,33 @@ blocks, which new allocations fill first. Driver usage overstates it, here by 52
 | 2 High | `highPercent` (94) | OMM cache quartered, replacement texture budget × 0.5. |
 | 3 Critical | `criticalPercent` (97) | The highest level. |
 
+### `[VramBlocks]`
+
+One line after each `[VramBudget]` line, for fragmentation inside Remix's memory blocks:
+
+```text
+[VramBlocks] frame=16343 level=2 driverMiB=10917 budgetMiB=10839 driverPct=100.7 allocatedMiB=10315 usedMiB=7848
+creditedFreeMiB=1900 blocksOpened=3 blocksFreed=5 ownMade=12 ownFreed=10 ownLive=140 ownMiB=2900 other.blocks=28 ...
+app.blocks=176 app.draining=0 app.blockMiB=5152 app.freeMiB=1030 app.usableFreeMiB=900 ...
+```
+
+`blocksOpened` and `blocksFreed` count blocks since the last line, and `own*` count allocations with memory of their own
+(scene content from `rtx.vramBudget.ownMemoryMinSizeMB`, 4 MiB). Per block kind (`other`, `accel`, `OMM`, `app`,
+`geometry`), `freeMiB` is all free space and `usableFreeMiB` the part in gaps of 1 MiB or more, which `creditedFreeMiB`
+sums. A `freeMiB` that keeps rising while `blocksOpened` stays above `blocksFreed` is fragmentation, not content.
+
 At levels 1 and above, your textures drop mips and your micromaps get evicted, so a mod at level 1 or above loses
 quality or speed. Lower your texture sizes first. `app textures` is the game's own, and `material textures` holds streamed material textures such as your replacements.
 
 `[OmmCache]` follows `[OmmChurn]` and says what fills the micromap budget: items by state and triangle count, reserved MiB against the buffers alive, the largest item, and how many items nothing used for 600 frames. A budget far above the buffers alive means big meshes are still baking, since a bake reserves the array and the micromap at once.
+
+`[OmmCoverage]` follows `[OmmCache]` and says how many alpha-tested triangles in the scene trace with a micromap, and why the others do not:
+
+- `alphaTris` and `covered` are the triangles of every instance with an alpha test, and the part whose micromap is built. Instances are counted once each, so instanced geometry counts once per instance.
+- `tris/instances by stage` splits them by where their micromap is: `ready` (built and bound), `readyNotBound` (built, no BLAS has bound it yet), `building`, `baking` (started, spread over frames), `queued` (waiting for bake budget), `waitTexels` (waiting for its texel footprints, which only frames that draw the instance compute), `parked` (partly baked, no instance links it now), `filtered` (the request filter `buildRequests.minNumRequests` / `minNumFramesRequested` has not passed it yet), `blacklisted`, `notRequested` (no request yet) and `notUser` (excluded, with the reason in `notUser tris`, for example `animated` for sprite-sheet animation while `buildRequests.enableAnimatedInstances` is off, or `sways` for geometry that follows the wind (`rtx.windDeform`)).
+- `pending tris by mesh size` says whether the waiting triangles belong to small or large meshes.
+- `new meshes per level` gives the subdivision levels picked since the last line, `loweredForSize` how many meshes `cache.maxItemSizeMB` lowered, and `heldAtTapFloor` how many it would have lowered so far that the mesh would have been rejected.
+- `bake:` gives the meshes and triangles baked since the last line, the share of the bake budget spent, how many frames spent all of it, and the share that went to the request that had waited longest (the queue is ordered by mesh size, and that share keeps new small meshes from holding a large one back).
 
 ### `[AccelMem]`
 

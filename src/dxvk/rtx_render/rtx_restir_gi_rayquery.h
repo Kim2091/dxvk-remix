@@ -62,6 +62,9 @@ namespace dxvk {
 
     void dispatch(RtxContext* ctx, const Resources::RaytracingOutput& rtOutput);
 
+    // Every page of the reservoirs, or null before the first dispatch.
+    const Rc<DxvkBuffer>& getReservoirBuffer() const { return m_restirGIReservoirBuffer; }
+
     void prewarmShaders(DxvkPipelineManager& pipelineManager) const;
 
     void showImguiSettings();

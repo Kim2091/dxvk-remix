@@ -28,6 +28,7 @@
 #endif
 
 #include "rtx/pass/integrate/integrate_indirect_binding_indices.h"
+#include "rtx/pass/integrate/integrate_indirect_split.h"
 
 #include "rtx/algorithm/rtxdi/rtxdi.slangh"
 #include "rtx/utility/shader_types.slangh"
@@ -67,6 +68,10 @@ Texture2D<uint> SharedMaterialData0;
 layout(r32ui, binding = INTEGRATE_INDIRECT_BINDING_SHARED_MATERIAL_DATA1_INPUT)
 Texture2D<uint> SharedMaterialData1;
 #endif
+
+// Sparse rendering's active pixels. The SHARC update of performance mode picks its source pixels with it.
+layout(binding = INTEGRATE_INDIRECT_BINDING_SPARSE_ACTIVE_PIXEL_MASK_INPUT)
+Texture2D<uint> SparseRenderingActivePixelMask;
 
 // Inputs
 
@@ -172,6 +177,19 @@ REORDER_COHERENT RWStructuredBuffer<NrcRadianceParams> QueryRadianceParams;
 
 layout(binding = INTEGRATE_INDIRECT_BINDING_NRC_COUNTERS_INPUT_OUTPUT)
 REORDER_COHERENT RWStructuredBuffer<uint> CountersData;
+
+#if SHARC_QUERY && !defined(RAY_PIPELINE)
+// The cache pass of the split query fills the list, and the query kernel reads it when it is launched over it.
+layout(binding = INTEGRATE_INDIRECT_BINDING_SPLIT_LIST)
+#if INDIRECT_SHARC_CACHE_PASS
+RWStructuredBuffer<uint> IndirectSplitList;
+#else
+StructuredBuffer<uint> IndirectSplitList;
+
+layout(push_constant)
+ConstantBuffer<IndirectSplitArgs> indirectSplitArgs;
+#endif
+#endif
 
 // Outputs
 

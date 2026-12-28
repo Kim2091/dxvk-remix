@@ -1,3 +1,9 @@
+// Parts of this file are adapted from pbrt-v4 (https://github.com/mmp/pbrt-v4): LightBounds in
+// src/pbrt/lights.h and CompactLightBounds in src/pbrt/lightsamplers.h. They are changed for this project.
+// pbrt is Copyright(c) 1998-2020 Matt Pharr, Wenzel Jakob, and Greg Humphreys.
+// The pbrt source code is licensed under the Apache License, Version 2.0 (SPDX: Apache-2.0).
+// See ThirdPartyLicenses.txt.
+
 #pragma once
 
 // Light BVH (PBRT 4ed BVHLightSampler) as a selectable alternative to RTXDI for direct lighting and
@@ -92,9 +98,10 @@ namespace dxvk {
                "on blocked sun rays in shade and interiors.");
     RTX_OPTION("rtx.lightSampling", bool, logDirectStats, false,
                "Diagnostic: counts what the primary-surface shadow rays do (valid samples, sun or local light, "
-               "occluded, alpha-tested and translucent candidates, and wave coherence) and logs them as "
-               "[LightSamplingStats] every rtx.lightSampling.logDirectStatsIntervalFrames frames. The counters are the "
-               "same in every mode, for comparing RTXDI and LightBVH.");
+               "occluded, alpha-tested and translucent candidates) and logs them as [LightSamplingStats] every "
+               "rtx.lightSampling.logDirectStatsIntervalFrames frames. The counters are the same in every mode, for "
+               "comparing RTXDI and LightBVH. While rtx.frameFeatures.validate is on too, the line also says how many "
+               "waves mix the sun with local lights and how many sample a single light.");
     RTX_OPTION("rtx.lightSampling", uint32_t, logDirectStatsIntervalFrames, 60,
                "Frames per [LightSamplingStats] log line. Keep it at about 120 or less at 1280x800 and below that at "
                "higher resolutions, so the counters cannot overflow.");
@@ -124,6 +131,18 @@ namespace dxvk {
                "NUMOS lights the scene, even with that option off. Its sun and moons are the scene's main lights, and "
                "inside the BVH a moon competing with lamps gets so few samples that moonlit surfaces are noisy at "
                "night.");
+    RTX_OPTION("rtx.lightSampling", float, bvhLocalShadowCullRatio, 0.0f,
+               "LightBVH mode, with the dedicated sun sample in use: where the sun is visible from a primary surface, "
+               "that pixel's local light sample skips its shadow ray and adds no light when its unshadowed "
+               "contribution is below this share of the sun's visible contribution, 0 to 1. The sun ray is traced "
+               "first, so pixels in shade keep every local light. Dropped samples make the image darker by at most "
+               "this share, never brighter. 0 traces every local shadow ray. Performance mode uses "
+               "rtx.ptPerformance.localShadowCullRatio instead.");
+
+    // The primary candidate count and the local shadow cull ratio for this frame: the performance mode values
+    // (rtx.ptPerformance.lightCandidates, rtx.ptPerformance.localShadowCullRatio) while performance mode is on, the options above otherwise.
+    static uint32_t resolvedPrimaryCandidates();
+    static float resolvedLocalShadowCullRatio();
 
     // Effective mode for this frame: mode(), with Auto resolved to RTXDI or LightBVH by the last update(). Any value that is
     // not a mode (2, or anything out of range) runs as RTXDI, the default.

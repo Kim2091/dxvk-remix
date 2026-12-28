@@ -22,7 +22,6 @@
 #include "rtx_camera_manager.h"
 
 #include "dxvk_device.h"
-#include "rtx_fork_camera_origin.h"
 
 namespace dxvk {
 
@@ -70,14 +69,16 @@ namespace dxvk {
         decomposeProjectionParams.aspectRatio,
         decomposeProjectionParams.nearPlane,
         decomposeProjectionParams.farPlane,
-        decomposeProjectionParams.isLHS
+        decomposeProjectionParams.isLHS,
+        (uint32_t) RtCamera::UpdateFlag::UpdateNormal,
+        nullptr,
+        cameraType == CameraType::Main ? &m_freeCamera : nullptr
       );
     }
 
 
     if (shouldUpdateMainCamera && RtCameraSequence::mode() == RtCameraSequence::Mode::Record) {
-      auto& setting = camera.getSetting();
-      cameraSequence->addRecord(setting);
+      cameraSequence->addRecord(camera.getRecordableSetting());
     }
 
     // Register camera cut when there are significant interruptions to the view (like changing level, or opening a menu)
@@ -95,43 +96,29 @@ namespace dxvk {
     getMainCamera().invalidateViewHistory(m_device->getCurrentFrameId());
   }
 
-  void CameraManager::shiftCameraHistory(CameraType::Enum type, const Vector3& offset) {
-    if (type >= CameraType::Count) {
-      return;
+  void CameraManager::shiftAllCameraHistory(const Vector3d& delta) {
+    const uint32_t frameId = m_device->getCurrentFrameId();
+    for (uint32_t i = 0; i < CameraType::Count; ++i) {
+      RtCamera& camera = m_cameras[i];
+      // A camera updated this frame was set up around the new origin already, so only its history moves.
+      camera.shiftOrigin(delta, camera.getLastUpdateFrame() == frameId, m_freeCamera.isPlacedByGameCamera());
     }
-    RtCamera& camera = getCamera(type);
-    if (camera.getLastUpdateFrame() != m_device->getCurrentFrameId() && offset != Vector3(0.0f)) {
-      camera.applyArtificialWorldOffset(offset);
+    // The free camera's own place moves too. Its record of the game camera is already in the new origin when the Main
+    // camera was updated this frame.
+    m_freeCamera.shiftOrigin(delta, getMainCamera().getLastUpdateFrame() == frameId);
+  }
+
+  void CameraManager::setRenderToCacheOffset(const Vector3d& offset) {
+    for (RtCamera& camera : m_cameras) {
+      camera.setRenderToCacheOffset(offset);
     }
   }
 
   void CameraManager::processExternalCamera(CameraType::Enum type,
                                             const Matrix4& worldToView,
                                             const Matrix4& viewToProjection,
-                                            const Vector3* worldOrigin,
                                             const Matrix4d* preciseWorldToView) {
-    if (worldOrigin != nullptr && type < CameraType::Count) {
-      // Ported from BetaRT (sambow23/dxvk-remix-gmod, commit 11761453a). Shift last frame's camera
-      // into this frame's render origin before update() turns it into the previous camera, so an origin move is
-      // neither motion nor a camera cut. Only once per frame: update() ignores a second call in the same frame.
-      RtCamera& camera = getCamera(type);
-      if (camera.getLastUpdateFrame() != m_device->getCurrentFrameId()) {
-        const Vector3 previousHistoryOffset = fork_camera_origin::calculatePreviousCameraHistoryOffset(
-          m_externalCameraOriginValid[type], m_externalCameraOrigins[type], *worldOrigin);
-        if (previousHistoryOffset != Vector3(0.0f)) {
-          camera.applyArtificialWorldOffset(previousHistoryOffset);
-        }
-        m_externalCameraOrigins[type] = *worldOrigin;
-        m_externalCameraOriginValid[type] = true;
-      }
-    }
     updateExternalCamera(type, worldToView, viewToProjection, preciseWorldToView);
-  }
-
-  void CameraManager::processExternalCamera(CameraType::Enum type,
-                                            const Matrix4& worldToView,
-                                            const Matrix4& viewToProjection) {
-    updateExternalCamera(type, worldToView, viewToProjection, nullptr);
   }
 
   void CameraManager::updateExternalCamera(CameraType::Enum type,
@@ -150,7 +137,8 @@ namespace dxvk {
       decomposeProjectionParams.farPlane,
       decomposeProjectionParams.isLHS,
       (uint32_t) RtCamera::UpdateFlag::UpdateNormal,
-      preciseWorldToView);
+      preciseWorldToView,
+      type == CameraType::Main ? &m_freeCamera : nullptr);
   }
 
     DecomposeProjectionParams CameraManager::getOrDecomposeProjection(const Matrix4& viewToProjection) {

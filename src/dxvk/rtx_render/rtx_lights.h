@@ -23,11 +23,14 @@
 
 #include <optional>
 #include <limits>
+#include <memory>
 
 #include "rtx_utils.h"
 #include "rtx/utility/shader_types.h"
 #include "rtx/concept/light/light_types.h"
+#include "rtx/pass/common_binding_indices.h"
 #include "rtx_types.h"
+#include "rtx_render_origin.h"
 
 namespace dxvk 
 {
@@ -64,6 +67,7 @@ enum class RtLightAntiCullingType {
 };
 
 constexpr uint64_t kInvalidExternallyTrackedLightId = std::numeric_limits<uint64_t>::max();
+constexpr uint64_t kGoboNotStarted = std::numeric_limits<uint64_t>::max();
 constexpr uint32_t kInvalidLightIdentity = 0;
 
 struct RtLightShaping {
@@ -121,6 +125,105 @@ private:
   float m_focusExponent;
 };
 
+enum class RtLightGoboWrapMode : uint8_t {
+  Clamp = lightGoboWrapClamp,   // The image has black around it
+  Repeat = lightGoboWrapRepeat,
+  Mirror = lightGoboWrapMirror,
+  Extend = lightGoboWrapExtend, // The edge texels continue outside of the image
+};
+
+enum class RtLightGoboLoopMode : uint8_t {
+  Loop,
+  Once,
+  PingPong,
+  Random,
+};
+
+enum class RtLightGoboColorSpace : uint8_t {
+  Auto, // The texture format decides
+  Srgb,
+};
+
+// The flipbook cells shown at a point in time.
+struct RtLightGoboFrames {
+  uint32_t cell = 0;
+  uint32_t nextCell = 0;
+  // The weight of the next cell.
+  float blend = 0.0f;
+};
+
+// A texture projected from a sphere light along its shaping direction, see documentation/LightGobos.md.
+struct RtLightGobo {
+  TextureRef texture;
+  // The unique key of an API texture, used when texture is empty. The light manager looks it up each frame,
+  // so a texture created after the light is found when it arrives.
+  uint64_t textureHash = 0;
+  Vector2 scale { 1.0f, 1.0f };
+  Vector2 offset { 0.0f, 0.0f };
+  // Rotation around the shaping direction, counterclockwise as seen from the light.
+  float rotationRadians = 0.0f;
+  // The full angle that the longer side of the image spans.
+  float fovRadians = 0.0f;
+  // The width over the height of the image. Zero derives it from the texels of one flipbook cell.
+  float aspect = 0.0f;
+  RtLightGoboWrapMode wrapMode = RtLightGoboWrapMode::Clamp;
+
+  float strength = 1.0f;
+  bool invert = false;
+  bool useAlpha = false;
+  RtLightGoboColorSpace colorSpace = RtLightGoboColorSpace::Auto;
+
+  Vector2 scrollSpeed { 0.0f, 0.0f };
+  float rotationSpeedRadians = 0.0f;
+  float shakeAngleRadians = 0.0f;
+  float shakeFrequency = 0.0f;
+  float timeOffset = 0.0f;
+  float timeOffsetRandom = 0.0f;
+
+  uint32_t spriteSheetRows = 1;
+  uint32_t spriteSheetCols = 1;
+  // Note: A negative frame rate plays in reverse.
+  float spriteSheetFps = 0.0f;
+  uint32_t spriteSheetFirstFrame = 0;
+  // Note: Zero plays up to the last cell of the sheet.
+  uint32_t spriteSheetFrameCount = 0;
+  bool spriteSheetBlend = false;
+  RtLightGoboLoopMode spriteSheetLoopMode = RtLightGoboLoopMode::Loop;
+
+  // Returns the seconds added to the light's clock. The seed tells copies of a light apart.
+  double getTimeOffset(uint32_t seed) const;
+
+  RtLightGoboFrames getFrames(double timeSeconds, uint32_t seed) const;
+  Vector2 getOffset(double timeSeconds) const;
+  float getRotationRadians(double timeSeconds) const;
+  float getAspect(uint32_t textureWidth, uint32_t textureHeight) const;
+
+  // Returns true when the image changes over time.
+  // Returns false once a flipbook that plays once has ended and nothing else moves.
+  bool isAnimated(double playTimeSeconds) const;
+
+  bool isWrapping() const {
+    return wrapMode == RtLightGoboWrapMode::Repeat || wrapMode == RtLightGoboWrapMode::Mirror;
+  }
+
+private:
+  uint32_t getPlayedFrameCount() const;
+};
+
+// The gobo fields of a sphere light in the form the GPU decodes them, see lightGoboCreate in light_shaping.slangh.
+struct RtLightGoboGPUData {
+  RtLightGoboFrames frames;
+  Vector3 tangent;
+  Vector2 uvScale;
+  Vector2 uvOffset;
+  float strength;
+  uint32_t textureIndex;
+  uint32_t spriteSheetRows;
+  uint32_t spriteSheetCols;
+  uint32_t flags;
+  RtLightGoboWrapMode wrapMode;
+};
+
 struct RtSphereLight {
   RtSphereLight(const Vector3& position, const Vector3& radiance, float radius,
                 const RtLightShaping& shaping, float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue,
@@ -132,8 +235,11 @@ struct RtSphereLight {
     const XXH64_hash_t forceHash = kForceHashDefaultValue);
 
   void applyTransform(const Matrix4& lightToWorld);
+  // Moves the light by delta from the position source keeps, rounded once. The hash follows the position unless the
+  // light was created with a forced hash.
+  void translate(const Vector3d& delta, render_origin::ShiftSource& source);
 
-  void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false) const;
+  void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false, const RtLightGoboGPUData* pGobo = nullptr) const;
 
   bool operator==(const RtSphereLight& rhs) const = delete;
 
@@ -196,6 +302,8 @@ struct RtRectLight {
     float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue);
 
   void applyTransform(const Matrix4& lightToWorld);
+  // Moves the light by delta from the position source keeps, rounded once.
+  void translate(const Vector3d& delta, render_origin::ShiftSource& source);
 
   void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false) const;
 
@@ -279,6 +387,8 @@ struct RtDiskLight {
     float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue);
 
   void applyTransform(const Matrix4& lightToWorld);
+  // Moves the light by delta from the position source keeps, rounded once.
+  void translate(const Vector3d& delta, render_origin::ShiftSource& source);
 
   void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false) const;
 
@@ -359,6 +469,8 @@ struct RtCylinderLight {
     const Vector3& radiance, float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue);
 
   void applyTransform(const Matrix4& lightToWorld);
+  // Moves the light by delta from the position source keeps, rounded once.
+  void translate(const Vector3d& delta, render_origin::ShiftSource& source);
 
   void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false) const;
 
@@ -494,12 +606,24 @@ struct RtLight {
   ~RtLight();
 
   void applyTransform(const Matrix4& lightToWorld);
+  // The render origin moved (rtx_render_origin.h): moves a sphere, rect, disk or cylinder light by delta. A distant
+  // light stays. The buffer slot, stable identity, gobo and gobo start time are kept, and the hash follows the light.
+  void translate(const Vector3d& delta);
 
-  void writeGPUData(unsigned char* data, std::size_t& offset) const;
+  // Turns the gobo of a light placed relative to a parent light, after applyTransform with the parent's transform.
+  // A parent that only has a direction gets a roll around it that depends on the direction, which this removes.
+  // A light without a roll against the parent's Y axis gets an upright image, and other lights keep their roll.
+  void levelGoboUp(const Matrix4& parentToWorld, const Vector3& sceneUp);
+
+  // The world's handedness picks the side of a gobo's image that is right, see LightUtils::getWorldHandedness.
+  void writeGPUData(unsigned char* data, std::size_t& offset, bool isWorldLeftHanded) const;
 
   RtLight& operator=(const RtLight& rtLight);
   
   bool operator==(const RtLight& rhs) const = delete;
+
+  // Returns true when assigning the light would change nothing that is rendered or tracked.
+  bool isUnchangedBy(const RtLight& newLight) const;
 
   Vector4 getColorAndIntensity() const;
 
@@ -509,6 +633,11 @@ struct RtLight {
 
   XXH64_hash_t getInitialHash() const {
     return m_cachedInitialHash;
+  }
+
+  // An API light reports the key its light replacement is looked up by, so the light debug view shows it.
+  void setInitialHash(XXH64_hash_t hash) {
+    m_cachedInitialHash = hash;
   }
 
   uint32_t getStableIdentity() const {
@@ -661,6 +790,47 @@ struct RtLight {
     m_externallyTrackedLightId = id;
   }
 
+  // The up vector orients the gobo around the shaping direction and does not need to be orthogonal to it.
+  void setGobo(std::shared_ptr<const RtLightGobo> gobo, const Vector3& up) {
+    m_gobo = std::move(gobo);
+    m_goboUp = up;
+  }
+
+  const RtLightGobo* getGobo() const {
+    return m_gobo.get();
+  }
+
+  // Shapes the falloff of a sphere light. nearLightLimit raises rtx.hostCalibration.nearLightLimit for this light, 0 = the
+  // option's value. reach is the distance at which the light is gone, 0 = no end. See remixapi_LightInfoFalloffEXT.
+  void setFalloff(const float nearLightLimit, const float reach) {
+    m_nearLightLimit = nearLightLimit;
+    m_reach = reach;
+  }
+
+  // Sets the gobo texture's state for the current frame. The size is that of the asset's top mip.
+  // An index of BINDING_INDEX_INVALID renders the light without its gobo.
+  void setGoboTexture(const uint16_t textureIndex, const uint32_t width, const uint32_t height, const VkFormat format) const;
+
+  // Returns the width over the height of the gobo's image, resolved for the current texture.
+  float getGoboAspect() const;
+
+  // Returns the time that the gobo's flipbook plays at, including the light's time offset.
+  double getGoboPlayTime() const;
+
+  bool isGoboAnimated() const;
+
+  uint16_t getGoboTextureIndex() const {
+    return m_goboTextureIndex;
+  }
+
+  // Returns true when the light's gobo is written to the GPU this frame.
+  // Returns false when the light has no gobo, the gobo texture is not resident, shaping is off or gobos are disabled.
+  bool isGoboRendered() const;
+
+  // Computes the gobo's projection frame in the form the GPU decodes it, whether or not the gobo is rendered this frame.
+  // Returns false when the light has no gobo or is not a sphere light with shaping.
+  bool calcGoboProjection(RtLightGoboGPUData& goboData, bool isWorldLeftHanded) const;
+
   uint32_t isStaticCount = 0;
   bool isDynamic = false;
   // A sky provider's own light (NUMOS sun, moons, lightning): physical already, so the host calibration
@@ -691,6 +861,23 @@ private:
 
   uint64_t m_externallyTrackedLightId = kInvalidExternallyTrackedLightId;
 
+  // Gobo Information
+  // Note: Kept outside of the type union as the gobo owns a texture reference. Not part of the light hashes, so
+  // replacements keyed on a light's hash still match it.
+  std::shared_ptr<const RtLightGobo> m_gobo;
+  Vector3 m_goboUp { 0.0f, 1.0f, 0.0f };
+  float m_nearLightLimit = 0.0f;
+  float m_reach = 0.0f;
+  // Note: Set each frame by LightManager::trackGoboTextures before the bindless tables are built.
+  mutable uint16_t m_goboTextureIndex = BINDING_INDEX_INVALID;
+  mutable uint16_t m_goboTextureWidth = 1;
+  mutable uint16_t m_goboTextureHeight = 1;
+  mutable bool m_goboTextureIsGrayscale = false;
+  mutable bool m_goboTextureIsSrgb = false;
+  // Note: Set when the gobo is first written to the GPU. Assigning to the light keeps it,
+  // so updating the light does not restart a flipbook that plays once.
+  mutable uint64_t m_goboStartTimeUs = kGoboNotStarted;
+
   // Shared Light Information
   mutable uint32_t m_frameLastTouched = kInvalidFrameIndex;
   mutable uint32_t m_bufferIdx = kNewLightIdx; // index into the light list (RTX-DI needs to understand how light indices change over time)
@@ -700,6 +887,10 @@ private:
 
   // If set to true, the light will be removed at the end of the current frame.
   bool m_isMarkedForGarbageCollection = false;
+
+  // The positions origin shifts move the light and its anti-culling state from (translate).
+  render_origin::ShiftSource m_positionSource;
+  render_origin::ShiftSource m_originalSource;
 
   mutable RtLightAntiCullingType m_anticullingType = RtLightAntiCullingType::Ignore;
   union {
@@ -717,6 +908,8 @@ private:
   };
 
   void copyFrom(const RtLight& light);
+
+  bool getGoboGPUData(RtLightGoboGPUData& goboData, bool isWorldLeftHanded) const;
 };
 
 } // namespace dxvk

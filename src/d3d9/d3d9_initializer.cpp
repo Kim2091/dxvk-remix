@@ -7,6 +7,7 @@ namespace dxvk {
   D3D9Initializer::D3D9Initializer(
     const Rc<DxvkDevice>&             Device)
   : m_device(Device), m_context(m_device->createContext()) {
+    m_context->setListWork(perf::GpuWork::NewResources);
     m_context->beginRecording(
       m_device->createCommandList());
   }

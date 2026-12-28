@@ -80,20 +80,41 @@ rtx.atmosphere.lightningStrikesPerMinute = 10
 Any `rtx.atmosphere.*` key may appear (weather fields and others: the sun, cloud colour, a dust layer). While
 it shows, exactly those keys override the user's settings. A number or a colour written `x<value>` is a
 multiplier on the user's own value (`x0.75, 0.9, 0.6` per channel), so the preset follows the user's tuning.
-`weather.enabled = false` keeps the preset from answering to its bindings. NUMOS's own presets (Clear, Fair,
+A key written `v3.rtx.atmosphere.<name> = <value>` applies over the preset's own keys only while
+`rtx.atmosphere.hazeMode` is not Legacy, so one preset can move its fog to the v3 haze (for example cloud layer 2
+off and rolling fog on) and keep its legacy look. These take absolute values only. Under v3 a `key=base` entry
+from `__sky.settings` leaves such a key alone, and tuning under v3 stores such a key back into the v3 lines. The
+editor lists them under Haze v3 overrides.
+`weather.enabled = false` keeps the preset from answering to its bindings. `weather.rain = 0..1` and
+`weather.snow = 0..1` set how much rain and snow the raster particles show while the preset shows (default 0,
+blended like the sky; [`RemixPrecipAPI.md`](../documentation/RemixPrecipAPI.md)). NUMOS's own presets (Clear, Fair,
 PartlyCloudy, Cloudy, Overcast, Haze, Fog, Storm, Drizzle, Altostratus) are written to the folder once (a
 deleted one stays deleted), and are then ordinary files.
 
-Edit them in the dev menu: Sky > Weather > Open Weather Presets opens the editor window. It lists the game's
-presets (every preset that is not one of NUMOS's), then the built-in ones (NUMOS's). It saves and reloads the
-files, and loads a preset file from any path into the folder; adds, duplicates, renames, deletes, reverts and
-saves presets as new files; previews one whatever the weather; binds weathers (the current one, or an id typed
-in); edits each setting live, ticked to override it; tunes a weather with the normal Sky sliders and saves that
-look to it; and saves the current look to the current weather in one click. Or edit the files and press Reload
-from file.
+Edit them in the dev menu: Sky > Weather > Open Weather Presets opens the editor window.
 
-Its seed tools: Randomize shows a random weather, Load from seed applies the seed in the box, Copy seed copies
-the current sky, and Save seed as preset writes the seed's look to a new preset file. Randomize draws each NUMOS
+- The header line shows the preset folder (the full path in its tooltip) and how many presets have unsaved
+  edits, with Save, Reload and Files & seeds, which shows the seed and file tools.
+- The status strip shows the game's weather, the preset bound to it and what the sky shows. Below it are
+  Follow game weather, Ease (`rtx.weather.transitionSeconds`), the preset shown without a game weather
+  (`rtx.weather.preset`), and Look..., which tunes the current weather with the normal Sky sliders or saves
+  the current look to it in one click.
+- On the left is the preset list: the custom presets (every preset that is not one of NUMOS's), then the
+  built-in ones, with each preset's share of the sky, and Add, Duplicate and Delete. Drag the bar beside it to
+  resize it.
+- On the right is the selected preset's editor. Click the name to rename the preset and its file. Next to it
+  are Enabled, Preview (shows the preset whatever the weather), Revert, Reset to built-in and a menu with Save
+  as new file. The weathers it applies to show as chips; x removes one and + Add binds the current weather
+  or an id typed in. It can have its own transition time.
+- The editor lists only the settings the preset overrides, by section, each with its value and an x that
+  removes the override. Add setting... searches every other setting. Show all settings also lists the
+  inherited ones, dimmed at the value the sky shows without the preset; a click overrides one. Edits apply
+  live.
+
+Or edit the files and press Reload.
+
+The seed tools (Files & seeds, Seed tab): Randomize shows a random weather, Load from seed applies the seed in
+the box, Copy seed copies the current sky, and Save seed as preset writes the seed's look to a new preset file. Randomize draws each NUMOS
 weather field that has a row in the editor uniformly from that row's slider range (switches on or off with
 equal chance). It leaves the cloud base, the second layer's base and camera offset, the fog base, the haze
 world scale, the colours and every other setting as they are, and does not change the user's settings: the
@@ -141,10 +162,61 @@ The log names the keys a section had that were not converted.
 5. `rtx.weather.preset` (the dev menu's chooser; saved in the config).
 6. Otherwise the settings alone.
 
+Over whichever of 3 to 6 shows, the game's live sky settings (`__sky.settings`, below) apply while
+`rtx.weather.gameSky` is on.
+
 Changes blend over the target preset's `weather.transitionSeconds`, else `rtx.weather.transitionSeconds`
 (default 10). Weather fields blend by NUMOS's rules (visibilities as extinction, angles the short way round,
 the second cloud layer as a unit); other numbers and colours interpolate; switches and integers change halfway.
 Starting or ending a tuning session switches at once.
+
+## Live sky settings from the game: `__sky.settings`
+
+A game whose own weather system computes the look every frame (fog distances and colors, sunlight color,
+blended through its weather transitions) can report the NUMOS settings that follow from it, through
+`SetGameValue`, instead of authoring a preset per weather.
+
+| Key | Value |
+| :-- | :-- |
+| `__sky.settings` | `"key=value;key=value;..."`: NUMOS setting names (section 1, with or without `rtx.atmosphere.`) and values in config syntax, such as `"fogVisibilityMeters=420;fogTint=0.95, 0.85, 0.7;sunIlluminance=1.1, 0.8, 0.6"`. `key=base` takes the user's own value back from the presets (for a preset look the game's values replace). `key*=value` (one factor, or one per channel for a color) multiplies what the presets show instead, for a game quantity that is relative, such as how the sunlight's color shifts through the day. Set it whenever a value changes (every frame is fine); an empty value reports nothing. |
+
+While `rtx.weather.gameSky` is on (default off; a game's `rtx.conf` turns it on), the reported settings are laid
+over what the weather presets show, every frame, and the presets fill in only the settings the game does not
+report. The game's values are not blended by the runtime: the game reports them already blended. They are
+not applied while a preset is previewed or tuned in the Weather Presets window, and the window lists the
+settings the game set. Unknown keys and unparsable values are ignored.
+
+The game's light level can also set the exposure:
+
+| Key | Value |
+| :-- | :-- |
+| `__sky.exposureBias` | `"<stops>"`: an exposure bias on top of `rtx.tonemap.exposureBias` while `rtx.weather.gameSky` is on, clamped to +-8. Auto exposure meters every weather to about the same brightness, while a game's own image is darker under an overcast sky than in sunshine; the game reports by how much, for example log2 of its light over a clear day's. |
+| `__sky.nightCompensation` | `"<0..1>"`: how much of the Halo Meter's night compensation (`rtx.autoExposure.halo.compensationNightStops`) applies while `rtx.weather.gameSky` is on. 1 or unset = all of it. The meter only knows how dark a scene is, so a dim interior gets darkened like a night; a game that shows its interiors at normal brightness sends 0 inside and 1 outside. |
+| `__sky.exposureRange` | `"<low> <high>"` in stops: the limits of the Halo Meter while `rtx.weather.gameSky` is on, in place of `rtx.autoExposure.halo.minEv` and `maxEv`. The same number twice fixes the exposure. For games that never adapt to their rooms: the meter lifts a dark cellar and a bright hall to the same level, the game does not. The change fades in at the meter's own speed; `__sky.exposureBias` still comes on top. An empty value goes back to the options. |
+| `__sky.openExposure` | `"<share> <stops> <band>"`: holds the exposure to the light outdoors instead of the picture, for games that never adapt to a view. The runtime works out the light that falls on level, open ground around the camera (the sun through the clouds and the fog of that moment, their shadows averaged over 1.5 km, and the sky with its clouds) and the exposure that shows a grey card in it at the Halo Meter's target. `stops` is added to that, and the meter may move `band` stops up and down from there. A `share` of 1 does so fully, 0 leaves the exposure to the meter, in between they blend. The game lowers the share at night and sends 0 indoors. It comes after `__sky.exposureRange`; `__sky.exposureBias` still comes on top. |
+| `__sky.shadeLight` | `"<r> <g> <b> <amount>"`: the color (linear) the sky's diffuse light on surfaces, particles and water takes while `rtx.weather.gameSky` is on, and how much of it, 0 to 1. Only the ratio of the three counts, the light stays as bright as the sky gives it. Unset or an amount of 0 = the sky's own color. A clear sky lights the shade a deep blue, while many games light it with a nearly grey ambient color and grade the picture for that. The visible sky, reflections and the haze keep their colors. |
+| `__sky.sunLight` | `"<r> <g> <b> <amount>"`: the same for the sun's light on surfaces, as bright as the sun gives it. Unset or an amount of 0 = the sun's own color. Many games light a sunny place with a warm sun plus a bluish ambient light that nothing blocks, nearly white together, where a real sun is all there is and turns snow and pale rock pink. The sun's disc, the sky, the clouds and the haze keep their colors. |
+
+The mapping from a game's quantities to NUMOS settings is the integration's. Fog that is a color rather than a
+lit medium maps onto `fogTint` (the fog's albedo per channel), so NUMOS still lights it by the sun and sky.
+
+## Lightning from the game: `__sky.*`
+
+A game that flashes its own sky can have the clouds' lightning flash with it, through `SetGameValue`.
+
+| Key | Value | Effect |
+| :-- | :-- | :-- |
+| `__sky.lightningStrike` | `"<n>"` or `"<n> <x> <y> <z>"` | Each new value is one strike, on the next frame. `n` is any number that changes with every strike, such as a count. With a position (render space, the space of the API's instances) the strike is there. Without one it is placed as an automatic strike is. |
+| `__sky.lightningFromGame` | `"1"` | The automatic strikes stop (`rtx.atmosphere.lightningStrikesPerMinute` and the weather presets' rates read as 0), so the sky flashes only when the game does. Any other value or no value leaves them on. |
+
+A strike follows `rtx.atmosphere.lightningEnable` and the lightning settings like any other: the flash's brightness, colour and restrikes are NUMOS's.
+
+## Interiors: `__sky.interior`, `__sky.sealed`
+
+| Key | Value | Effect |
+| :-- | :-- | :-- |
+| `__sky.interior` | `"1"` or `"0"` | `"1"` while the player is in an interior cell. A game that keeps its last exterior weather indoors (so that leaving does not flash another weather) sets it, and NUMOS turns off what has no place in a room: cloud layer 2, a ground-hugging deck that would otherwise fill it as a grey band. The v3 haze switches to the indoor medium: an even fog (`rtx.atmosphere.hazeInteriorFogVisibilityMeters`, or the game's fog with `rtx.numos.gameFogInHaze`) with no outdoor atmosphere, and its ground level stays where the camera entered. The sun and the sky still light the haze where they come in through windows and doors, as Sun Shafts (`rtx.atmosphere.aerialPerspectiveSceneShadow`) measures them; with Sun Shafts off, or no scene to trace, the haze indoors gets no sun or sky. The weather itself is untouched, so the exterior look is back the frame the value returns to `"0"`. No value reads as `"0"`. |
+| `__sky.sealed` | `"1"` or `"0"` | Optional, read only while `__sky.interior` is `"1"`. `"1"` tells NUMOS that the plugin has verified the space has no openings to the outside (no windows, doors or holes that let daylight in), and the haze then gets no sun or sky light at all. Leave it unset when unsure: a wrong `"1"` darkens a room that has windows, while a missing one only leaves the measured light, which can leak through gaps in walls or geometry the game does not draw. No value reads as `"0"`. |
 
 ## Other controls
 

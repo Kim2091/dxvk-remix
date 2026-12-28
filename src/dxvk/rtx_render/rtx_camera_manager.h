@@ -22,6 +22,7 @@
 #pragma once
 
 #include "rtx_camera.h"
+#include "rtx_free_camera.h"
 #include "rtx_option.h"
 #include "rtx_types.h"
 #include "rtx_common_object.h"
@@ -48,6 +49,8 @@ namespace dxvk {
     const RtCamera& getMainCamera() const { return getCamera(CameraType::Main); }
     RtCamera& getMainCamera() { return getCamera(CameraType::Main); }
 
+    RtFreeCamera& getFreeCamera() { return m_freeCamera; }
+
     CameraType::Enum getLastSetCameraType() const { return m_lastSetCameraType; }
     
     bool isCameraValid(CameraType::Enum cameraType) const;
@@ -58,17 +61,15 @@ namespace dxvk {
     // first call per camera and frame wins, as RtCamera::update does), with camera-sequence playback / browse / record,
     // the Main camera's cut registration and the last-set camera type.
     void applyFrameCamera(CameraType::Enum cameraType, const Matrix4& worldToView, const Matrix4& viewToProjection);
-    void processExternalCamera(CameraType::Enum type, const Matrix4& worldToView, const Matrix4& viewToProjection);
-    // rtx.worldOrigin.enable: worldOrigin is the host's render origin for this camera (render units,
-    // render position + origin = world position), or null. When it moved since this camera's last update, the
-    // camera's history is re-expressed around the new origin first (see rtx_fork_camera_origin.h).
-    // preciseWorldToView (rtx.worldOrigin.preciseCamera): the host camera's world-to-view in double; replaces the
-    // float matrix, whose translation is otherwise rounded at world magnitude every frame.
+    // preciseWorldToView: the host camera's world-to-view in double, or null. It replaces the float matrix, whose
+    // translation is otherwise rounded at world magnitude every frame.
     void processExternalCamera(CameraType::Enum type, const Matrix4& worldToView, const Matrix4& viewToProjection,
-                               const Vector3* worldOrigin, const Matrix4d* preciseWorldToView = nullptr);
-    // The Main camera's current host world origin (zero when none has been published).
-    const Vector3& getWorldOrigin() const { return m_externalCameraOrigins[CameraType::Main]; }
-    bool hasWorldOrigin() const { return m_externalCameraOriginValid[CameraType::Main]; }
+                               const Matrix4d* preciseWorldToView = nullptr);
+    // The render origin moved (rtx_render_origin.h): every camera's history moves by delta (previous origin - new
+    // origin), so the shift is neither motion nor a camera cut.
+    void shiftAllCameraHistory(const Vector3d& delta);
+    // Gives every camera the render origin's renderToCacheOffset (RtCamera::setRenderToCacheOffset).
+    void setRenderToCacheOffset(const Vector3d& offset);
 
     uint32_t getLastCameraCutFrameId() const { return m_lastCameraCutFrameId; }
     bool isCameraCutThisFrame() const;
@@ -76,15 +77,12 @@ namespace dxvk {
     // Scene interface (remixapi_CameraInfoFrameEventsEXT): a cut the host stated. Restarts temporal history this
     // frame; unlike a detected cut it never clears the scene.
     void signalCameraCut();
-    // ...ORIGIN_SHIFT: re-expresses the camera's history after the host moved its render origin by offset (new
-    // render position = old + offset). Before the camera's update this frame; a second call in a frame is ignored.
-    void shiftCameraHistory(CameraType::Enum type, const Vector3& offset);
 
   private:
     template<
       typename T,
       std::enable_if_t<std::is_same_v<T, CameraManager> || std::is_same_v<T, const CameraManager>, bool> = true>
-    static auto& accessCamera(T& cameraManager, CameraType::Enum cameraType) {
+    static std::conditional_t<std::is_const_v<T>, const RtCamera&, RtCamera&> accessCamera(T& cameraManager, CameraType::Enum cameraType) {
       assert(cameraType < CameraType::Count);
       // Default Unknown to Main camera object
       // since cameras can get rejected but rtx pipeline can
@@ -99,12 +97,11 @@ namespace dxvk {
 
   private:
     std::array<RtCamera, CameraType::Count> m_cameras;
+    RtFreeCamera m_freeCamera;
     CameraType::Enum m_lastSetCameraType = CameraType::Unknown;
     uint32_t m_lastCameraCutFrameId = -1;
     uint32_t m_lastCameraViewHistoryInvalidationFrameId = -1;
     fast_unordered_cache<DecomposeProjectionParams> m_decompositionCache;
-    std::array<Vector3, CameraType::Count> m_externalCameraOrigins {};
-    std::array<bool, CameraType::Count> m_externalCameraOriginValid {};
 
     DecomposeProjectionParams getOrDecomposeProjection(const Matrix4& viewToProjection);
     void updateExternalCamera(CameraType::Enum type, const Matrix4& worldToView, const Matrix4& viewToProjection,

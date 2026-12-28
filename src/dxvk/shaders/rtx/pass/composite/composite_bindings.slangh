@@ -26,6 +26,7 @@
 #include "rtx/utility/shader_types.h"
 #include "numos/lib/atmosphere_args.h"
 #include "numos/lib/aerial_perspective_light.h"
+#include "numos/lib/haze_v3_volume.h"
 
 // Constants
 
@@ -40,8 +41,9 @@ layout(binding = COMPOSITE_SHARED_RADIANCE_RG_INPUT)
 Texture2D<float2> SharedRadianceRG;
 layout(binding = COMPOSITE_SHARED_RADIANCE_B_INPUT)
 Texture2D<float> SharedRadianceB;
-layout(binding = COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
-Texture2D<float4> AtmosphereForeground;
+// Read and, for the light meter, written (storeHazeForMeter).
+layout(rgba16f, binding = COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
+RWTexture2D<float4> AtmosphereForeground;
 
 // Sky provider (NUMOS) outputs, see composite_binding_indices.h. The Atmosphere* names are
 // numos_host.slangh's binding contract (ATMOSPHERE_AVAILABLE): the far fog's lighting reads them.
@@ -65,6 +67,24 @@ Texture3D<float4> SkyApFarTransmittance;
 
 layout(binding = COMPOSITE_SKY_AP_FROXEL_AUX_INPUT)
 Texture3D<float4> SkyApFroxelAux;
+
+layout(binding = COMPOSITE_SKY_AP_TILE_DEPTH_INPUT)
+Texture2D<float2> SkyApTileDepth;
+
+layout(binding = COMPOSITE_SKY_HAZE_REFERENCE_INPUT)
+Texture2D<float4> SkyHazeReference;
+
+layout(binding = COMPOSITE_SKY_HAZE_SHAPING_ATLAS_INPUT)
+Texture2DArray<float4> SkyHazeShapingAtlas;
+
+layout(binding = COMPOSITE_SKY_HAZE_SHAPING_SAMPLER)
+SamplerState SkyHazeShapingSampler;
+
+layout(binding = COMPOSITE_SKY_HAZE_FAR_SUN_INPUT)
+Texture3D<float4> SkyHazeFarSun;
+
+layout(binding = COMPOSITE_SKY_HAZE_VOLUMES_INPUT)
+StructuredBuffer<HazeFogVolume> SkyHazeVolumes;
 
 layout(binding = COMPOSITE_SKY_AP_LIGHTS_INPUT)
 StructuredBuffer<AerialPerspectiveLight> SkyApLights;
@@ -99,6 +119,30 @@ SamplerState AtmosphereCloudNoise3DSampler;
 layout(binding = COMPOSITE_SKY_CLOUD_SECONDARY_LUT_INPUT)
 Texture2D<float4> AtmosphereCloudSecondaryLut;
 
+// Haze v3's fog light table (the far fog) and rolling fog noise volume (the lamp glow), in the variant the runtime runs
+// while NUMOS publishes either (COMPOSITE_HAZE_TABLES). The other variants compile without their code.
+#if COMPOSITE_HAZE_TABLES
+layout(binding = COMPOSITE_SKY_FOG_LIGHT_TABLE_INPUT)
+Texture2D<float4> AtmosphereFogLightTable;
+
+layout(binding = COMPOSITE_SKY_HAZE_ROLL_NOISE_INPUT)
+Texture3D<float> AtmosphereHazeRollNoise;
+
+#define ATMOSPHERE_FOG_LIGHT_TABLE_AVAILABLE
+#define ATMOSPHERE_HAZE_ROLL_NOISE_AVAILABLE
+#endif
+// Haze v3's cloud fog shortcut (FrameOutputs::hazeCloudFogShortcut) and sky fog lookup table (FrameOutputs::hazeSkyFogLut),
+// in the variants the runtime runs while NUMOS publishes them (COMPOSITE_HAZE_CLOUD_FOG_SHORTCUT, COMPOSITE_HAZE_SKY_FOG_LUT).
+// Without these defines numos_host.slangh compiles exactly as before.
+#if COMPOSITE_HAZE_CLOUD_FOG_SHORTCUT
+#define ATMOSPHERE_HAZE_CLOUD_FOG_SHORTCUT
+#endif
+#if COMPOSITE_HAZE_SKY_FOG_LUT
+layout(binding = COMPOSITE_SKY_HAZE_SKY_FOG_LUT_INPUT)
+Texture2D<float4> AtmosphereHazeSkyFogLut;
+
+#define ATMOSPHERE_HAZE_SKY_FOG_LUT_AVAILABLE
+#endif
 #define ATMOSPHERE_AVAILABLE
 
 layout(binding = COMPOSITE_SKY_NIGHT_SKY_STAR_CELLS_INPUT)

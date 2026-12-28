@@ -19,8 +19,10 @@
 * FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 * DEALINGS IN THE SOFTWARE.
 */
+#include <algorithm>
 #include <limits>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 #include <ppl.h>
 #include <intrin.h>
@@ -33,7 +35,9 @@
 #include "rtx_fork_core_material.h"
 #include "rtx_scene_manager.h"
 #include "rtx_game_lights.h"
+#include "rtx_mesh_refresh.h"
 #include "rtx_retained_scene.h"
+#include "rtx_fork_camera_origin.h"
 #include "rtx_scene_transient.h"
 #include "rtx_opacity_micromap_manager.h"
 #include "rtx_vram_budget.h"
@@ -58,6 +62,7 @@
 #include "rtx_lights_data.h"
 #include "rtx_light_utils.h"
 #include "rtx_fork_sccr_shell.h"
+#include "rtx_remix_api_material.h"
 
 #include "../util/util_global_time.h"
 #include "../util/util_struct_hash.h"
@@ -159,6 +164,50 @@ namespace dxvk {
         &ExternalDrawIdentityHashData::_pad1,
         &ExternalDrawIdentityHashData::objectToWorld,
         &ExternalDrawIdentityHashData::textureTransform>(data);
+  }
+
+  XXH64_hash_t ExternalDrawState::computeDescriptionHash() const {
+    const DrawCallTransforms& transforms = drawCall.getTransformData();
+    const LegacyMaterialData& legacyMaterial = drawCall.getMaterialData();
+
+    struct {
+      XXH64_hash_t legacyMaterial;
+      // The blend state, the texture stages and the texture factor, which also carries a tint.
+      XXH64_hash_t legacyMaterialState;
+      XXH64_hash_t instancing;
+      XXH64_hash_t instanceWind;
+      XXH64_hash_t textureTransform;
+      Vector4 clipPlane;
+      uint32_t texgenMode;
+      uint16_t sortOrder;  // 0x100 when unset
+      uint8_t clipPlaneEnabled;
+      uint8_t alphaTestEnabled;
+      uint8_t doubleSided;
+      uint8_t secondaryRaysOnly;
+      uint8_t raytracedRenderTarget;
+      uint8_t padding[5];
+    } data {};
+    static_assert(sizeof(data) == 72, "The hash covers every byte, so the struct must have no implicit padding.");
+
+    data.legacyMaterial = legacyMaterial.getHash();
+    data.legacyMaterialState = legacyMaterial.computeIdentityHash();
+    if (!gpuInstancingTransforms.empty()) {
+      data.instancing = XXH3_64bits(gpuInstancingTransforms.data(), gpuInstancingTransforms.size() * sizeof(Matrix4));
+    }
+    // rtx.windDeform.instanceShear: the wind changes every frame, and only a full update carries it to the instance.
+    if (transforms.instanceWind.has_value()) {
+      data.instanceWind = XXH3_64bits(&*transforms.instanceWind, sizeof(PointInstancerWind));
+    }
+    data.textureTransform = XXH3_64bits(&transforms.textureTransform, sizeof(transforms.textureTransform));
+    data.clipPlane = transforms.enableClipPlane ? transforms.clipPlane : Vector4(0.f);
+    data.texgenMode = static_cast<uint32_t>(transforms.texgenMode);
+    data.sortOrder = sortOrder.has_value() ? uint16_t(*sortOrder) : uint16_t(0x100);
+    data.clipPlaneEnabled = transforms.enableClipPlane ? 1u : 0u;
+    data.alphaTestEnabled = legacyMaterial.alphaTestEnabled ? 1u : 0u;
+    data.doubleSided = doubleSided ? 1u : 0u;
+    data.secondaryRaysOnly = drawCall.secondaryRaysOnly ? 1u : 0u;
+    data.raytracedRenderTarget = drawCall.isUsingRaytracedRenderTarget ? 1u : 0u;
+    return XXH3_64bits(&data, sizeof(data));
   }
 
   SceneManager::SceneManager(DxvkDevice* device)
@@ -327,6 +376,7 @@ namespace dxvk {
     verifyAndReleaseBufferCache();
 
     // We still need to clear caches even if the scene wasn't rendered
+    m_bindlessResourceManager.releaseBufferDescriptors(ctx, needWfi);
     m_bufferCache.clear();
     m_preCreationSurfaceMaterialMap.clear();
     m_volumeMaterialCache.clear();
@@ -350,6 +400,7 @@ namespace dxvk {
     // onInstanceDestroyed -> removeInstanceFromBucketCache hook only patches the index
     // map, not the vectors, so a bulk reset must drop the cache wholesale.
     m_accelManager.clear();
+    m_device->getCommon()->metaGeometryUtils().dropQueuedWindDeform();
 
     // Instance destruction fires onInstanceDestroyed -> releaseSurfaceMaterial for every
     // game-submitted instance, decrementing texture ref counts and feature counts.
@@ -433,7 +484,7 @@ namespace dxvk {
     }
   }
 
-  void SceneManager::garbageCollection() {
+  void SceneManager::garbageCollection(const Rc<DxvkContext>& ctx) {
     ScopedCpuProfileZone();
     // rtx.parallelScenePrepScans: each collection below first finds what it acts on with a scan of
     // every entry on worker threads, then acts on those alone, in its original order.
@@ -477,7 +528,8 @@ namespace dxvk {
             for (auto it = range.first; it != range.second; ++it) {
               if (&it->second == candidate.second) {
                 unregisterGeometryBuffers(it->second.modifiedGeometryData);
-                entries.erase(it);
+                m_accelManager.retireDynamicBlas(ctx, it->second);
+                m_drawCallCache.erase(it);
                 break;
               }
             }
@@ -488,7 +540,8 @@ namespace dxvk {
           if (iter->second.frameLastTouched < oldestFrame &&
               iter->second.getLinkedInstances().empty()) {
             unregisterGeometryBuffers(iter->second.modifiedGeometryData);
-            iter = entries.erase(iter);
+            m_accelManager.retireDynamicBlas(ctx, iter->second);
+            iter = m_drawCallCache.erase(iter);
           } else {
             ++iter;
           }
@@ -526,6 +579,51 @@ namespace dxvk {
     }
   }
 
+  bool SceneManager::canCopyVerticesInPlace(const SceneDraw& drawCall, const RasterGeometry& input,
+                                            const RaytraceGeometry& cached) const {
+    const auto sameLayout = [](const RasterBuffer& source, const RaytraceBuffer& destination) {
+      return source.defined() == destination.defined() && (!source.defined() ||
+        (source.offsetFromSlice() == destination.offsetFromSlice() &&
+         source.stride() == destination.stride() && source.vertexFormat() == destination.vertexFormat()));
+    };
+    const SkinningData& skinning = drawCall.getSkinningState();
+    const Rc<DxvkBuffer>& buffer = cached.historyBuffer[0];
+    mesh_refresh::VertexCopyInput in;
+    in.vertexShader = drawCall.usesVertexShader;
+    in.skinned = skinning.numBones != 0 || input.numBonesPerVertex != 0;
+    in.wind = skinning.wind.has_value();
+    in.smoothNormals = drawCall.getCategoryFlags().test(InstanceCategories::SmoothNormals) || cached.smoothNormalsApplied;
+    in.viewModel = drawCall.cameraType == CameraType::ViewModel;
+    in.sharedBuffer = cached.sharedVertexCopy != nullptr || (buffer != nullptr && isAliasableGeometryBuffer(*buffer));
+    in.interleaved = input.isVertexDataInterleaved() && input.areFormatsGpuFriendly();
+    in.sameLayout = sameLayout(input.positionBuffer, cached.positionBuffer) &&
+                    sameLayout(input.normalBuffer, cached.normalBuffer) &&
+                    sameLayout(input.texcoordBuffer, cached.texcoordBuffer) &&
+                    sameLayout(input.color0Buffer, cached.color0Buffer);
+    in.vertexCount = input.vertexCount;
+    in.cachedVertexCount = cached.vertexCount;
+    in.vertexBytes = align(size_t(input.positionBuffer.stride()) * input.vertexCount, CACHE_LINE_SIZE);
+    in.cachedBytes = buffer != nullptr ? size_t(buffer->info().size) : 0;
+    return mesh_refresh::canCopyVerticesInPlace(in);
+  }
+
+  void SceneManager::copyVerticesInPlace(const Rc<DxvkContext>& ctx, const RasterGeometry& input, RaytraceGeometry& cached) {
+    const uint32_t frame = m_device->getCurrentFrameId();
+    if (m_vertexCopyFrame != frame) {
+      m_vertexCopyFrame = frame;
+      // Shaders read these buffers through the bindless table, which the context's own barriers do not follow.
+      static_cast<RtxContext*>(ctx.ptr())->suspendRenderPass();
+      ctx->emitMemoryBarrier(0,
+        VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_ACCESS_SHADER_READ_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
+    RtxGeometryUtils::cacheVertexDataOnGPU(ctx, input, cached);
+    cached.contentSerial = input.contentSerial;
+  }
+
   template<bool isNew>
   SceneManager::ObjectCacheState SceneManager::processGeometryInfo(Rc<DxvkContext> ctx, const SceneDraw& drawCallState, BlasEntry* pBlas) {
     ScopedCpuProfileZone();
@@ -543,6 +641,8 @@ namespace dxvk {
 
     const bool texcoordsChanged = !isNew &&
       input.hashes[HashComponents::VertexTexcoord] != inOutGeometry.hashes[HashComponents::VertexTexcoord];
+    // rtx.hostImport.keepBlasOnContentRefresh: a refresh that kept the positions also kept their hash.
+    const bool contentRefreshed = !isNew && input.contentSerial != inOutGeometry.contentSerial;
 
     // Determine the optimal object state for this geometry
     if (!isNew) {
@@ -561,6 +661,17 @@ namespace dxvk {
       }
     }
 
+    // These checks run before any write to the cached output, so a rejected draw leaves an existing entry intact.
+    if (!input.positionBuffer.defined()) {
+      ONCE(Logger::err("processGeometryInfo: no position data on input detected"));
+      return ObjectCacheState::kInvalid;
+    }
+
+    if (input.vertexCount == 0) {
+      ONCE(Logger::err("processGeometryInfo: input data is violating some assumptions"));
+      return ObjectCacheState::kInvalid;
+    }
+
     RaytraceGeometry& output = inOutGeometry;
 
     output.lastBoneHash = drawCallState.getSkinningState().boneHash;
@@ -571,16 +682,7 @@ namespace dxvk {
 
     // Copy the hashes over
     output.hashes = input.hashes;
-
-    if (!input.positionBuffer.defined()) {
-      ONCE(Logger::err("processGeometryInfo: no position data on input detected"));
-      return ObjectCacheState::kInvalid;
-    }
-
-    if (input.vertexCount == 0) {
-      ONCE(Logger::err("processGeometryInfo: input data is violating some assumptions"));
-      return ObjectCacheState::kInvalid;
-    }
+    output.contentSerial = input.contentSerial;
 
     // Set to 1 if inspection of the GeometryData structures contents on CPU is desired
     #define DEBUG_GEOMETRY_MEMORY 0
@@ -609,32 +711,26 @@ namespace dxvk {
       ? input.positionBuffer.stride()
       : RtxGeometryUtils::computeOptimalVertexStride(input, forceNormals);
 
-    if (result == ObjectCacheState::kUpdateInstance && texcoordsChanged) {
-      const auto sameLayout = [](const RasterBuffer& source, const RaytraceBuffer& cached) {
-        return source.defined() == cached.defined() && (!source.defined() ||
-          (source.offsetFromSlice() == cached.offsetFromSlice() &&
-           source.stride() == cached.stride() && source.vertexFormat() == cached.vertexFormat()));
-      };
-      // In-place copies must preserve BLAS position addresses and any post-processed vertex data.
-      const bool canRefreshInPlace = optimizeAnimatedTexcoords() &&
-        !drawCallState.usesVertexShader && drawCallState.getSkinningState().numBones == 0 &&
-        input.numBonesPerVertex == 0 && !needsSmoothNormals &&
-        (!m_opacityMicromapManager || !m_opacityMicromapManager->isActive()) &&
-        input.isVertexDataInterleaved() && input.areFormatsGpuFriendly() &&
-        input.vertexCount == output.vertexCount &&
-        output.historyBuffer[0]->info().size == align(vertexStride * input.vertexCount, CACHE_LINE_SIZE) &&
-        !isAliasableGeometryBuffer(*output.historyBuffer[0]) &&
-        sameLayout(input.positionBuffer, output.positionBuffer) &&
-        sameLayout(input.normalBuffer, output.normalBuffer) &&
-        sameLayout(input.texcoordBuffer, output.texcoordBuffer) &&
-        sameLayout(input.color0Buffer, output.color0Buffer);
-
-      if (canRefreshInPlace) {
-        RtxGeometryUtils::cacheVertexDataOnGPU(ctx, input, output);
+    if (result == ObjectCacheState::kUpdateInstance && (texcoordsChanged || contentRefreshed)) {
+      // New texture coordinates have a new hash, so an active opacity micromap has to be bound again, which needs a build.
+      // A refresh keeps the hash, and its micromaps with it.
+      const bool blasStays = !texcoordsChanged ||
+        (optimizeAnimatedTexcoords() && (!m_opacityMicromapManager || !m_opacityMicromapManager->isActive()));
+      if (blasStays && canCopyVerticesInPlace(drawCallState, input, output)) {
+        copyVerticesInPlace(ctx, input, output);
         m_instanceManager.notifySceneChanged();
       } else {
         result = ObjectCacheState::kUpdateBVH;
       }
+    }
+
+    // Skinning reads the rest pose every frame, so a skinned USD mesh reads it from video memory.
+    // Other geometry that is built or updated below gets a buffer of its own, unless it can share the copy as it is.
+    if (result == ObjectCacheState::KBuildBVH || result == ObjectCacheState::kUpdateBVH) {
+      const bool skinned = input.numBonesPerVertex > 0 && drawCallState.getSkinningState().numBones > 0;
+      output.sharedVertexCopy = skinned && input.sharedVertexCopy != nullptr
+        ? RtxGeometryUtils::acquireSharedVertexCopy(ctx, input)
+        : nullptr;
     }
 
     switch (result) {
@@ -696,6 +792,20 @@ namespace dxvk {
         output.indexBuffer = RaytraceBuffer(DxvkBufferSlice(output.indexCacheBuffer), 0, indexStride, indexBufferType);
 
         info.size = align(vertexBufferSize, CACHE_LINE_SIZE);
+
+        // The parts of a static mesh share one copy of its vertices. Smooth normals, skinning and the perspective
+        // correction of a view model (RtxGeometryUtils::dispatchViewModelCorrection) would write to it.
+        // Wind does not write on a build, and the update paths replace an aliasable buffer before they write.
+        if (!DEBUG_GEOMETRY_MEMORY && input.sharedVertexCopy != nullptr && !needsSmoothNormals &&
+            drawCallState.cameraType != CameraType::ViewModel && input.numBonesPerVertex == 0 && drawCallState.getSkinningState().numBones == 0 &&
+            input.isVertexDataInterleaved() && input.areFormatsGpuFriendly()) {
+          output.sharedVertexCopy = RtxGeometryUtils::acquireSharedVertexCopy(ctx, input);
+          output.historyBuffer[0] = *output.sharedVertexCopy;
+          assert(output.historyBuffer[0]->info().size == info.size);
+          RtxGeometryUtils::processGeometryBuffers(input, output);
+          break;
+        }
+
         output.historyBuffer[0] = m_device->createBuffer(info, memoryProperty, DxvkMemoryStats::Category::RTXSceneGeometry, "Geometry Buffer");
 
         RtxGeometryUtils::cacheVertexDataOnGPU(ctx, input, output, forceNormals);
@@ -757,6 +867,32 @@ namespace dxvk {
         break;
     }
 
+    // rtx.windDeform: the vertices just copied are the rest pose; the wind moves them in place. Not on a build: the
+    // BLAS is built at the rest pose (a better tree for the refits that follow), and a build may alias the mesh's own
+    // buffer (rtx.hostImport.deviceLocalStaticMeshes), which must never be written.
+    if (result == ObjectCacheState::kUpdateBVH && drawCallState.getSkinningState().wind.has_value() &&
+        output.historyBuffer[0] != nullptr && !isAliasableGeometryBuffer(*output.historyBuffer[0])) {
+      RtxGeometryUtils& geometryUtils = m_device->getCommon()->metaGeometryUtils();
+      // An instance that was not drawn last frame holds a pose from some older frame in its previous buffer: no
+      // motion is better than motion from that pose, so the previous positions become the current ones.
+      const uint32_t frame = m_device->getCurrentFrameId();
+      const bool resetHistory = pBlas->frameLastTouched != frame && pBlas->frameLastTouched + 1 != frame;
+      ++m_windFullUpdates;
+      // rtx.wind.batchedDeform: moved with every other wind instance before the BLAS builds (flushWindDeform).
+      // The previous buffer is reset there, and never written when it is the mesh's own (deviceLocalStaticMeshes).
+      // Buffers the batch cannot address take the per-instance dispatch, and so does geometry with smooth normals:
+      // they are generated from the moved vertices, before the batch would run.
+      if (!geometryUtils.windBatchSupported() || needsSmoothNormals ||
+          !geometryUtils.queueWindDeform(drawCallState, output, &input,
+                                         resetHistory ? WIND_DEFORM_PREVIOUS_RESET : WIND_DEFORM_PREVIOUS_KEEP)) {
+        geometryUtils.dispatchWindDeform(ctx, drawCallState, output);
+        if (resetHistory && output.historyBuffer[1] != nullptr && !isAliasableGeometryBuffer(*output.historyBuffer[1]) &&
+            output.historyBuffer[1]->info().size == output.historyBuffer[0]->info().size) {
+          ctx->copyBuffer(output.historyBuffer[1], 0, output.historyBuffer[0], 0, output.historyBuffer[0]->info().size);
+        }
+      }
+    }
+
     // Update color buffer in BVH with SceneDraw
     // The user can disable/enable color buffer for specific materials, so we manually sync the SceneDraw and BVH here to keep the color buffer in BVH updated.
     // Note, we don't setup kUpdateBVH because it's too waste to update all buffers if only the color buffer needs to be updated.
@@ -774,37 +910,149 @@ namespace dxvk {
   }
 
 
-  void SceneManager::applyWorldOrigin(const Vector3& origin) {
-    if (m_worldOriginValid && !(origin == m_worldOrigin)) {
-      // Old render position + old origin = new render position + new origin.
-      const Vector3 d = m_worldOrigin - origin;
-      uint32_t shifted = 0;
-      for (RtInstance* instance : m_instanceManager.getInstanceTable()) {
-        if (instance == nullptr) {
-          continue;
+  void SceneManager::declareRenderOrigin(const Vector3d& origin, RenderOrigin::Source source) {
+    const uint32_t frame = m_device->getCurrentFrameId();
+    const bool mainUpdated = m_cameraManager.getMainCamera().getLastUpdateFrame() == frame;
+    const bool wasValid = m_renderOrigin.valid();
+    noteRenderOriginResult(m_renderOrigin.declare(origin, source, frame, mainUpdated), source);
+    m_cameraManager.getFreeCamera().setWorldOrigin(m_renderOrigin.origin());
+    if (!wasValid && m_renderOrigin.valid()) {
+      // The first origin starts no shift: what the host sent so far was relative to it.
+      m_cameraManager.setRenderToCacheOffset(m_renderOrigin.origin() - m_renderOrigin.cacheAnchor());
+      m_retainedScene->adoptFirstOrigin();
+      if (!m_retainedScene->absoluteTransforms()) {
+        for (RetainedExternalDraw& entry : m_retainedExternalDraws) {
+          entry.base = m_renderOrigin.origin();
         }
-        Matrix4 current = instance->surface.objectToWorld;
-        Matrix4 previous = instance->surface.prevObjectToWorld;
-        current[3].x += d.x;
-        current[3].y += d.y;
-        current[3].z += d.z;
-        previous[3].x += d.x;
-        previous[3].y += d.y;
-        previous[3].z += d.z;
-        instance->teleport(current, previous);
-        ++shifted;
       }
-      if (shifted != 0) {
-        m_instanceManager.notifySceneChanged();
-      }
-      static uint32_t s_logs = 0;
-      if (s_logs++ < 32) {
-        Logger::info(str::format("[WorldOrigin] origin moved by (", -d.x, ", ", -d.y, ", ", -d.z,
-                                 ") render units; ", shifted, " instances re-expressed around the new origin"));
-      }
+      const Vector3d& first = m_renderOrigin.origin();
+      Logger::info(str::format("[RenderOrigin] frame ", frame, ": first origin (", first.x, ", ", first.y, ", ", first.z,
+                               ")"));
     }
-    m_worldOrigin = origin;
-    m_worldOriginValid = true;
+  }
+
+  void SceneManager::declareRenderOriginShift(const Vector3d& renderDelta) {
+    const uint32_t frame = m_device->getCurrentFrameId();
+    const bool mainUpdated = m_cameraManager.getMainCamera().getLastUpdateFrame() == frame;
+    noteRenderOriginResult(m_renderOrigin.declareShift(renderDelta, frame, mainUpdated), RenderOrigin::Source::ShiftEvent);
+    m_cameraManager.getFreeCamera().setWorldOrigin(m_renderOrigin.origin());
+  }
+
+  void SceneManager::setPendingHostWorldOrigin(const Vector3d& origin) {
+    m_renderOrigin.hold(origin);
+  }
+
+  void SceneManager::applyPendingHostWorldOrigin() {
+    Vector3d held;
+    if (!m_renderOrigin.takePending(held) || !WorldOrigin::enable()) {
+      return;
+    }
+    declareRenderOrigin(held, RenderOrigin::Source::GameValue);
+  }
+
+  bool SceneManager::takeOriginShiftHistory(Vector3d& delta) {
+    if (!m_originShiftHistoryPending) {
+      return false;
+    }
+    delta = m_originShiftHistoryDelta;
+    m_originShiftHistoryDelta = Vector3d(0.0);
+    m_originShiftHistoryPending = false;
+    return true;
+  }
+
+  void SceneManager::noteRenderOriginResult(RenderOrigin::Result result, RenderOrigin::Source source) {
+    if (result == RenderOrigin::Result::Conflict) {
+      ONCE(Logger::warn("[RenderOrigin] conflicting origin: a second, different origin was declared in one frame and "
+                        "ignored. Further conflicts are not logged."));
+      return;
+    }
+    if (result != RenderOrigin::Result::Shift) {
+      return;
+    }
+    const Vector3d delta = m_renderOrigin.lastShiftDelta();
+    const bool late = m_renderOrigin.lastShiftLate();
+    applyRenderOriginShift(delta, late);
+    if (m_renderOriginLogs < 32) {
+      ++m_renderOriginLogs;
+      static const char* const kSources[] = { "game value", "retained draw", "shift event" };
+      const Vector3d& origin = m_renderOrigin.origin();
+      Logger::info(str::format("[RenderOrigin] frame ", m_device->getCurrentFrameId(), ": origin (", origin.x, ", ",
+                               origin.y, ", ", origin.z, ") from the ", kSources[uint32_t(source)], ", moved by (",
+                               -delta.x, ", ", -delta.y, ", ", -delta.z, ")", late ? " after the Main camera" : "",
+                               m_renderOriginLogs == 32 ? ". Further shifts are not logged." : ""));
+    }
+  }
+
+  void SceneManager::applyRenderOriginShift(const Vector3d& delta, bool late) {
+    ScopedCpuProfileZone();
+    const uint32_t frame = m_device->getCurrentFrameId();
+
+    // Cameras: last frame's camera, and this frame's when it was already set up, move into the new origin before
+    // update() turns them into history, so the shift is neither motion nor a camera cut.
+    m_cameraManager.shiftAllCameraHistory(delta);
+    m_cameraManager.setRenderToCacheOffset(m_renderOrigin.origin() - m_renderOrigin.cacheAnchor());
+
+    // Instances: current and previous transforms move together, without dirtying a BLAS (merged BLASes follow through
+    // their TLAS instance, see AccelManager). An instance drawn this frame was drawn around the new origin already,
+    // so only its history moves. The retained scene then sets its entries' exact transforms.
+    uint32_t shifted = 0;
+    for (RtInstance* instance : m_instanceManager.getInstanceTable()) {
+      if (instance == nullptr) {
+        continue;
+      }
+      instance->shiftOriginBy(delta, frame, instance->getFrameLastUpdated() == frame);
+      ++shifted;
+    }
+    if (shifted != 0) {
+      m_instanceManager.notifySceneChanged();
+    }
+    m_retainedScene->applyOrigin(true);
+
+    // Lights keep their identity, buffer slot and history (LightManager::shiftOrigin).
+    m_lightManager.shiftOrigin(delta, late ? frame : kInvalidFrameIndex);
+    m_gameLights->shiftOrigin(delta);
+    m_rayPortalManager.shiftOrigin(delta);
+
+    // Screen-space history is moved by the history pass, once, before the first pass of the frame that reads it.
+    m_originShiftHistoryDelta += delta;
+    m_originShiftHistoryPending = true;
+  }
+
+  void SceneManager::logWindDeform() {
+    // [WindDeform]: what the 256-tree calibration point compares (deploy/foliage-anim-plan, PLAN-wind-v2.md WP-0 /
+    // WP-1a). Instances and vertices moved per frame, the compute dispatches that moved them (1 per frame with
+    // rtx.wind.batchedDeform), the instances updated by the wind-only path (rtx.wind.retainedUpdate) against the full
+    // geometry update, the per-geometry BLAS refits, and how often the unchanged-scene path still ran on a frame whose
+    // only change was the wind.
+    uint64_t instances = 0, vertices = 0, dispatches = 0;
+    m_device->getCommon()->metaGeometryUtils().takeWindDeformStats(instances, vertices, dispatches);
+    m_windLog.frames++;
+    m_windLog.instances += instances;
+    m_windLog.vertices += vertices;
+    m_windLog.dispatches += dispatches;
+    m_windLog.retainedUpdates += m_windRetainedUpdates;
+    m_windLog.fullUpdates += m_windFullUpdates;
+    m_windRetainedUpdates = 0;
+    m_windFullUpdates = 0;
+    if (m_windLog.frames < 600) {
+      return;
+    }
+    const AccelManager::WindStats accel = m_accelManager.takeWindStats();
+    if (m_windLog.instances > 0) {
+      const double f = double(m_windLog.frames);
+      Logger::info(str::format("[WindDeform] per frame over the last ", m_windLog.frames, " frames: ",
+                               m_windLog.instances / m_windLog.frames, " instances, ", m_windLog.vertices / m_windLog.frames,
+                               " vertices moved and refit; ", m_windLog.dispatches / f, " dispatches",
+                               " | wind-only updates ", m_windLog.retainedUpdates / f, ", full geometry updates ",
+                               m_windLog.fullUpdates / f,
+                               " | BLAS: ", accel.frames, " builds, ", accel.unchangedFrames, " on the unchanged-scene path (",
+                               accel.unchangedWithWind, " of them refit ", accel.unchangedWindRefits, " wind BLASes in place), ",
+                               accel.fallbacks, " left it for a wind BLAS that could not be refit there"
+                               " | rtx.wind: fastTraceBlas ", RtxOptions::Wind::fastTraceBlas() ? "on" : "off",
+                               ", batchedDeform ", m_device->getCommon()->metaGeometryUtils().windBatchSupported() ? "on" : "off",
+                               ", retainedUpdate ", RtxOptions::Wind::retainedUpdate() ? "on" : "off"));
+    }
+    m_windLog = {};
   }
 
   void SceneManager::onFrameEnd(Rc<DxvkContext> ctx, bool raytracedThisFrame) {
@@ -817,6 +1065,19 @@ namespace dxvk {
         m_device->getCommon()->getTextureManager().getTextureCacheGeneration();
 
     manageTextureVram();
+
+    // rtx.wind.batchedDeform: wind queued on a frame without ray tracing (no prepareSceneData) still moves the
+    // vertices, so the next refit starts from them; the refits queued for the unchanged-scene path are dropped.
+    {
+      RtxGeometryUtils& geometryUtils = m_device->getCommon()->metaGeometryUtils();
+      if (geometryUtils.hasQueuedWindDeform()) {
+        geometryUtils.flushWindDeform(ctx);
+      }
+      m_accelManager.dropWindRefits();
+    }
+
+    // rtx.windDeform: one line every 600 frames while it moves anything.
+    logWindDeform();
 
     m_sceneInput.log(m_device->getCurrentFrameId());
 
@@ -1047,11 +1308,9 @@ namespace dxvk {
     const bool overrideMaterialHasParticles = overrideMaterialData != nullptr
         && overrideMaterialData->getParticleSystemDesc() != nullptr;
 
-    // The RI's prims must already be wired up for this exact replacements bucket.
-    // drawReplacements re-initializes prims when activeReplacements changes (e.g. async
-    // replacement load completes after the RI was created without replacements, hot-reload
-    // swaps the bucket, or a variant toggle changes the lookup key). The preserve path has
-    // no equivalent reinitialization, so fall back to dynamic for that transition.
+    // Preserve can only reuse prims from the current bucket (it changes when an async
+    // replacement load completes, hot reload swaps the bucket, or a variant toggle changes the
+    // lookup key). The dynamic path installs the new bucket before processing any of its children.
     const bool activeReplacementsMatch =
         replacementInstance->activeReplacements.get() == pReplacements.get();
 
@@ -1078,7 +1337,7 @@ namespace dxvk {
 
     const bool usePreservePath =
         RtxOptions::enablePreservePath() &&
-        !replacementInstance->prims.empty() &&
+        replacementInstance->root.getInstance() != nullptr &&
         replacementInstance->dirtyFlags.isClear() &&
         !RtxOptionManager::isDrawcallTranslationInvalid() &&
         !secondSubmissionThisFrame &&
@@ -1100,7 +1359,9 @@ namespace dxvk {
       RTX_OPTION_INVALIDATION_SCOPE(RtxOptionFlags::InvalidatesDrawcallTranslation);
       MaterialData renderMaterialData = determineMaterialData(overrideMaterialData, input.getMaterialData());
       if (!activeReplacementsMatch) {
-        replacementInstance->clear();
+        // Every slot exists before a child attaches, so a graph or light of a replacement whose meshes
+        // are not drawn yet still links back to its slot, and the replacement's teardown detaches it.
+        replacementInstance->setup({}, pReplacements ? pReplacements->replacements.size() : 0, pReplacements);
       }
 
       // Recompute dynamic-feature bits on each dynamic update.
@@ -1364,6 +1625,17 @@ namespace dxvk {
         transforms.instancesToObject = composeHostInstancesForReplacement(
           input.getTransformData().instancesToObject, replacement, owner, index, frameId);
         transforms.instancesFromHost = true;
+        // rtx.windDeform.instanceShear: the weights are in the original mesh's space, the vertices in the replacement's.
+        if (transforms.instanceWind.has_value()) {
+          if (replacement.instancesToObject && !replacement.instancesToObject->empty()) {
+            transforms.instanceWind.reset();
+          } else {
+            const Matrix4& r = replacement.replacementToObject;
+            vec4& weight = transforms.instanceWind->weight;
+            const Vector3 g { weight.y, weight.z, weight.w };
+            weight = vec4(weight.x + dot(g, r[3].xyz()), dot(g, r[0].xyz()), dot(g, r[1].xyz()), dot(g, r[2].xyz()));
+          }
+        }
       } else {
         transforms.objectToWorld = transforms.objectToWorld * replacement.replacementToObject;
         transforms.objectToView = transforms.objectToView * replacement.replacementToObject;
@@ -1373,6 +1645,7 @@ namespace dxvk {
           transforms.instancesToObject = nullptr;
         }
         transforms.instancesFromHost = false;
+        transforms.instanceWind.reset();
       }
       // Mesh replacements don't support these.
       transforms.textureTransform = Matrix4();
@@ -1397,15 +1670,18 @@ namespace dxvk {
       ONCE(Logger::err("pReplacements should never be nullptr in SceneManager::drawReplacements"));
       return;
     }
-    // If the index contains an RtInstance, get a pointer to it.
-    auto getExistingInstance = [replacementInstance](size_t idx) -> RtInstance* {
-      if (replacementInstance->prims.size() <= idx) {
-        return nullptr;
-      }
-      return replacementInstance->prims[idx].getInstance();
-    };
 
     const std::vector<AssetReplacement>& replacements = pReplacements->replacements;
+    // The callers install the bucket with ReplacementInstance::setup before drawing it.
+    if (replacementInstance->prims.size() != replacements.size()) {
+      ONCE(Logger::err(str::format(
+        "SceneManager::drawReplacements: Expected ", replacements.size(),
+        " replacement slots, found ", replacementInstance->prims.size(),
+        " for mesh hash 0x", std::hex, input->getHash(RtxOptions::geometryAssetHashRule()), ".")));
+      assert(false && "Replacement slot count does not match the replacement bucket");
+      return;
+    }
+
     for (size_t i = 0; i < replacements.size(); i++) {
       auto& replacement = replacements[i];
       RtInstance* instance = nullptr;
@@ -1421,18 +1697,16 @@ namespace dxvk {
         }
 
         const RtxParticleSystemDesc* pParticleSystemDesc = replacement.particleSystem.has_value() ? &replacement.particleSystem.value() : nullptr;
-        instance = processDrawCallState(ctx, *newDrawCallState, renderMaterialData, *replacementInstance, getExistingInstance(i), pParticleSystemDesc);
+        RtInstance* existingInstance = replacementInstance->prims[i].getInstance();
+        instance = processDrawCallState(ctx, *newDrawCallState, renderMaterialData, *replacementInstance, existingInstance, pParticleSystemDesc);
       }
 
       if (instance != nullptr) {
-        if (replacementInstance->root.getUntyped() == nullptr) {
-          // This is the first time this replacementInstance is used, and the first mesh drawn
-          //  as part of this replacementInstance, so invoke setup and set the root.
-          replacementInstance->setup(PrimInstance(instance, PrimInstance::Type::Instance), replacements.size(), pReplacements);
-          instance->getPrimInstanceOwner().setReplacementInstance(replacementInstance, i, instance, PrimInstance::Type::Instance);
-        } else if (replacementInstance->prims[i].getUntyped() != instance) {
+        if (replacementInstance->prims[i].getUntyped() != instance) {
           instance->getPrimInstanceOwner().setReplacementInstance(replacementInstance, i, instance, PrimInstance::Type::Instance);
         }
+        // The first mesh drawn becomes the root, without resetting the slots, so graphs already attached stay.
+        replacementInstance->promoteMeshRoot(i);
       }
     }
 
@@ -1448,6 +1722,17 @@ namespace dxvk {
       const SceneDraw* input, const ReplacementBucket* pReplacements,
       ReplacementInstance* replacementInstance) {
     ScopedCpuProfileZone();
+    const DrawCallTransforms& inputTransforms = input->getTransformData();
+    if (inputTransforms.instancesFromHost && inputTransforms.instancesToObject != nullptr &&
+        !inputTransforms.instancesToObject->empty()) {
+      processPlacementLights(*input, *pReplacements, *replacementInstance);
+      return;
+    }
+    if (!replacementInstance->placementLights.empty()) {
+      replacementInstance->releasePlacementLights();
+      replacementInstance->dirtyBoundingBox();
+    }
+
     for (size_t i = 0; i < pReplacements->replacements.size(); i++) {
       auto&& replacement = pReplacements->replacements[i];
       if (replacement.type == AssetReplacement::eLight) {
@@ -1459,22 +1744,8 @@ namespace dxvk {
           break;
         }
         if (replacement.lightData.has_value()) {
-          RtLight objectSpaceLight = replacement.lightData->toRtLight();
-
-          // Transform to world space for the actual light creation
-          RtLight localLight = objectSpaceLight;
-          const DrawCallTransforms& inputTransforms = input->getTransformData();
-          if (inputTransforms.instancesFromHost && inputTransforms.instancesToObject != nullptr &&
-              !inputTransforms.instancesToObject->empty()) {
-            // Lights are not instanced. A host-instanced draw gets its replacement light
-            // once, at the first placement (the base transform alone is often identity).
-            ONCE(Logger::warn(
-              "[HostInstancing] A mesh replacement with lights replaces a draw that the host GPU-instances:"
-              " its lights are placed once, at the first instance, not per instance."));
-            localLight.applyTransform(inputTransforms.objectToWorld * (*inputTransforms.instancesToObject)[0]);
-          } else {
-            localLight.applyTransform(inputTransforms.objectToWorld);
-          }
+          RtLight localLight = replacement.lightData->toRtLight();
+          localLight.applyTransform(inputTransforms.objectToWorld);
 
           RtLight* existingLight = (replacementInstance->prims.size() > i)
               ? replacementInstance->prims[i].getLight() : nullptr;
@@ -1490,6 +1761,216 @@ namespace dxvk {
         }
       }
     }
+  }
+
+  namespace {
+    // Identifies a light prim on a placement by the placement's translation in the host's list.
+    uint64_t placementLightKey(const Matrix4& placement, uint32_t prim) {
+      const Vector4& translation = placement[3];
+      return XXH3_64bits_withSeed(&translation, sizeof(translation), prim);
+    }
+
+    // The fraction of the farthest lit placement's distance the camera may move before a capped draw chooses its lit
+    // placements again.
+    constexpr float kPlacementLightReselectFraction = 0.1f;
+  }
+
+  void SceneManager::processPlacementLights(
+      const SceneDraw& input, const ReplacementBucket& replacements,
+      ReplacementInstance& replacementInstance) {
+    ScopedCpuProfileZone();
+    const DrawCallTransforms& transforms = input.getTransformData();
+    const std::shared_ptr<const std::vector<Matrix4>>& hostList = transforms.instancesToObject;
+    if (hostList == nullptr || hostList->empty()) {
+      return;
+    }
+    const std::vector<Matrix4>& host = *hostList;
+    const uint32_t cap = RtxOptions::maxReplacementLightsPerInstancedDraw();
+    const Vector3 cameraPos = m_cameraManager.isCameraValid(CameraType::Main) ? getCamera().getPosition() : Vector3(0.f);
+
+    // Externally tracked lights stay alive without updates, so unchanged inputs need no work.
+    const std::vector<Matrix4>* previousHost = replacementInstance.placementLightSource.get();
+    const bool sameList = previousHost != nullptr &&
+      (previousHost == &host ||
+       (previousHost->size() == host.size() &&
+        std::memcmp(previousHost->data(), host.data(), host.size() * sizeof(Matrix4)) == 0));
+    if (sameList &&
+        replacementInstance.placementLightObjectToWorld == transforms.objectToWorld &&
+        replacementInstance.placementLightCap == cap) {
+      replacementInstance.placementLightSource = hostList;
+      if (!replacementInstance.placementLightsCapped ||
+          length(cameraPos - replacementInstance.placementLightCameraPos) <= replacementInstance.placementLightReselectDistance) {
+        return;
+      }
+    }
+
+    struct LightPrim {
+      uint32_t prim;
+      RtLight objectSpace;
+      float radius;
+    };
+    std::vector<LightPrim> lightPrims;
+    for (size_t i = 0; i < replacements.replacements.size(); i++) {
+      const AssetReplacement& replacement = replacements.replacements[i];
+      if (replacement.type == AssetReplacement::eLight && replacement.lightData.has_value()) {
+        RtLight objectSpace = replacement.lightData->toRtLight();
+        const float radius = objectSpace.getType() == RtLightType::Sphere ? objectSpace.getSphereLight().getRadius() : 0.f;
+        lightPrims.push_back({ uint32_t(i), objectSpace, radius });
+      }
+    }
+    if (lightPrims.empty()) {
+      replacementInstance.releasePlacementLights();
+      return;
+    }
+    if (replacementInstance.root.getUntyped() == nullptr) {
+      Logger::err(str::format(
+          "Light prims anchored to a mesh replacement must also include actual meshes.  mesh hash: ",
+          std::hex, input.getHash(RtxOptions::geometryAssetHashRule())
+      ));
+      return;
+    }
+
+    // Lights the per-draw path left in the prim slots are replaced by the placement lights.
+    if (replacementInstance.placementLightSource == nullptr) {
+      for (const LightPrim& lightPrim : lightPrims) {
+        if (lightPrim.prim < replacementInstance.prims.size()) {
+          if (RtLight* light = replacementInstance.prims[lightPrim.prim].getLight()) {
+            light->getPrimInstanceOwner().setReplacementInstance(
+              nullptr, ReplacementInstance::kInvalidReplacementIndex, light, PrimInstance::Type::Light);
+            light->markForGarbageCollection();
+          }
+        }
+      }
+    }
+
+    // The lit placements, in list order. Past the cap, the placements nearest the camera are lit.
+    const uint32_t lightPrimCount = uint32_t(lightPrims.size());
+    const uint32_t placementCount = uint32_t(host.size());
+    const uint32_t maxPlacements = cap == 0 ? placementCount : std::max(1u, cap / lightPrimCount);
+    std::vector<uint32_t> selected;
+    bool capped = false;
+    float reselectDistance = 0.f;
+    if (placementCount <= maxPlacements) {
+      selected.resize(placementCount);
+      for (uint32_t k = 0; k < placementCount; ++k) {
+        selected[k] = k;
+      }
+    } else {
+      ONCE(Logger::warn(str::format(
+        "[HostInstancing] A mesh replacement with lights replaces a GPU-instanced draw with ", placementCount,
+        " placements. Only the ", maxPlacements, " nearest the camera get its lights (rtx.maxReplacementLightsPerInstancedDraw).")));
+      struct Candidate {
+        float distanceSqr;
+        uint32_t index;
+      };
+      std::vector<Candidate> candidates(placementCount);
+      for (uint32_t k = 0; k < placementCount; ++k) {
+        const Vector3 position = (transforms.objectToWorld * host[k][3]).xyz();
+        candidates[k] = { lengthSqr(position - cameraPos), k };
+      }
+      std::nth_element(candidates.begin(), candidates.begin() + maxPlacements, candidates.end(),
+                       [](const Candidate& a, const Candidate& b) { return a.distanceSqr < b.distanceSqr; });
+      float farthestSqr = 0.f;
+      selected.reserve(maxPlacements);
+      for (uint32_t s = 0; s < maxPlacements; ++s) {
+        selected.push_back(candidates[s].index);
+        farthestSqr = std::max(farthestSqr, candidates[s].distanceSqr);
+      }
+      std::sort(selected.begin(), selected.end());
+      capped = true;
+      reselectDistance = kPlacementLightReselectFraction * std::sqrt(farthestSqr);
+    }
+
+    // A placement keeps the light it had when its translation is unchanged. The other placements take the remaining
+    // lights of the same prim in their previous order, so a moving placement keeps its light as well.
+    std::vector<ReplacementInstance::PlacementLight> previous = std::move(replacementInstance.placementLights);
+    replacementInstance.placementLights.clear();
+    std::vector<uint8_t> reused(previous.size(), 0);
+    std::unordered_map<uint64_t, uint32_t> previousByKey;
+    previousByKey.reserve(previous.size());
+    for (uint32_t j = 0; j < uint32_t(previous.size()); ++j) {
+      previousByKey.emplace(previous[j].key, j);
+    }
+
+    std::vector<ReplacementInstance::PlacementLight> slots(selected.size() * lightPrimCount);
+    for (size_t s = 0; s < selected.size(); ++s) {
+      for (uint32_t l = 0; l < lightPrimCount; ++l) {
+        ReplacementInstance::PlacementLight& slot = slots[s * lightPrimCount + l];
+        slot.prim = lightPrims[l].prim;
+        slot.key = placementLightKey(host[selected[s]], slot.prim);
+        const auto found = previousByKey.find(slot.key);
+        if (found != previousByKey.end() && !reused[found->second]) {
+          slot.light = previous[found->second].light;
+          reused[found->second] = 1;
+        }
+      }
+    }
+    std::vector<size_t> cursors(lightPrimCount, 0);
+    for (size_t n = 0; n < slots.size(); ++n) {
+      ReplacementInstance::PlacementLight& slot = slots[n];
+      if (slot.light != nullptr) {
+        continue;
+      }
+      size_t& cursor = cursors[n % lightPrimCount];
+      while (cursor < previous.size() && (reused[cursor] || previous[cursor].prim != slot.prim)) {
+        ++cursor;
+      }
+      if (cursor < previous.size()) {
+        slot.light = previous[cursor].light;
+        reused[cursor] = 1;
+      }
+    }
+    for (size_t j = 0; j < previous.size(); ++j) {
+      if (!reused[j]) {
+        RtLight* light = previous[j].light;
+        light->getPrimInstanceOwner().setReplacementInstance(
+          nullptr, ReplacementInstance::kInvalidReplacementIndex, light, PrimInstance::Type::Light);
+        light->markForGarbageCollection();
+      }
+    }
+
+    AxisAlignedBoundingBox bounds;
+    for (size_t s = 0; s < selected.size(); ++s) {
+      const Matrix4& placement = host[selected[s]];
+      const Matrix4 placementToWorld = transforms.objectToWorld * placement;
+      const float scale = std::max({ length(placement[0].xyz()), length(placement[1].xyz()), length(placement[2].xyz()) });
+      for (uint32_t l = 0; l < lightPrimCount; ++l) {
+        ReplacementInstance::PlacementLight& slot = slots[s * lightPrimCount + l];
+        RtLight worldLight = lightPrims[l].objectSpace;
+        worldLight.applyTransform(placementToWorld);
+        if (slot.light != nullptr) {
+          m_lightManager.updateExternallyTrackedLight(slot.light, worldLight);
+        } else {
+          slot.light = m_lightManager.createExternallyTrackedLight(worldLight);
+        }
+
+        const Vector3 center = (placement * Vector4(lightPrims[l].objectSpace.getPosition(), 1.f)).xyz();
+        const float radius = lightPrims[l].radius * scale;
+        for (uint32_t j = 0; j < 3; j++) {
+          bounds.minPos[j] = std::min(bounds.minPos[j], center[j] - radius);
+          bounds.maxPos[j] = std::max(bounds.maxPos[j], center[j] + radius);
+        }
+      }
+    }
+
+    // Graphs and the light debug view reach each light prim through its first light.
+    for (uint32_t l = 0; l < lightPrimCount; ++l) {
+      const uint32_t prim = lightPrims[l].prim;
+      if (prim < replacementInstance.prims.size()) {
+        RtLight* first = slots[l].light;
+        first->getPrimInstanceOwner().setReplacementInstance(&replacementInstance, prim, first, PrimInstance::Type::Light);
+      }
+    }
+
+    replacementInstance.placementLights = std::move(slots);
+    replacementInstance.placementLightSource = hostList;
+    replacementInstance.placementLightObjectToWorld = transforms.objectToWorld;
+    replacementInstance.placementLightCap = cap;
+    replacementInstance.placementLightsCapped = capped;
+    replacementInstance.placementLightCameraPos = cameraPos;
+    replacementInstance.placementLightReselectDistance = reselectDistance;
+    replacementInstance.placementLightBoundingBox = bounds;
+    replacementInstance.dirtyBoundingBox();
   }
 
   void SceneManager::processReplacementGraphs(
@@ -1721,7 +2202,8 @@ namespace dxvk {
       Rc<DxvkContext> ctx,
       const SceneDraw& input,
       const std::shared_ptr<const ReplacementBucket>& pReplacements,
-      ReplacementInstance* replacementInstance) {
+      ReplacementInstance* replacementInstance,
+      bool geometryStays) {
     ScopedCpuProfileZone();
     // Refresh BlasEntry::input with this frame's draw state BEFORE dispatching preserveInstance.
     // refreshBillboardsForCurrentFrame -> createBeams / createBillboards consult
@@ -1731,7 +2213,9 @@ namespace dxvk {
     // in the bridge), giving zero-fill positions and tripping the normalize() assert in
     // createBeams. Refreshing here keeps the dynamic and preserve paths feeding the same
     // frame's geometry into billboard / beam creation.
-    if (pReplacements != nullptr) {
+    if (geometryStays) {
+      // The input of the last full update still describes the geometry.
+    } else if (pReplacements != nullptr) {
       syncPreservedReplacementMeshesState(input, pReplacements.get(), replacementInstance);
     } else if (replacementInstance->prims.size() > 0) {
       RtInstance* inst = replacementInstance->prims[0].getInstance();
@@ -1755,6 +2239,14 @@ namespace dxvk {
         trackObjectPickingMeta(input, input.drawCallID);
       });
 
+    // The lit placements of a capped host-instanced draw follow the camera.
+    if (pReplacements != nullptr && replacementInstance->placementLightsCapped &&
+        m_cameraManager.isCameraValid(CameraType::Main) &&
+        length(getCamera().getPosition() - replacementInstance->placementLightCameraPos) >
+          replacementInstance->placementLightReselectDistance) {
+      processPlacementLights(input, *pReplacements, *replacementInstance);
+    }
+
     replacementInstance->recalculateBoundingBox(
         input.getTransformData().objectToWorld, &input.getGeometryData().boundingBox);
     return input;
@@ -1763,6 +2255,9 @@ namespace dxvk {
   SceneManager::ObjectCacheState SceneManager::onSceneObjectAdded(Rc<DxvkContext> ctx, const SceneDraw& drawCallState, BlasEntry* pBlas) {
     // This is a new object.
     ObjectCacheState result = processGeometryInfo<true>(ctx, drawCallState, pBlas);
+    if (result == ObjectCacheState::kInvalid) {
+      return result;
+    }
     
     assert(result == ObjectCacheState::KBuildBVH);
 
@@ -1810,6 +2305,9 @@ namespace dxvk {
         fresh.indexBufferIndex = geometry.indexBufferIndex;
         geometry = std::move(fresh);
         result = processGeometryInfo<true>(ctx, drawCallState, pBlas);
+        if (result == ObjectCacheState::kInvalid) {
+          return result;
+        }
         rebuiltInPlace = true;
         if (m_opacityMicromapManager != nullptr) {
           for (const RtInstance* linked : pBlas->getLinkedInstances()) {
@@ -1827,6 +2325,9 @@ namespace dxvk {
     // TODO: If mesh is static, no need to do any of the below, just use the existing modifiedGeometryData and set result to kInstanceUpdate.
     if (!rebuiltInPlace) {
       result = processGeometryInfo<false>(ctx, drawCallState, pBlas);
+      if (result == ObjectCacheState::kInvalid) {
+        return result;
+      }
     }
 
     // We dont expect to hit the rebuild path here - since this would indicate an index buffer or other topological change, and that *should* trigger a new scene object (since the hash would change).
@@ -1887,6 +2388,22 @@ namespace dxvk {
     }
   }
 
+  namespace {
+    // Calls fn with the texture indices of the layer entries that a layered material's extension entry lists
+    // (SURFACE_MATERIAL_EXTENSION_FLAG_LAYERS).
+    template<typename Fn>
+    void forEachLayerTextureIndex(const std::vector<RtSurfaceMaterial>& extensions, const RtSurfaceMaterial& extension, Fn&& fn) {
+      if (extension.getType() != RtSurfaceMaterialType::Subsurface) {
+        return;
+      }
+      extension.getSubsurfaceMaterial().forEachLayerEntry([&](uint32_t entry) {
+        if (entry < extensions.size() && extensions[entry].getType() == RtSurfaceMaterialType::Subsurface) {
+          extensions[entry].getSubsurfaceMaterial().forEachTextureIndex(fn);
+        }
+      });
+    }
+  }
+
   void SceneManager::retainSurfaceMaterial(uint32_t matIdx) {
     // Retain is always called with newMatIdx from createSurfaceMaterial, which must return
     // a valid in-bounds index. An out-of-bounds index here indicates a logic error upstream.
@@ -1919,6 +2436,9 @@ namespace dxvk {
           subsurfaceIdx < m_surfaceMaterialExtensionCache.getTotalCount()) {
         const RtSurfaceMaterial& extMat = m_surfaceMaterialExtensionCache.getObjectTable()[subsurfaceIdx];
         extMat.forEachTextureIndex([&](uint32_t texIdx) {
+          textureManager.retainTexture(texIdx);
+        });
+        forEachLayerTextureIndex(m_surfaceMaterialExtensionCache.getObjectTable(), extMat, [&](uint32_t texIdx) {
           textureManager.retainTexture(texIdx);
         });
         if (extMat.getType() == RtSurfaceMaterialType::Subsurface) {
@@ -1975,6 +2495,9 @@ namespace dxvk {
           subsurfaceIdx < m_surfaceMaterialExtensionCache.getTotalCount()) {
         const RtSurfaceMaterial& extMat = m_surfaceMaterialExtensionCache.getObjectTable()[subsurfaceIdx];
         extMat.forEachTextureIndex([&](uint32_t texIdx) {
+          textureManager.releaseTexture(texIdx);
+        });
+        forEachLayerTextureIndex(m_surfaceMaterialExtensionCache.getObjectTable(), extMat, [&](uint32_t texIdx) {
           textureManager.releaseTexture(texIdx);
         });
         if (extMat.getType() == RtSurfaceMaterialType::Subsurface) {
@@ -2064,7 +2587,24 @@ namespace dxvk {
     }
     
     assert(pBlas != nullptr);
-    assert(result != ObjectCacheState::kInvalid);
+
+    if (result == ObjectCacheState::kInvalid) {
+      ONCE(Logger::err("[RTX] processDrawCallState: dropped a draw call with geometry that cannot be ray traced."));
+
+      // Garbage collection never removes an entry that was never touched, so a new entry is erased here.
+      if (!cacheExisted) {
+        auto& entries = m_drawCallCache.getEntries();
+        auto range = entries.equal_range(drawCallState.getGeometryData().getHashForRule<rules::TopologicalHash>());
+        for (auto iter = range.first; iter != range.second; ++iter) {
+          if (&iter->second == pBlas) {
+            unregisterGeometryBuffers(iter->second.modifiedGeometryData);
+            m_drawCallCache.erase(iter);
+            break;
+          }
+        }
+      }
+      return nullptr;
+    }
 
     // Update the input state, so we always have a reference to the original draw call state
     pBlas->frameLastTouched = m_device->getCurrentFrameId();
@@ -2247,6 +2787,7 @@ namespace dxvk {
       texturePresenceMask |= opaqueMaterialData.getSubsurfaceThicknessTexture().isImageEmpty()       ? 0u : (1u << 9);
       texturePresenceMask |= opaqueMaterialData.getSubsurfaceSingleScatteringAlbedoTexture().isImageEmpty() ? 0u : (1u << 10);
       texturePresenceMask |= opaqueMaterialData.getSubsurfaceRadiusTexture().isImageEmpty()          ? 0u : (1u << 11);
+      texturePresenceMask |= opaqueMaterialData.getCoatWeightTexture().isImageEmpty()               ? 0u : (1u << 12);
       preCreationHash = XXH64(&texturePresenceMask, sizeof(texturePresenceMask), preCreationHash);
 
       // Folding in the sRGB-linearization toggle makes a runtime change of rtx.linearizeSrgbTextures rebuild the
@@ -2260,6 +2801,27 @@ namespace dxvk {
       // And the albedo tint toggle (rtx.hostImport.enableMaterialAlbedoTint).
       const uint32_t albedoTintToggle = RtxOptions::HostImport::enableMaterialAlbedoTint() ? 1u : 0u;
       preCreationHash = XXH64(&albedoTintToggle, sizeof(albedoTintToggle), preCreationHash);
+      // And the dielectric specular toggle (rtx.hostImport.enableMaterialDielectricSpecular).
+      const uint32_t dielectricSpecularToggle = RtxOptions::HostImport::enableMaterialDielectricSpecular() ? 1u : 0u;
+      preCreationHash = XXH64(&dielectricSpecularToggle, sizeof(dielectricSpecularToggle), preCreationHash);
+      const uint32_t dielectricDirectOnlyToggle = RtxOptions::HostImport::enableDielectricSpecularDirectOnly() ? 1u : 0u;
+      preCreationHash = XXH64(&dielectricDirectOnlyToggle, sizeof(dielectricDirectOnlyToggle), preCreationHash);
+      // And the specular occlusion toggle (rtx.specularOcclusion.enable), which decides whether the entry carries it.
+      const uint32_t specularOcclusionToggle = SpecularOcclusionOptions::enable() ? 1u : 0u;
+      preCreationHash = XXH64(&specularOcclusionToggle, sizeof(specularOcclusionToggle), preCreationHash);
+      // And the energy-conserving BSDF mode, which decides whether the entry carries the OpenPBR inputs.
+      const uint32_t energyConservingBsdfMode = uint32_t(EnergyConservingBsdfOptions::mode());
+      preCreationHash = XXH64(&energyConservingBsdfMode, sizeof(energyConservingBsdfMode), preCreationHash);
+      // And the coat toggle (rtx.opaqueMaterial.energyConservingBsdf.enableCoat), which decides whether it carries the coat.
+      const uint32_t coatToggle = EnergyConservingBsdfOptions::enableCoat() ? 1u : 0u;
+      preCreationHash = XXH64(&coatToggle, sizeof(coatToggle), preCreationHash);
+      // And the fuzz toggle (rtx.opaqueMaterial.energyConservingBsdf.enableFuzz), which decides whether it carries the fuzz.
+      const uint32_t fuzzToggle = EnergyConservingBsdfOptions::enableFuzz() ? 1u : 0u;
+      preCreationHash = XXH64(&fuzzToggle, sizeof(fuzzToggle), preCreationHash);
+      // And the metal tint toggle (rtx.opaqueMaterial.energyConservingBsdf.enableMetalTint), which decides whether it
+      // carries the metal tint.
+      const uint32_t metalTintToggle = EnergyConservingBsdfOptions::enableMetalTint() ? 1u : 0u;
+      preCreationHash = XXH64(&metalTintToggle, sizeof(metalTintToggle), preCreationHash);
       // And for rtx.subsurface.transmittanceFollowsAlbedo.
       const uint32_t transmittanceFollowsAlbedoToggle = RtxOptions::SubsurfaceScattering::transmittanceFollowsAlbedo() ? 1u : 0u;
       preCreationHash = XXH64(&transmittanceFollowsAlbedoToggle, sizeof(transmittanceFollowsAlbedoToggle), preCreationHash);
@@ -2371,6 +2933,157 @@ namespace dxvk {
         && albedoOpacityTextureIndex != kSurfaceMaterialInvalidTextureIndex
         && (albedoTint.x != 1.f || albedoTint.y != 1.f || albedoTint.z != 1.f);
 
+      // Per-material dielectric F0 (remixapi_MaterialInfoDielectricSpecularEXT), also carried by the extension entry.
+      Vector3 dielectricSpecular = opaqueMaterialData.getDielectricSpecular();
+      bool hasDielectricSpecular = RtxOptions::HostImport::enableMaterialDielectricSpecular()
+        && (dielectricSpecular.x > 0.f || dielectricSpecular.y > 0.f || dielectricSpecular.z > 0.f);
+      const bool dielectricSpecularDirectOnly = hasDielectricSpecular
+        && RtxOptions::HostImport::enableDielectricSpecularDirectOnly()
+        && opaqueMaterialData.getDielectricSpecularDirectOnly();
+      const bool dielectricSpecularInNormalAlpha = hasDielectricSpecular
+        && normalTextureIndex != kSurfaceMaterialInvalidTextureIndex
+        && opaqueMaterialData.getDielectricSpecularInNormalAlpha();
+
+      // Per-material specular occlusion (remixapi_MaterialInfoSpecularOcclusionEXT or the USD inputs), also carried by
+      // the extension entry. Only written while rtx.specularOcclusion.enable is on and the material occludes anything.
+      const float specularOcclusionConstant = opaqueMaterialData.getSpecularOcclusionConstant();
+      const float specularOcclusionStrength = opaqueMaterialData.getSpecularOcclusionStrength();
+      const bool hasSpecularOcclusion = SpecularOcclusionOptions::enable()
+        && specularOcclusionConstant < 1.f && specularOcclusionStrength > 0.f;
+
+      // OpenPBR inputs (remixapi_MaterialInfoOpenPbrEXT or the USD inputs), carried by the extension entry only where
+      // the energy-conserving BSDF shades the material: an opted-in material (bsdf_model 1) with the mode "Opt-in
+      // materials only", or a material with any OpenPBR input with the mode "All opaque materials". In Legacy mode
+      // nothing is written, so the legacy BSDF never sees them.
+      const EnergyConservingBsdfMode bsdfMode = EnergyConservingBsdfOptions::mode();
+      const float specularWeight = opaqueMaterialData.getSpecularWeight();
+      const Vector3 specularColor = opaqueMaterialData.getSpecularColor();
+      const float specularIor = opaqueMaterialData.getSpecularIor();
+      const float diffuseRoughness = opaqueMaterialData.getDiffuseRoughness();
+      const bool openPbrSpecular = specularWeight != 1.f || specularIor != 1.5f ||
+        specularColor.x != 1.f || specularColor.y != 1.f || specularColor.z != 1.f;
+      const bool optsIn = opaqueMaterialData.getBsdfModel() == 1;
+      // The coat (coat_weight above 0). Its words are those of a layer list, so a layered material has none.
+      // rtx.opaqueMaterial.energyConservingBsdf.enableCoat off: no coat, the material is built as without one.
+      const float coatWeight = EnergyConservingBsdfOptions::enableCoat() ? opaqueMaterialData.getCoatWeight() : 0.f;
+      // The fuzz (fuzz_weight above 0), the same way: its words are a layer list's too, and
+      // rtx.opaqueMaterial.energyConservingBsdf.enableFuzz off builds the material as without one.
+      const float fuzzWeight = EnergyConservingBsdfOptions::enableFuzz() ? opaqueMaterialData.getFuzzWeight() : 0.f;
+      // The metal tint is specular_color, which OpenPBR applies to the metal part through the F82-tint Fresnel.
+      // rtx.opaqueMaterial.energyConservingBsdf.enableMetalTint off leaves metals on Schlick's Fresnel. A material that
+      // cannot have a metal texel (no metallic constant or texture, no spec/gloss metalness, no layer list, whose
+      // layers may be metal) gets no tint, so a tinted dielectric does not carry a BSDF entry it would never use.
+      // rtx.opaqueMaterial.metallicBias, a debugging option, is not taken into account.
+      const bool canBeMetal = metallicConstant > 0.f || metallicTextureIndex != kSurfaceMaterialInvalidTextureIndex ||
+        (RtxOptions::enableSpecularMetal() && opaqueMaterialData.getSpecularMetalStrength() > 0.f) ||
+        renderMaterialData.getLayersKey() != 0;
+      const bool metalTint = EnergyConservingBsdfOptions::enableMetalTint() && canBeMetal &&
+        (specularColor.x != 1.f || specularColor.y != 1.f || specularColor.z != 1.f);
+      // An authored thin-film IOR (thin_film_ior), only for a material with a thin film.
+      const bool authoredThinFilmIor = opaqueMaterialData.getEnableThinFilm() && opaqueMaterialData.getThinFilmIor() != 1.5f;
+      const bool hasOpenPbr =
+        (bsdfMode == EnergyConservingBsdfMode::OptIn && optsIn) ||
+        (bsdfMode == EnergyConservingBsdfMode::All &&
+         (optsIn || openPbrSpecular || diffuseRoughness > 0.f || coatWeight > 0.f || fuzzWeight > 0.f || authoredThinFilmIor));
+      // The coat-weight texture (OpenPBR coat_weight map), only for a coat.
+      uint32_t coatWeightTextureIndex = kSurfaceMaterialInvalidTextureIndex;
+      if (coatWeight > 0.f && hasOpenPbr && !RtxOptions::useWhiteMaterialMode()) {
+        trackTexture(opaqueMaterialData.getCoatWeightTexture(), coatWeightTextureIndex, hasTexcoords, true, &samplerFeedbackStamp);
+      }
+      // The coat, fuzz, metal tint and thin-film IOR go to the entry's BSDF entry (entry B), layered materials included.
+      const auto setOpenPbrLayers = [&](RtSubsurfaceMaterial& entry) {
+        // See hasCreatedOpenPbrMaterial().
+        m_openPbrMaterialModes.fetch_or(1u << static_cast<uint32_t>(bsdfMode), std::memory_order_relaxed);
+        entry.setOpenPbrCoat(coatWeight, opaqueMaterialData.getCoatColor(), opaqueMaterialData.getCoatRoughness(),
+                             opaqueMaterialData.getCoatIor(), opaqueMaterialData.getCoatDarkening());
+        entry.setOpenPbrCoatWeightTexture(coatWeightTextureIndex, opaqueMaterialData.getCoatWeightTextureChannel());
+        entry.setOpenPbrCoatRoughnessRamp(opaqueMaterialData.getCoatRoughnessRampMin(), opaqueMaterialData.getCoatRoughnessRampMax());
+        entry.setOpenPbrFuzz(fuzzWeight, opaqueMaterialData.getFuzzColor(), opaqueMaterialData.getFuzzRoughness());
+        if (metalTint) {
+          entry.setOpenPbrMetalTint(specularColor);
+        }
+        if (authoredThinFilmIor) {
+          entry.setOpenPbrThinFilmIor(opaqueMaterialData.getThinFilmIor());
+        }
+        // See hasCreatedLayeredMaterial().
+        if (entry.hasOpenPbrCoat() || entry.hasOpenPbrFuzz() || entry.hasOpenPbrMetalTint() || entry.hasOpenPbrThinFilmIor()) {
+          m_layeredMaterialCreated.store(true, std::memory_order_relaxed);
+        }
+      };
+      // An entry with a BSDF entry is appended with it, B at the entry's index + 1.
+      const auto trackExtension = [&](const RtSubsurfaceMaterial& entry) {
+        return entry.hasBsdfEntry() ?
+          m_surfaceMaterialExtensionCache.trackWithSuccessor(entry, entry.bsdfEntry()) :
+          m_surfaceMaterialExtensionCache.track(entry);
+      };
+      if (hasOpenPbr && openPbrSpecular) {
+        // F0 = specular_weight * specular_color * F0(specular_ior). At the default IOR a dielectric specular F0
+        // (remixapi_MaterialInfoDielectricSpecularEXT) stands in for F0(1.5) = 0.04, so weight and colour scale it.
+        const float iorRatio = (specularIor - 1.f) / (specularIor + 1.f);
+        const Vector3 baseF0 = hasDielectricSpecular && specularIor == 1.5f ? dielectricSpecular : Vector3(iorRatio * iorRatio);
+        dielectricSpecular = Vector3(
+          std::clamp(specularWeight * specularColor.x * baseF0.x, 0.f, 1.f),
+          std::clamp(specularWeight * specularColor.y * baseF0.y, 0.f, 1.f),
+          std::clamp(specularWeight * specularColor.z * baseF0.z, 0.f, 1.f));
+        hasDielectricSpecular = true;
+      }
+
+      // Layers and the cover of a Remix API material (remixapi_MaterialInfoLayersEXT, remixapi_MaterialInfoCoverEXT). Each
+      // gets an extension entry of its own, and the material's extension entry lists them
+      // (SURFACE_MATERIAL_EXTENSION_FLAG_LAYERS). White mode drops them with the textures.
+      RtSubsurfaceMaterial::LayerWords layerList {};
+      bool hasLayers = false;
+      remix_material::ResolvedLayers layers;
+      if (renderMaterialData.getLayersKey() != 0 && !RtxOptions::useWhiteMaterialMode() &&
+          remix_material::findResolvedLayers(renderMaterialData.getLayersKey(), layers) &&
+          (!layers.layers.empty() || layers.hasCover)) {
+        const uint32_t coverCount = layers.hasCover ? 1u : 0u;
+        const uint32_t layerCount = std::min(uint32_t(layers.layers.size()), uint32_t(SURFACE_MATERIAL_MAX_LAYERS) - coverCount);
+        constexpr size_t kListWord = kSurfaceMaterialGPUSize / 4;
+        layerList[kListWord] = uint16_t(layerCount + coverCount);
+        layerList[kListWord + 1] = uint16_t(layers.flags);
+        for (uint32_t i = 0; i < layerCount; ++i) {
+          const remix_material::ResolvedLayer& layer = layers.layers[i];
+          uint32_t layerAlbedoIndex = kSurfaceMaterialInvalidTextureIndex;
+          uint32_t layerNormalIndex = kSurfaceMaterialInvalidTextureIndex;
+          uint32_t layerRoughnessIndex = kSurfaceMaterialInvalidTextureIndex;
+          trackTexture(layer.albedo, layerAlbedoIndex, hasTexcoords, true, &samplerFeedbackStamp);
+          trackTexture(layer.normal, layerNormalIndex, hasTexcoords, true, &samplerFeedbackStamp);
+          trackTexture(layer.roughness, layerRoughnessIndex, hasTexcoords, true, &samplerFeedbackStamp);
+
+          uint16_t layerFlags = 0;
+          if (layer.vertexMask) {
+            layerFlags |= SURFACE_MATERIAL_LAYER_FLAG_MASK_VERTEX_COLOR;
+            layerFlags |= uint16_t((layer.maskChannel & SURFACE_MATERIAL_LAYER_MASK_CHANNEL_MASK) << SURFACE_MATERIAL_LAYER_MASK_CHANNEL_SHIFT);
+          }
+          const DxvkImageView* layerAlbedoView = layer.albedo.getImageView();
+          if (RtxOptions::linearizeSrgbTextures() && layerAlbedoView != nullptr && TextureUtils::isSRGB(layerAlbedoView->info().format)) {
+            layerFlags |= SURFACE_MATERIAL_LAYER_FLAG_ALBEDO_SRGB;
+          }
+          if (layer.normal.getHostEncoding() == HostTextureEncoding::NormalTangentXY) {
+            layerFlags |= SURFACE_MATERIAL_LAYER_FLAG_NORMAL_TANGENT_XY;
+          }
+
+          RtSubsurfaceMaterial::LayerWords words {};
+          words[0] = layerFlags;
+          words[1] = uint16_t(layerAlbedoIndex);
+          words[2] = uint16_t(layerNormalIndex);
+          words[3] = uint16_t(layerRoughnessIndex);
+          words[4] = glm::packHalf1x16(layer.tint[0]);
+          words[5] = glm::packHalf1x16(layer.tint[1]);
+          words[6] = glm::packHalf1x16(layer.tint[2]);
+          const uint32_t entryIndex = m_surfaceMaterialExtensionCache.track(RtSubsurfaceMaterial::layerEntry(words));
+          layerList[kListWord + 2 + 2 * i] = uint16_t(entryIndex & 0xFFFFu);
+          layerList[kListWord + 3 + 2 * i] = uint16_t(entryIndex >> 16);
+        }
+        if (layers.hasCover) {
+          const uint32_t entryIndex = m_surfaceMaterialExtensionCache.track(createCoverEntry(layers));
+          layerList[kListWord + 2 + 2 * layerCount] = uint16_t(entryIndex & 0xFFFFu);
+          layerList[kListWord + 3 + 2 * layerCount] = uint16_t(entryIndex >> 16);
+        }
+        hasLayers = true;
+      }
+
       subsurfaceMeasurementDistance = opaqueMaterialData.getSubsurfaceMeasurementDistance() * RtxOptions::SubsurfaceScattering::surfaceThicknessScale();
 
       const bool isSubsurfaceScatteringDiffusionProfile = opaqueMaterialData.getSubsurfaceDiffusionProfile();
@@ -2378,6 +3091,12 @@ namespace dxvk {
       // Conservative (also set for diffusion-profile materials that carry a distance).
       if (RtxOptions::SubsurfaceScattering::enableThinOpaque() && subsurfaceMeasurementDistance > 0.0f) {
         m_thinOpaqueMaterialCreated.store(true, std::memory_order_relaxed);
+        // thinOpaqueLambertMaxMeasurementDistance (opaque_surface_material_interaction.slangh), a little lower because
+        // the shader compares the distance after fp16 rounding.
+        constexpr float kThinWalledMaxMeasurementDistance = 0.0499f;
+        if (subsurfaceMeasurementDistance > kThinWalledMaxMeasurementDistance) {
+          m_seeThroughThinOpaqueMaterialCreated.store(true, std::memory_order_relaxed);
+        }
       }
 
       if ((RtxOptions::SubsurfaceScattering::enableThinOpaque()       && subsurfaceMeasurementDistance > 0.0f) ||
@@ -2418,20 +3137,25 @@ namespace dxvk {
         // rtx.subsurface.transmittanceFollowsAlbedo. Under a diffusion profile the transmittance
         // texture replaces the diffuse lobe, so when it IS the albedo texture it must be read like the albedo: no second
         // gamma decode of an sRGB view, and the albedo tint applied (see subsurfaceMaterialInteractionCreate).
+        // A thin-opaque material's single-scattering albedo texture gets the same flags, which only thin-walled
+        // transmission reads (documentation/FoliageSystem.md, "Thin-walled transmission").
         uint8_t transmittanceFlags = 0;
-        if (isSubsurfaceScatteringDiffusionProfile &&
-            RtxOptions::SubsurfaceScattering::transmittanceFollowsAlbedo() &&
-            subsurfaceTransmittanceTextureIndex != kSurfaceMaterialInvalidTextureIndex &&
-            subsurfaceTransmittanceTextureIndex == albedoOpacityTextureIndex) {
+        const uint32_t followTextureIndex = isSubsurfaceScatteringDiffusionProfile ?
+          subsurfaceTransmittanceTextureIndex :
+          subsurfaceSingleScatteringAlbedoTextureIndex;
+        if (RtxOptions::SubsurfaceScattering::transmittanceFollowsAlbedo() &&
+            followTextureIndex != kSurfaceMaterialInvalidTextureIndex &&
+            followTextureIndex == albedoOpacityTextureIndex) {
           transmittanceFlags |= SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_TINT;
-          const DxvkImageView* transmittanceView = opaqueMaterialData.getSubsurfaceTransmittanceTexture().getImageView();
-          if (RtxOptions::linearizeSrgbTextures() && transmittanceView != nullptr &&
-              TextureUtils::isSRGB(transmittanceView->info().format)) {
+          const TextureRef& followTexture = isSubsurfaceScatteringDiffusionProfile ?
+            opaqueMaterialData.getSubsurfaceTransmittanceTexture() :
+            opaqueMaterialData.getSubsurfaceSingleScatteringAlbedoTexture();
+          if (RtxOptions::linearizeSrgbTextures() && TextureUtils::isSRGB(followTexture.getFormat())) {
             transmittanceFlags |= SURFACE_MATERIAL_EXTENSION_FLAG_TRANSMITTANCE_SRGB;
           }
         }
 
-        const auto subsurfaceMaterial = RtSubsurfaceMaterial{
+        auto subsurfaceMaterial = RtSubsurfaceMaterial{
           subsurfaceTransmittanceTextureIndex,
           subsurfaceThicknessTextureIndex,
           subsurfaceSingleScatteringAlbedoTextureIndex,
@@ -2446,10 +3170,24 @@ namespace dxvk {
           albedoTint,
           transmittanceFlags,
         };
-        subsurfaceMaterialIndex = m_surfaceMaterialExtensionCache.track(subsurfaceMaterial);
-      } else if (hasAlbedoTint) {
-        // An extension entry that carries only the albedo tint.
-        const auto tintOnlyMaterial = RtSubsurfaceMaterial{
+        if (hasLayers) {
+          subsurfaceMaterial.setLayerList(layerList);
+        }
+        if (hasDielectricSpecular) {
+          subsurfaceMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly, dielectricSpecularInNormalAlpha);
+        }
+        if (hasSpecularOcclusion) {
+          subsurfaceMaterial.setSpecularOcclusion(specularOcclusionConstant, specularOcclusionStrength);
+        }
+        if (hasOpenPbr) {
+          subsurfaceMaterial.setOpenPbr(diffuseRoughness);
+          setOpenPbrLayers(subsurfaceMaterial);
+        }
+        subsurfaceMaterialIndex = trackExtension(subsurfaceMaterial);
+      } else if (hasAlbedoTint || hasLayers || hasDielectricSpecular || hasSpecularOcclusion || hasOpenPbr) {
+        // An extension entry that carries only the albedo tint, the layer list, the dielectric specular, the specular
+        // occlusion, the OpenPBR inputs or a mix.
+        auto tintOnlyMaterial = RtSubsurfaceMaterial{
           kSurfaceMaterialInvalidTextureIndex,
           kSurfaceMaterialInvalidTextureIndex,
           kSurfaceMaterialInvalidTextureIndex,
@@ -2457,25 +3195,33 @@ namespace dxvk {
           0.f, // radius scale 0: counted as neither SSS nor thin opaque
           0.f,
           false, // hasSubsurface
-          true,
+          hasAlbedoTint,
           albedoTint,
         };
-        subsurfaceMaterialIndex = m_surfaceMaterialExtensionCache.track(tintOnlyMaterial);
+        if (hasLayers) {
+          tintOnlyMaterial.setLayerList(layerList);
+        }
+        if (hasDielectricSpecular) {
+          tintOnlyMaterial.setDielectricSpecular(dielectricSpecular, dielectricSpecularDirectOnly, dielectricSpecularInNormalAlpha);
+        }
+        if (hasSpecularOcclusion) {
+          tintOnlyMaterial.setSpecularOcclusion(specularOcclusionConstant, specularOcclusionStrength);
+        }
+        if (hasOpenPbr) {
+          tintOnlyMaterial.setOpenPbr(diffuseRoughness);
+          setOpenPbrLayers(tintOnlyMaterial);
+        }
+        subsurfaceMaterialIndex = trackExtension(tintOnlyMaterial);
       }
 
       // Detect whether the albedo/emissive source textures use an sRGB VkFormat. If so, the sampler hardware
       // linearizes them on read, so the shader must skip its own gammaToLinear() to avoid double linearization.
       // With linearizeSrgbTextures() off the flags stay clear and the shader always applies the software
-      // conversion. The resolved image-view format is available whenever the texture is loaded. An unloaded
-      // texture reports isImageEmpty(), which feeds the material cache key, so the material is rebuilt with
-      // the right flag once the texture resolves.
+      // conversion. The flags must not depend on whether the image is loaded yet, because an object that is
+      // kept from frame to frame is not built again when the image arrives (see TextureRef::getFormat).
       const bool srgbLinearizeEnabled = RtxOptions::linearizeSrgbTextures();
       auto textureUsesSrgbFormat = [srgbLinearizeEnabled](const TextureRef& tex) -> bool {
-        if (!srgbLinearizeEnabled) {
-          return false;
-        }
-        const DxvkImageView* view = tex.getImageView();
-        return view != nullptr && TextureUtils::isSRGB(view->info().format);
+        return srgbLinearizeEnabled && TextureUtils::isSRGB(tex.getFormat());
       };
       const bool albedoTextureIsSrgb = textureUsesSrgbFormat(opaqueMaterialData.getAlbedoOpacityTexture());
       const bool emissiveTextureIsSrgb = textureUsesSrgbFormat(opaqueMaterialData.getEmissiveColorTexture());
@@ -2602,6 +3348,60 @@ namespace dxvk {
   }
 
 
+  RtSubsurfaceMaterial SceneManager::createCoverEntry(const remix_material::ResolvedLayers& layers) {
+    const remix_material::CoverValues& cover = layers.cover;
+    RtSubsurfaceMaterial::LayerWords words {};
+    uint32_t flags = SURFACE_MATERIAL_LAYER_FLAG_COVER;
+    if (cover.vertexAlpha) {
+      flags |= SURFACE_MATERIAL_LAYER_FLAG_COVER_VERTEX_ALPHA;
+    }
+
+    // The textures are laid on in world space, so the mesh needs no texture coordinates, and the sampler feedback of the
+    // mesh's own does not say which mips they need: they are loaded in full.
+    for (uint32_t k = 0; k < remix_material::kCoverOutputCount; ++k) {
+      uint32_t textureIndex = kSurfaceMaterialInvalidTextureIndex;
+      trackTexture(layers.coverTextures[k], textureIndex, true, false);
+      words[1 + k] = uint16_t(textureIndex);
+    }
+    const DxvkImageView* albedoView = layers.coverTextures[remix_material::kCoverAlbedo].getImageView();
+    if (RtxOptions::linearizeSrgbTextures() && albedoView != nullptr && TextureUtils::isSRGB(albedoView->info().format)) {
+      flags |= SURFACE_MATERIAL_LAYER_FLAG_ALBEDO_SRGB;
+    }
+    if (layers.coverTextures[remix_material::kCoverNormal].getHostEncoding() == HostTextureEncoding::NormalTangentXY) {
+      flags |= SURFACE_MATERIAL_LAYER_FLAG_NORMAL_TANGENT_XY;
+    }
+    if (layers.coverTextures[remix_material::kCoverDetailNormal].getHostEncoding() == HostTextureEncoding::NormalTangentXY) {
+      flags |= SURFACE_MATERIAL_LAYER_FLAG_COVER_DETAIL_TANGENT_XY;
+    }
+    words[0] = uint16_t(flags);
+    // The cover's textures repeat, whatever the material's wrap modes are.
+    words[5] = uint16_t(trackSampler(patchSampler(
+      VK_FILTER_LINEAR,
+      VK_SAMPLER_ADDRESS_MODE_REPEAT,
+      VK_SAMPLER_ADDRESS_MODE_REPEAT,
+      VK_SAMPLER_ADDRESS_MODE_REPEAT,
+      VkClearColorValue {})));
+
+    const Vector3 sceneUp = getSceneUp();
+    const bool ownUp = cover.up[0] != 0.f || cover.up[1] != 0.f || cover.up[2] != 0.f;
+    for (uint32_t c = 0; c < 3; ++c) {
+      words[SURFACE_MATERIAL_COVER_TINT_WORD + c] = glm::packHalf1x16(cover.tint[c]);
+      words[SURFACE_MATERIAL_COVER_UP_WORD + c] = glm::packHalf1x16(ownUp ? cover.up[c] : sceneUp[c]);
+    }
+    words[SURFACE_MATERIAL_COVER_ROUGHNESS_WORD] = glm::packHalf1x16(cover.roughness);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 0] = glm::packHalf1x16(cover.threshold);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 1] = glm::packHalf1x16(cover.noiseAmount);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 2] = glm::packHalf1x16(cover.edge);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 3] = glm::packHalf1x16(cover.textureScale);
+    words[SURFACE_MATERIAL_COVER_VALUES_WORD + 4] = glm::packHalf1x16(cover.detailScale);
+    words[SURFACE_MATERIAL_COVER_ALPHA_SHIFT_WORD] = glm::packHalf1x16(cover.vertexAlphaShift);
+    static_assert(2 * SURFACE_MATERIAL_COVER_AXES_WORD + sizeof(cover.axisU) + sizeof(cover.axisV) == sizeof(words),
+                  "The axes fill the rest of the entry");
+    std::memcpy(&words[SURFACE_MATERIAL_COVER_AXES_WORD], cover.axisU, sizeof(cover.axisU));
+    std::memcpy(&words[SURFACE_MATERIAL_COVER_AXES_WORD + sizeof(cover.axisU) / 2], cover.axisV, sizeof(cover.axisV));
+    return RtSubsurfaceMaterial::layerEntry(words);
+  }
+
   RtTranslucentSurfaceMaterial SceneManager::createTranslucentSurfaceMaterial(const TranslucentMaterialData& translucentMaterialData,
                                                                               uint32_t samplerIndex,
                                                                               bool hasTexcoords) {
@@ -2613,6 +3413,23 @@ namespace dxvk {
     trackTexture(translucentMaterialData.getNormalTexture(), normalTextureIndex, hasTexcoords, true, &samplerFeedbackStamp);
     trackTexture(translucentMaterialData.getTransmittanceTexture(), transmittanceTextureIndex, hasTexcoords, true, &samplerFeedbackStamp);
     trackTexture(translucentMaterialData.getEmissiveColorTexture(), emissiveColorTextureIndex, hasTexcoords, true, &samplerFeedbackStamp);
+
+    RtTranslucentAnimatedNormal animatedNormal;
+    animatedNormal.flags = translucentMaterialData.getAnimatedNormalFlags();
+    animatedNormal.intensity = translucentMaterialData.getAnimatedNormalIntensity();
+    animatedNormal.primaryMotion[0] = translucentMaterialData.getAnimatedNormalPrimaryMotionU();
+    animatedNormal.primaryMotion[1] = translucentMaterialData.getAnimatedNormalPrimaryMotionV();
+    animatedNormal.secondaryMotion[0] = translucentMaterialData.getAnimatedNormalSecondaryMotionU();
+    animatedNormal.secondaryMotion[1] = translucentMaterialData.getAnimatedNormalSecondaryMotionV();
+    animatedNormal.secondaryScale = translucentMaterialData.getAnimatedNormalSecondaryScale();
+    const Vector3 inScatterColor = translucentMaterialData.getInScatterColor();
+    animatedNormal.inScatterColor[0] = inScatterColor.x;
+    animatedNormal.inScatterColor[1] = inScatterColor.y;
+    animatedNormal.inScatterColor[2] = inScatterColor.z;
+    animatedNormal.reflectionScale = translucentMaterialData.getReflectionScale();
+    animatedNormal.shoreFadeDepth = translucentMaterialData.getShoreFadeDepth();
+    animatedNormal.sparkleStrength = translucentMaterialData.getSparkleStrength();
+    animatedNormal.sparklePower = translucentMaterialData.getSparklePower();
 
     return RtTranslucentSurfaceMaterial{
       normalTextureIndex,
@@ -2628,7 +3445,8 @@ namespace dxvk {
       translucentMaterialData.getThinWallThickness(),
       translucentMaterialData.getEnableDiffuseLayer(),
       samplerIndex,
-      samplerFeedbackStamp
+      samplerFeedbackStamp,
+      animatedNormal
     };
   }
 
@@ -2770,55 +3588,38 @@ namespace dxvk {
       RtxOptions::useAnisotropicFiltering());
   }
 
-  // rtx.incrementalSurfaceMaterialUpload: the per-surface material table, kept across frames, filled
-  // on worker threads, compared with what the buffer holds, and uploaded in changed runs. Point-
-  // instancer duplicate slots are written by the GPU culling pass from their template, so they are
-  // never written or compared here (their shadow bytes are poisoned so a CPU record landing there
-  // later is always uploaded). The camera-medium record, if any, goes last.
-  void SceneManager::uploadSurfaceMaterialsIncremental(const Rc<RtxContext>& ctx, size_t surfaceMaterialsGPUSize) {
-    const std::vector<RtInstance*>& surfaces = m_accelManager.getOrderedInstances();
-    const uint32_t surfaceCount = uint32_t(surfaces.size());
-    const uint32_t recordCount = surfaceCount + (m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex ? 1u : 0u);
-    assert(size_t(recordCount) * kSurfaceMaterialGPUSize == surfaceMaterialsGPUSize);
-
-    std::vector<unsigned char>& data = m_surfaceMaterialsGPUData;
-    data.resize(surfaceMaterialsGPUSize);
-    m_surfaceMaterialSlotFlags.resize(recordCount);
-
-    const bool canDiff = m_uploadedSurfaceMaterialBuffer == m_surfaceMaterialBuffer &&
-      m_uploadedSurfaceMaterialData.size() >= kSurfaceMaterialGPUSize;
-    const size_t comparable = canDiff ? std::min(m_uploadedSurfaceMaterialData.size(), data.size()) / kSurfaceMaterialGPUSize : 0;
+  // Fills the per-surface material table on worker threads and uploads the records that differ from what the buffer holds
+  // (all of them without rtx.incrementalSurfaceMaterialUpload). The slots of a point instancer after its first are written by
+  // the GPU culling pass from their template. The camera-medium record, if any, goes last.
+  void SceneManager::uploadSurfaceMaterials(const Rc<RtxContext>& ctx) {
+    const SurfaceTable& surfaceTable = m_accelManager.getSurfaceTable();
+    const uint32_t runCount = uint32_t(surfaceTable.runCount());
     const auto& materialTable = m_surfaceMaterialCache.getObjectTable();
-    unsigned char* out = data.data();
-    const unsigned char* uploaded = m_uploadedSurfaceMaterialData.data();
-    uint8_t* flags = m_surfaceMaterialSlotFlags.data();
-    constexpr uint8_t kDirty = 1, kGpuOwned = 2;
+    const bool hasMediumMaterial = m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex;
 
-    const auto writeRecord = [&](uint32_t slot, const RtSurfaceMaterial& material) {
-      size_t offset = size_t(slot) * kSurfaceMaterialGPUSize;
-      material.writeGPUData(out, offset, slot);
-      const bool dirty = !canDiff || slot >= comparable ||
-        std::memcmp(out + size_t(slot) * kSurfaceMaterialGPUSize, uploaded + size_t(slot) * kSurfaceMaterialGPUSize, kSurfaceMaterialGPUSize) != 0;
-      flags[slot] = dirty ? kDirty : 0;
+    m_surfaceMaterialRecords.setMirror(RtxOptions::accelIncrementalSelfCheckFrames() != 0);
+    if (m_uploadedSurfaceMaterialBuffer != m_surfaceMaterialBuffer || !RtxOptions::incrementalSurfaceMaterialUpload()) {
+      m_surfaceMaterialRecords.forget();
+      m_uploadedSurfaceMaterialBuffer = m_surfaceMaterialBuffer;
+    }
+    m_surfaceMaterialRecords.begin(surfaceTable.runs());
+    if (hasMediumMaterial) {
+      m_surfaceMaterialRecords.appendSlot();
+    }
+
+    const auto writeRecord = [&](uint32_t run, uint32_t slot, uint32_t materialIndex) {
+      assert(materialIndex < materialTable.size());
+      size_t offset = size_t(run) * kSurfaceMaterialGPUSize;
+      materialTable[materialIndex].writeGPUData(m_surfaceMaterialRecords.records(), offset, slot);
+      m_surfaceMaterialRecords.noteRecord(run);
     };
-
     constexpr uint32_t kChunk = 1024;
-    const uint32_t chunkCount = (surfaceCount + kChunk - 1) / kChunk;
+    const uint32_t chunkCount = (runCount + kChunk - 1) / kChunk;
     const auto processChunk = [&](uint32_t chunk) {
       const uint32_t begin = chunk * kChunk;
-      const uint32_t end = std::min(surfaceCount, begin + kChunk);
-      for (uint32_t i = begin; i < end; ++i) {
-        const RtSurface& surf = surfaces[i]->surface;
-        // For PointInstancer duplicates (entries beyond the template), skip
-        // writeGPUData - the GPU culling shader copies the template material.
-        if (surf.instancesToObject != nullptr &&
-            surf.surfaceIndexOfFirstInstance != SIZE_MAX &&
-            i > surf.surfaceIndexOfFirstInstance) {
-          flags[i] = kGpuOwned;
-          continue;
-        }
-        assert(surf.surfaceMaterialIndex < materialTable.size());
-        writeRecord(i, materialTable[surf.surfaceMaterialIndex]);
+      const uint32_t end = std::min(runCount, begin + kChunk);
+      for (uint32_t r = begin; r < end; ++r) {
+        writeRecord(r, surfaceTable.runs()[r].first, surfaceTable.instances[r]->surface.surfaceMaterialIndex);
       }
     };
     if (chunkCount <= 2) {
@@ -2829,54 +3630,17 @@ namespace dxvk {
       concurrency::parallel_for<uint32_t>(0, chunkCount, processChunk);
     }
 
-    if (m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex) {
-      writeRecord(surfaceCount, materialTable[m_startInMediumMaterialIndex_inCache]);
-      m_startInMediumMaterialIndex = surfaceCount;
+    if (hasMediumMaterial) {
+      m_startInMediumMaterialIndex = surfaceTable.slotCount();
+      writeRecord(runCount, m_startInMediumMaterialIndex, m_startInMediumMaterialIndex_inCache);
     } else {
       m_startInMediumMaterialIndex = SURFACE_INDEX_INVALID;
     }
     m_lastUploadedStartInMediumMaterialIndexInCache = m_startInMediumMaterialIndex_inCache;
 
-    if (!canDiff) {
-      // The sequential path uploaded a zero-filled table; keep the GPU-owned slots identical.
-      for (uint32_t i = 0; i < recordCount; ++i) {
-        if (flags[i] == kGpuOwned) {
-          std::memset(out + size_t(i) * kSurfaceMaterialGPUSize, 0, kSurfaceMaterialGPUSize);
-        }
-      }
-      ctx->writeToBuffer(m_surfaceMaterialBuffer, 0, data.size(), data.data());
-    } else {
-      constexpr uint32_t kMergeGap = 8;
-      uint32_t runStart = UINT32_MAX, runEnd = 0;
-      const auto flushRun = [&]() {
-        if (runStart != UINT32_MAX) {
-          const size_t offset = size_t(runStart) * kSurfaceMaterialGPUSize;
-          ctx->writeToBuffer(m_surfaceMaterialBuffer, offset, size_t(runEnd - runStart) * kSurfaceMaterialGPUSize, out + offset);
-          runStart = UINT32_MAX;
-        }
-      };
-      for (uint32_t i = 0; i < recordCount; ++i) {
-        if (flags[i] != kDirty) {
-          continue;
-        }
-        if (runStart != UINT32_MAX && i > runEnd + kMergeGap) {
-          flushRun();
-        }
-        if (runStart == UINT32_MAX) {
-          runStart = i;
-        }
-        runEnd = i + 1;
-      }
-      flushRun();
-    }
-
-    m_uploadedSurfaceMaterialBuffer = m_surfaceMaterialBuffer;
-    m_uploadedSurfaceMaterialData.swap(data);
-    for (uint32_t i = 0; i < recordCount; ++i) {
-      if (flags[i] == kGpuOwned) {
-        std::memset(m_uploadedSurfaceMaterialData.data() + size_t(i) * kSurfaceMaterialGPUSize, 0xA5, kSurfaceMaterialGPUSize);
-      }
-    }
+    m_surfaceMaterialRecords.upload([&](size_t offset, size_t size, const void* data) {
+      ctx->writeToBuffer(m_surfaceMaterialBuffer, offset, size, data);
+    });
   }
 
   void SceneManager::prepareSceneData(Rc<RtxContext> ctx, DxvkBarrierSet& execBarriers) {
@@ -2908,7 +3672,7 @@ namespace dxvk {
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lightMatchStart).count());
     }
 
-    garbageCollection();
+    garbageCollection(ctx);
     prepPhase(0);
 
     // Re-register buffers, textures, and materials for anti-culled instances.
@@ -2971,10 +3735,16 @@ namespace dxvk {
     // uploaded, so a buffer built now is in this frame's table and the surface upload writes its slot this frame.
     m_device->getCommon()->metaSccrShell().prepareFrame(*ctx);
 
+    m_lightManager.trackGoboTextures();
+
     auto& textureManager = m_device->getCommon()->getTextureManager();
     {
       const auto bindlessStart = std::chrono::steady_clock::now();
-      m_bindlessResourceManager.prepareSceneData(ctx, textureManager.getTextureTable(), getBufferTable(), getSamplerTable());
+      if (m_bindlessResourceManager.prepareSceneData(
+            ctx, textureManager.getTextureTable(), getBufferTable(),
+            m_bufferCache.getUpdatedSlots(), getSamplerTable())) {
+        m_bufferCache.clearUpdatedSlots();
+      }
       addPrepNestedMs(kPrepNestedBindless,
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - bindlessStart).count());
     }
@@ -3128,6 +3898,16 @@ namespace dxvk {
 
     prepPhase(2);
     ctx->recordGpuStageTiming("SceneSetup");
+    // rtx.wind.batchedDeform: the wind queued this frame moves its vertices in one dispatch, before the BLAS refits
+    // read them. Its own [PerfGpu] stage while rtx.windDeform is on.
+    {
+      RtxGeometryUtils& geometryUtils = m_device->getCommon()->metaGeometryUtils();
+      if (RtxOptions::WindDeform::enable() || geometryUtils.hasQueuedWindDeform()) {
+        geometryUtils.flushWindDeform(ctx);
+        ctx->recordGpuStageTiming("WindDeform");
+      }
+    }
+    m_accelManager.setRenderOrigin(m_renderOrigin.origin(), m_renderOrigin.valid());
     m_accelManager.mergeInstancesIntoBlas(ctx, execBarriers, textureManager.getTextureTable(), m_cameraManager, m_instanceManager, m_opacityMicromapManager.get());
     // The OmmBakeAndBuild marker inside mergeInstancesIntoBlas splits OMM work from the BLAS builds.
     ctx->recordGpuStageTiming("BlasBuild");
@@ -3167,7 +3947,7 @@ namespace dxvk {
     // Baked terrain materials are updated independently of acceleration-structure
     // scene generation, so keep their surface-material upload live.
     const bool startInMediumStateChanged = m_startInMediumMaterialIndex_inCache != m_lastUploadedStartInMediumMaterialIndexInCache;
-    bool materialSlotFlagsThisFrame = false; // [PointInstancerCheck]
+    bool surfaceMaterialsUploaded = false; // [PointInstancerCheck]
     const bool updateSurfaceMaterials =
       !m_accelManager.wasSceneUnchangedThisFrame() ||
       TerrainBaker::needsTerrainBaking() ||
@@ -3189,60 +3969,20 @@ namespace dxvk {
         ScopedGpuProfileZone(ctx, "updateSurfaceMaterials");
         // Note: We duplicate the materials in the buffer so we don't have to do pointer chasing on the GPU
         size_t surfaceMaterialsGPUSize = m_accelManager.getSurfaceCount() * kSurfaceMaterialGPUSize;
-        const uint32_t expectedSurfaceMaterialEntries = m_accelManager.getSurfaceCount()
-          + (m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex ? 1u : 0u);
         if (m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex) {
           surfaceMaterialsGPUSize += kSurfaceMaterialGPUSize;
         }
 
         matInfo.size = align(surfaceMaterialsGPUSize, kBufferAlignment);
         if (m_surfaceMaterialBuffer == nullptr || matInfo.size > m_surfaceMaterialBuffer->info().size) {
+          matInfo.size = bufferSizeWithHeadroom(matInfo.size);
           m_surfaceMaterialBuffer = m_device->createBuffer(matInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXBuffer, "Surface Material Buffer");
         }
 
         // Material records read a few option values; capture them once (see beginMaterialGpuWriteBatch).
         beginMaterialGpuWriteBatch();
-        if (RtxOptions::incrementalSurfaceMaterialUpload()) {
-          uploadSurfaceMaterialsIncremental(ctx, surfaceMaterialsGPUSize);
-          materialSlotFlagsThisFrame = true;
-        } else {
-        m_uploadedSurfaceMaterialBuffer = nullptr;
-        m_uploadedSurfaceMaterialData.clear();
-        std::size_t dataOffset = 0;
-        uint32_t surfaceIndex = 0;
-        std::vector<unsigned char> surfaceMaterialsGPUData(surfaceMaterialsGPUSize);
-        for (auto&& pInstance : m_accelManager.getOrderedInstances()) {
-          // For PointInstancer duplicates (entries beyond the template), skip
-          // writeGPUData - the GPU culling shader copies the template material.
-          const auto& surf = pInstance->surface;
-          if (surf.instancesToObject != nullptr &&
-              surf.surfaceIndexOfFirstInstance != SIZE_MAX &&
-              surfaceIndex > surf.surfaceIndexOfFirstInstance) {
-            dataOffset += kSurfaceMaterialGPUSize;
-          } else {
-            assert(surf.surfaceMaterialIndex < m_surfaceMaterialCache.getObjectTable().size());
-            auto&& surfaceMaterial = m_surfaceMaterialCache.getObjectTable()[surf.surfaceMaterialIndex];
-            surfaceMaterial.writeGPUData(surfaceMaterialsGPUData.data(), dataOffset, surfaceIndex);
-          }
-          surfaceIndex++;
-        }
-
-        if (m_startInMediumMaterialIndex_inCache != kInvalidMaterialCacheIndex) {
-          auto&& surfaceMaterial = m_surfaceMaterialCache.getObjectTable()[m_startInMediumMaterialIndex_inCache];
-          surfaceMaterial.writeGPUData(surfaceMaterialsGPUData.data(), dataOffset, surfaceIndex);
-          m_startInMediumMaterialIndex = surfaceIndex;
-          surfaceIndex++;
-        } else {
-          m_startInMediumMaterialIndex = SURFACE_INDEX_INVALID;
-        }
-
-        assert(surfaceIndex == expectedSurfaceMaterialEntries);
-        assert(dataOffset == surfaceMaterialsGPUSize);
-        assert(surfaceMaterialsGPUData.size() == surfaceMaterialsGPUSize);
-        m_lastUploadedStartInMediumMaterialIndexInCache = m_startInMediumMaterialIndex_inCache;
-
-        ctx->writeToBuffer(m_surfaceMaterialBuffer, 0, surfaceMaterialsGPUData.size(), surfaceMaterialsGPUData.data());
-        } // !rtx.incrementalSurfaceMaterialUpload
+        uploadSurfaceMaterials(ctx);
+        surfaceMaterialsUploaded = true;
         // The core material records are written in the same option-capture batch.
         if (m_coreMaterials) {
           m_coreMaterials->writeAndUpload(ctx, *this);
@@ -3265,7 +4005,7 @@ namespace dxvk {
     }
     // rtx.coreMaterial.census, logging only, every 300 frames over the surface list just uploaded.
     if (RtxOptions::CoreMaterial::census()) {
-      runMaterialCensus(m_accelManager.getOrderedInstances(), m_surfaceMaterialCache.getObjectTable(),
+      runMaterialCensus(m_accelManager.getSurfaceTable(), m_surfaceMaterialCache.getObjectTable(),
                         m_surfaceMaterialExtensionCache.getObjectTable(), m_device->getCurrentFrameId());
     }
     ctx->recordGpuStageTiming("SceneSurfaceMaterialUpload");
@@ -3273,8 +4013,12 @@ namespace dxvk {
     {
       const uint32_t checkFrames = RtxOptions::accelIncrementalSelfCheckFrames();
       if (checkFrames != 0 && m_device->getCurrentFrameId() % checkFrames == 0) {
-        // kGpuOwned in uploadSurfaceMaterialsIncremental.
-        m_accelManager.selfCheckPointInstancers(materialSlotFlagsThisFrame ? &m_surfaceMaterialSlotFlags : nullptr, 2);
+        m_accelManager.selfCheckPointInstancers(surfaceMaterialsUploaded ? &m_surfaceMaterialRecords.uploadedRuns() : nullptr);
+        const uint32_t materialMismatches = m_surfaceMaterialRecords.countMirrorMismatches();
+        if (materialMismatches != 0) {
+          Logger::warn(str::format("[SurfaceMaterialCheck] frame ", m_device->getCurrentFrameId(), ": ", materialMismatches,
+            " surface material slots differ from the uploaded records."));
+        }
       }
     }
     m_accelManager.dispatchPointInstancerCulling(ctx, m_cameraManager, m_surfaceMaterialBuffer);
@@ -3439,19 +4183,20 @@ namespace dxvk {
     m_retainedScene->describe(handle, std::move(state));
   }
 
-  void SceneManager::setRetainedExternalDrawLegacy(uint64_t handle, ExternalDrawState&& state) {
+  void SceneManager::setRetainedExternalDrawLegacy(uint64_t handle, ExternalDrawState&& state, const Vector3d& base) {
     const Matrix4 absolute = state.drawCall.getTransformData().objectToWorld;
     const auto found = m_retainedExternalIndex.find(handle);
     if (found != m_retainedExternalIndex.end()) {
       auto& entry = m_retainedExternalDraws[found->second];
       entry.absoluteObjectToWorld = absolute;
+      entry.base = base;
       entry.state = std::move(state);
       entry.described = true;
       unpinRetained(found->second);
       return;
     }
     m_retainedExternalIndex.emplace(handle, m_retainedExternalDraws.size());
-    m_retainedExternalDraws.push_back(RetainedExternalDraw { handle, std::move(state), absolute, true, true });
+    m_retainedExternalDraws.push_back(RetainedExternalDraw { handle, std::move(state), absolute, base, true, true });
     if (m_retainedPins.size() + 1 == m_retainedExternalDraws.size()) {
       m_retainedPins.push_back(RetainedPin {});
     }
@@ -3461,14 +4206,16 @@ namespace dxvk {
     m_retainedScene->setTransform(handle, objectToWorld);
   }
 
-  void SceneManager::setRetainedExternalDrawTransformLegacy(uint64_t handle, const Matrix4& objectToWorld) {
+  void SceneManager::setRetainedExternalDrawTransformLegacy(uint64_t handle, const Matrix4& objectToWorld,
+                                                            const Vector3d& base) {
     const auto found = m_retainedExternalIndex.find(handle);
     if (found != m_retainedExternalIndex.end()) {
-      Matrix4& current = m_retainedExternalDraws[found->second].absoluteObjectToWorld;
-      if (!(current == objectToWorld)) {
+      RetainedExternalDraw& entry = m_retainedExternalDraws[found->second];
+      if (!(entry.absoluteObjectToWorld == objectToWorld) || !(entry.base == base)) {
         unpinRetained(found->second);
       }
-      current = objectToWorld;
+      entry.absoluteObjectToWorld = objectToWorld;
+      entry.base = base;
     }
   }
 
@@ -3648,8 +4395,10 @@ namespace dxvk {
     if (steady && verifySteady && replacementInstance != entry.steadyRI) {
       steadyMismatch("found a different replacement instance");
     }
+    // A prim of a USD replacement takes the full replay, which rebuilds it when the replacement has gone.
     if (replacementInstance == nullptr ||
         replacementInstance->prims.size() != 1 ||
+        replacementInstance->activeReplacements != nullptr ||
         !replacementInstance->dirtyFlags.isClear()) {
       return reject();
     }
@@ -3818,13 +4567,11 @@ namespace dxvk {
       inputs.assetEpoch = m_retainedSteadyAssetEpoch;
       const uint64_t textureGeneration = m_device->getCommon()->getTextureManager().getTextureCacheGeneration();
       inputs.textureCacheGeneration = textureGeneration;
-      inputs.sceneOrigin = m_retainedSceneOrigin;
       inputs.hiddenPolicy = hiddenPolicy;
       const bool changed =
         inputs.trackerEpoch != m_retainedPinInputs.trackerEpoch ||
         inputs.assetEpoch != m_retainedPinInputs.assetEpoch ||
         inputs.textureCacheGeneration != m_retainedPinInputs.textureCacheGeneration ||
-        !(inputs.sceneOrigin == m_retainedPinInputs.sceneOrigin) ||
         inputs.hiddenPolicy != m_retainedPinInputs.hiddenPolicy;
       // The steady path itself rejects every entry while these hold, so no entry may stay pinned.
       const bool preserveBlocked = RtxOptionManager::isDrawcallTranslationInvalid() ||
@@ -3857,9 +4604,9 @@ namespace dxvk {
         if (!entry.hiddenFromTlas) {
           setRetainedExternalDrawHiddenFromTlas(entry, true);
         }
-        // Keep the instance, its BLAS and geometry alive without replaying it. Its
-        // transform may go stale (scene origin moves) while hidden; the full replay on
-        // return corrects it before it re-enters the TLAS.
+        // Keep the instance, its BLAS and geometry alive without replaying it. An origin
+        // shift moves it with the rest of the scene (applyRenderOriginShift), and the full
+        // replay on return sets its exact transform before it re-enters the TLAS.
         if (entry.hasFullReplay) {
           if (ReplacementInstance* replacementInstance =
                 m_drawCallTracker.findReplacementInstanceByIdentity(entry.identityHash)) {
@@ -3879,10 +4626,8 @@ namespace dxvk {
         return;
       }
 
-      Matrix4 objectToWorld = entry.absoluteObjectToWorld;
-      objectToWorld[3].x -= m_retainedSceneOrigin.x;
-      objectToWorld[3].y -= m_retainedSceneOrigin.y;
-      objectToWorld[3].z -= m_retainedSceneOrigin.z;
+      const Matrix4 objectToWorld = render_origin::rebase(entry.absoluteObjectToWorld, m_retainedScene->absoluteTransforms() ? Vector3d(0.0) : entry.base,
+                                                          m_renderOrigin.origin());
 
       bool tookSteady = false;
       if (tryPreserveRetainedExternalDraw(entry, objectToWorld, steadyOn, verifySteady, &tookSteady)) {
@@ -4172,6 +4917,63 @@ namespace dxvk {
     }
   }
 
+  namespace {
+    // Marks an external draw's instance drawn this frame, with the draw properties DrawCallTracker::keepReplacementInstance
+    // judges it by once it goes unseen.
+    void markExternalDrawSeen(ReplacementInstance& replacementInstance, const SceneDraw& drawCall, uint32_t frameId,
+                              bool hostInstancedReplacement) {
+      replacementInstance.frameLastSeen = frameId;
+      replacementInstance.categoryFlags = drawCall.getCategoryFlags().raw();
+      replacementInstance.isSkinned = drawCall.getSkinningState().numBones > 0;
+      replacementInstance.hostInstancedReplacement = hostInstancedReplacement;
+    }
+
+    // A material's vertex color use (remixapi_MaterialInfoMappingEXT) sets the stages of the instance's texture stage state
+    // that are the default, as a D3D9 stage that modulates the texture by the diffuse color does. The stages the previous
+    // submesh's material set are reset first, since submeshes have materials of their own.
+    void applyMaterialVertexColor(ExternalDrawState& state, uint32_t use) {
+      LegacyMaterialData& legacy = state.drawCall.modifyMaterialData();
+      if (state.colorStageFromMaterial || state.alphaStageFromMaterial) {
+        legacy.isVertexColorBakedLighting = state.bakedLightingBeforeMaterial;
+      }
+      if (state.colorStageFromMaterial) {
+        legacy.textureColorArg2Source = RtTextureArgSource::None;
+        state.colorStageFromMaterial = false;
+      }
+      if (state.alphaStageFromMaterial) {
+        legacy.textureAlphaArg2Source = RtTextureArgSource::None;
+        legacy.textureAlphaOperation = DxvkRtTextureOperation::SelectArg1;
+        state.alphaStageFromMaterial = false;
+      }
+
+      if (use == REMIXAPI_VERTEX_COLOR_IGNORE) {
+        return;
+      }
+      const bool colorDefault = legacy.textureColorArg1Source == RtTextureArgSource::Texture &&
+                                legacy.textureColorArg2Source == RtTextureArgSource::None &&
+                                legacy.textureColorOperation == DxvkRtTextureOperation::Modulate;
+      const bool alphaDefault = legacy.textureAlphaArg1Source == RtTextureArgSource::Texture &&
+                                legacy.textureAlphaArg2Source == RtTextureArgSource::None &&
+                                legacy.textureAlphaOperation == DxvkRtTextureOperation::SelectArg1;
+      const bool color = use == REMIXAPI_VERTEX_COLOR_MULTIPLY_ALBEDO || use == REMIXAPI_VERTEX_COLOR_MULTIPLY_RGB;
+      const bool alpha = use == REMIXAPI_VERTEX_COLOR_MULTIPLY_ALBEDO || use == REMIXAPI_VERTEX_COLOR_ALPHA_ONLY;
+      if (color && colorDefault) {
+        legacy.textureColorArg2Source = RtTextureArgSource::VertexColor0;
+        state.colorStageFromMaterial = true;
+      }
+      if (alpha && alphaDefault) {
+        legacy.textureAlphaArg2Source = RtTextureArgSource::VertexColor0;
+        legacy.textureAlphaOperation = DxvkRtTextureOperation::Modulate;
+        state.alphaStageFromMaterial = true;
+      }
+      // The vertex color is the material's color, not baked lighting, so the shader does not normalize it.
+      if (state.colorStageFromMaterial || state.alphaStageFromMaterial) {
+        state.bakedLightingBeforeMaterial = legacy.isVertexColorBakedLighting;
+        legacy.isVertexColorBakedLighting = false;
+      }
+    }
+  }
+
   const MaterialData& SceneManager::prepareExternalSubmeshDrawCall(ExternalDrawState& state,
                                                                    const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef,
                                                                    size_t index,
@@ -4207,6 +5009,16 @@ namespace dxvk {
       fork_hooks::externalDrawTextureCategories(material, state.drawCall, textureHash);
     }
 
+    // The vertex color use of the API material that resolveExternalDrawMaterial found.
+    uint32_t vertexColorUse = REMIXAPI_VERTEX_COLOR_IGNORE;
+    if (material != nullptr && state.resolvedMaterial == nullptr) {
+      const bool overridden = state.materialOverride != nullptr &&
+                              m_pReplacer->accessExternalMaterial(state.materialOverride) != nullptr;
+      vertexColorUse = m_pReplacer->externalMaterialVertexColor(overridden ? state.materialOverride
+                                                                           : submeshes[index].externalMaterial);
+    }
+    applyMaterialVertexColor(state, vertexColorUse);
+
     fork_hooks::externalDrawObjectPicking(*m_device, state.drawCall, textureHash, *this);
 
     static MaterialData defaultMaterialData(LegacyMaterialData::createDefault());
@@ -4223,11 +5035,77 @@ namespace dxvk {
     return materialData;
   }
 
+  XXH64_hash_t SceneManager::computeExternalDrawInputsHash(
+      const ExternalDrawState& state,
+      const std::vector<RasterGeometry>& submeshes,
+      XXH64_hash_t descriptionHash) const {
+    struct {
+      XXH64_hash_t description;
+      // The transform of a retained draw, whose identity is its handle.
+      XXH64_hash_t retainedTransform;
+      // A host that refreshes or registers the mesh again changes its vertices or its submesh list.
+      XXH64_hash_t vertexPositions;
+      uint64_t contentSerial;
+      uint64_t submeshes;
+      // The draw's own material, which also shades the parts of a mesh replacement that bring none.
+      XXH64_hash_t material;
+      // Counts mod, variant and secret replacement changes, which can replace that material.
+      uint64_t assetEpoch;
+    } data {};
+    data.description = descriptionHash;
+    if (state.retainedHandle != 0) {
+      const Matrix4& objectToWorld = state.drawCall.getTransformData().objectToWorld;
+      data.retainedTransform = XXH3_64bits(&objectToWorld, sizeof(objectToWorld));
+    }
+    data.vertexPositions = submeshes[0].hashes[HashComponents::VertexPosition];
+    data.contentSerial = submeshes[0].contentSerial;
+    data.submeshes = reinterpret_cast<uint64_t>(submeshes.data());
+    if (const MaterialData* material = resolveExternalDrawMaterial(state, submeshes[0])) {
+      data.material = material->getHash();
+    }
+    data.assetEpoch = m_pReplacer->getExternalAssetGlobalEpoch();
+    return XXH3_64bits(&data, sizeof(data));
+  }
+
+  namespace {
+    // Whether an instance and its geometry can be used again as they are.
+    // Geometry that another draw rebuilt this frame needs a full update of all its instances.
+    bool canKeepInstance(const RtInstance* instance, uint32_t frameId) {
+      return instance != nullptr && instance->getBlas() != nullptr && instance->getBlas()->frameLastUpdated != frameId;
+    }
+
+    // Whether every mesh of a replacement still has an instance that can be used again.
+    // A part without one, such as a mesh whose geometry could not be created yet, gets another try from the full path.
+    bool canKeepReplacementMeshes(const ReplacementInstance& replacementInstance, const ReplacementBucket& bucket, uint32_t frameId) {
+      if (replacementInstance.root.getInstance() == nullptr || replacementInstance.prims.size() != bucket.replacements.size()) {
+        return false;
+      }
+      for (size_t i = 0; i < bucket.replacements.size(); i++) {
+        const AssetReplacement& replacement = bucket.replacements[i];
+        if (!replacement.includeOriginal && replacement.type != AssetReplacement::eMesh) {
+          continue;
+        }
+        const RtInstance* instance = replacementInstance.prims[i].getInstance();
+        // InstanceManager moves player model instances every frame, from the place the full path puts them.
+        if (!canKeepInstance(instance, frameId) || instance->isPlayerModelInstance()) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+
   void SceneManager::submitExternalDraw(const Rc<DxvkContext>& ctx, std::unique_ptr<ExternalDrawState> pstate) {
     ScopedCpuProfileZone();
     m_lastExternalDrawIdentityHash = 0;
 
     auto& state = *pstate;
+
+    // A frontend-resolved draw always takes the full path, because the preserve path would replace its own cull mode with
+    // the API's.
+    const bool externalPreserveEnabled =
+      !state.frontendResolved && RtxOptions::enableExternalPreservePath() && RtxOptions::enablePreservePath();
+    const XXH64_hash_t descriptionHash = externalPreserveEnabled ? state.computeDescriptionHash() : kEmptyHash;
 
     prepareExternalDrawCall(state);
 
@@ -4257,56 +5135,83 @@ namespace dxvk {
     const XXH64_hash_t matHash = state.drawCall.getMaterialData().getHash();
     const Vector3 worldPos = xform[3].xyz();
 
-    // With the preserve path on, the vertex-position hash is part of the lookup, so a host rewriting a mesh's
-    // vertices in place (RefreshGeometryEXT, skinning, foliage wind) drifts the key and sets
-    // DirtyFlag::VertexPosHash, which the preserve path below relies on. Submesh 0 stands for the draw, since
-    // that path is single-submesh only.
-    // Without the option the hash stays kEmptyHash: the L2 lookup also matches candidates on it
-    // (DrawCallTracker::findOrCreateReplacementInstance), and a real hash would send vertex-rewriting hosts
-    // into the nearest-neighbour search and could create a new instance every frame.
-    const XXH64_hash_t vertexPositionHash = RtxOptions::enableExternalPreservePath()
-      ? submeshes[0].hashes[HashComponents::VertexPosition]
-      : kEmptyHash;
-
-    const ReplacementInstance::LookupKey externalKey { identityHash, spatialMapHash, matHash, vertexPositionHash, worldPos, xform };
+    // The vertex-position hash stays kEmptyHash: the L2 lookup also matches candidates on it
+    // (DrawCallTracker::findOrCreateReplacementInstance), and a real hash would send hosts that rewrite vertices in place
+    // (RefreshGeometryEXT, skinning, foliage wind) into the nearest-neighbour search and could create a new instance
+    // every frame. The preserve path below finds rewritten vertices through computeExternalDrawInputsHash.
+    const ReplacementInstance::LookupKey externalKey { identityHash, spatialMapHash, matHash, kEmptyHash, worldPos, xform };
     ReplacementInstance* replacementInstance = m_drawCallTracker.findOrCreateReplacementInstance(externalKey);
 
     // A frontend-resolved description has no mesh replacement here: the frontend resolved it, and its `mesh` only keys
     // geometry sharing.
     auto pReplacements = state.frontendResolved ? nullptr : fork_hooks::externalDrawMeshReplacement(*m_pReplacer, meshHash);
 
+    // A plain draw owns one prim per submesh, and an instance without a slot is never collected.
+    // Prims of a replacement or of another submesh count therefore go first.
+    if (pReplacements == nullptr &&
+        (replacementInstance->activeReplacements != nullptr ||
+         (!replacementInstance->prims.empty() && replacementInstance->prims.size() != submeshes.size()))) {
+      replacementInstance->clear();
+    }
+
+    const uint32_t currentFrameId = m_device->getCurrentFrameId();
+    const XXH64_hash_t inputsHash = externalPreserveEnabled
+      ? computeExternalDrawInputsHash(state, submeshes, descriptionHash)
+      : kEmptyHash;
+
     // An external draw that has not drifted since its last full submission reuses the instances it produced
     // instead of re-deriving their draw state, as submitDrawState does for D3D9 draws.
-    // The conditions mirror submitDrawState's, minus those that cannot arise here (no legacy material to hash,
-    // no terrain cascades, no ray-portal conversion). It is single-submesh only: preserveReplacementInstance
-    // refreshes one BlasEntry::input from one SceneDraw, which is wrong for several prims. A frontend-resolved draw always
-    // takes the full path, because the preserve path would replace its own cull mode with the API's.
-    RtInstance* firstPrim = (replacementInstance->prims.size() == 1)
-      ? replacementInstance->prims[0].getInstance() : nullptr;
-
-    const bool externalPreserveEligible =
-        RtxOptions::enableExternalPreservePath() &&
-        RtxOptions::enablePreservePath() &&
-        pReplacements == nullptr &&
-        !state.frontendResolved &&
+    // The transient lane keeps plain DrawInstance draws itself. This path is for the draws it declines, above all those
+    // with a mesh replacement, and for retained draws.
+    bool externalPreserveEligible =
+        externalPreserveEnabled &&
         !state.forceFullUpdate &&
-        submeshes.size() == 1 &&
-        firstPrim != nullptr &&
-        firstPrim->getBlas() != nullptr &&
-        // A retained draw's identity ignores its transform, so the L1 lookup above
-        // clears the drift flags even when the instance moved. Check the transform.
-        (state.retainedHandle == 0 || firstPrim->surface.objectToWorld == xform) &&
-        replacementInstance->dirtyFlags.isClear() &&
-        !RtxOptionManager::isDrawcallTranslationInvalid() &&
         !state.optionalParticleDesc.has_value() &&
+        // A second submission of the same draw this frame is merged into the instance by the full path.
+        replacementInstance->frameLastSeen != currentFrameId &&
+        replacementInstance->dirtyFlags.isClear() &&
+        // The L1 lookup clears the drift flags without looking at these inputs, which the identity does not hold.
+        replacementInstance->externalInputsHash == inputsHash &&
+        !RtxOptionManager::isDrawcallTranslationInvalid() &&
         m_device->getCommon()->getTextureManager().getTextureCacheGeneration() ==
             m_textureCacheGenerationValidForPreserve;
+
+    RtInstance* firstPrim = nullptr;
+    if (externalPreserveEligible) {
+      if (pReplacements != nullptr) {
+        externalPreserveEligible = replacementInstance->activeReplacements == pReplacements &&
+          canKeepReplacementMeshes(*replacementInstance, *pReplacements, currentFrameId);
+      } else {
+        // Single-submesh only: preserveReplacementInstance refreshes one BlasEntry::input from one SceneDraw.
+        firstPrim = (submeshes.size() == 1 && replacementInstance->prims.size() == 1)
+          ? replacementInstance->prims[0].getInstance() : nullptr;
+        externalPreserveEligible = canKeepInstance(firstPrim, currentFrameId) &&
+          (state.retainedHandle == 0 || firstPrim->surface.objectToWorld == xform) &&
+          // The full path creates the light of a converted draw every frame.
+          !RtxOptions::shouldConvertToLight(firstPrim->getBlas()->input.getMaterialData().getHash());
+      }
+    }
+
+    // Read after prepareExternalDrawCall, which moves the host's list into the transforms.
+    const DrawCallTransforms& stateTransforms = state.drawCall.getTransformData();
+    const bool hostInstancedReplacement = pReplacements != nullptr && !retainedOwnMap && stateTransforms.instancesFromHost &&
+      stateTransforms.instancesToObject != nullptr && !stateTransforms.instancesToObject->empty();
 
     // Dynamic-feature bits are cleared only when entering the dynamic path; a preserved
     // draw has not run processDrawCallState and must keep whatever the last full
     // submission left set.
     if (!externalPreserveEligible) {
       replacementInstance->dirtyFlags.clr(ReplacementInstance::kDynamicFeatureMask);
+    }
+
+    if (externalPreserveEligible && pReplacements != nullptr) {
+      // The bounds of the original geometry are read from the draw.
+      state.drawCall.overrideGeometryData(
+        std::shared_ptr<const RasterGeometry>(submeshesRef, &submeshes[0]));
+      preserveReplacementInstance(ctx, state.drawCall, pReplacements, replacementInstance, true);
+      markExternalDrawSeen(*replacementInstance, state.drawCall, currentFrameId, hostInstancedReplacement);
+      reportExternalPreserveOutcome(true);
+      return;
     }
 
     if (externalPreserveEligible) {
@@ -4327,13 +5232,16 @@ namespace dxvk {
 
       preserveReplacementInstance(ctx, state.drawCall, nullptr, replacementInstance);
 
-      replacementInstance->frameLastSeen = m_device->getCurrentFrameId();
+      replacementInstance->frameLastSeen = currentFrameId;
 
       reportExternalPreserveOutcome(true);
       return;
     }
 
     reportExternalPreserveOutcome(false);
+
+    // Any RtxOption read inside the full update should force another one when changed, as soon as draws are kept.
+    RTX_OPTION_INVALIDATION_SCOPE(externalPreserveEnabled ? uint32_t(RtxOptionFlags::InvalidatesDrawcallTranslation) : 0u);
 
     if (pReplacements) {
       // Copy the SceneDraw so we don't mutate the caller's state. Point geometryData
@@ -4355,15 +5263,15 @@ namespace dxvk {
           fork_hooks::externalDrawMaterialReplacement(*m_pReplacer, ownMaterial);
         renderMaterialData = *ownMaterial;
       }
-      drawReplacements(ctx, &replacementDrawCall, pReplacements, renderMaterialData, replacementInstance);
-      // drawReplacements does not mark the replacement instance seen, so a second
-      // replaced draw of the same mesh this frame could take it over through the tracker's nearest-neighbour match
-      // (two retained instances fighting over one, both invisible), and the unseen-instance GC recreates it every
-      // few frames. Marked seen here for retained draws (in their own spatial map, see above). For per-frame draws,
-      // the instance is not marked: marking a GPU-instanced one seen piles up point-instancer batches.
-      if (retainedOwnMap) {
-        replacementInstance->frameLastSeen = m_device->getCurrentFrameId();
+      if (replacementInstance->activeReplacements != pReplacements) {
+        replacementInstance->setup({}, pReplacements->replacements.size(), pReplacements);
       }
+      drawReplacements(ctx, &replacementDrawCall, pReplacements, renderMaterialData, replacementInstance);
+
+      // Unmarked, the instance would be collected with all its prims before this frame's TLAS build, and a second
+      // replaced draw of the same mesh this frame could take it over through the tracker's nearest-neighbour match.
+      markExternalDrawSeen(*replacementInstance, replacementDrawCall, currentFrameId, hostInstancedReplacement);
+      replacementInstance->externalInputsHash = inputsHash;
       return;
     }
 
@@ -4398,7 +5306,8 @@ namespace dxvk {
       geometryBBox.unionWith(submeshes[i].boundingBox);
     }
 
-    replacementInstance->frameLastSeen = m_device->getCurrentFrameId();
+    markExternalDrawSeen(*replacementInstance, state.drawCall, currentFrameId, false);
+    replacementInstance->externalInputsHash = inputsHash;
 
     if (geometryBBox.isValid()) {
       replacementInstance->geometryBoundingBox = geometryBBox;
@@ -4455,6 +5364,16 @@ namespace dxvk {
 
   void SceneManager::requestVramCompaction() {
     m_forceFreeUnusedDxvkAllocatorChunks.store(true);
+  }
+
+  void SceneManager::requestClear() {
+    m_clearRequested.store(true);
+  }
+
+  void SceneManager::clearIfRequested(const Rc<DxvkContext>& ctx) {
+    if (ifTrue_andThenSetFalse(m_clearRequested)) {
+      clear(ctx, /* needWfi = */ ctx != nullptr);
+    }
   }
 
   void SceneManager::manageTextureVram() {
@@ -4641,6 +5560,7 @@ namespace dxvk {
       " | merged BLAS: rebuilt ", bs.bucketsBuilt, ", refit ", bs.bucketsRefit, ", unchanged-skip ", bs.bucketsBuildSkipped,
       " (", bs.bucketPrimsBuilt / f, " prims/frame), cap splits ", bs.bucketsSplitByCap, ", cluster pulls ", bs.clusterPulls, ", young folds ", bs.clusterFolds, ", OMM-BLAS refits avoided ", bs.ommBlasRefitsAvoided,
       " | per-geometry BLAS: built ", bs.dynamicBuilt, ", refit ", bs.dynamicRefit, ", refit-limit rebuilds ", bs.refitLimitRebuilds,
+      ", micromap rebuilds ", bs.micromapRebuilds, ", particle rebuilds ", bs.particleRebuilds, " (of both, ", bs.spareReuses, " into a spare)",
       "; promoted to own BLAS: moved ", bs.promotedMoved, ", hidden/shown ", bs.promotedToggled, ", chronically dirty ", bs.promotedChronic,
       ", mover backoffs ", bs.moverBackoffs,
       " | TLAS: built ", bs.tlasBuilt, " (refit ", bs.tlasRefit, "), skipped ", bs.tlasSkipped,
@@ -4648,6 +5568,18 @@ namespace dxvk {
       " -> ", mib(bs.compactedBytesAfter), "), not worth ", bs.compactionNotWorth, ", discarded ", bs.compactionDiscarded,
       " | surface upload ", mib(bs.surfaceBytesUploaded), " of ", mib(bs.surfaceBytesTotal),
       " | instance upload ", mib(bs.instanceBytesUploaded), " of ", mib(bs.instanceBytesTotal)));
+
+    // Merged-bucket work caused by skinned geometry, and the in-place refits of rtx.refitMergedBucketsInPlace.
+    Logger::info(str::format(
+      "[AccelSkinned] over ", bs.frames, " frames | merged buckets holding skinned geometry: rebuilt ", bs.skinnedBucketsBuilt,
+      ", refit ", bs.skinnedBucketsRefit, " (in place ", bs.skinnedBucketsRefitInPlace, "), unchanged-skip ", bs.skinnedBucketsSkipped,
+      ", keyed static ", bs.skinnedInStaticBuckets,
+      " | skinned instances placed in merged buckets ", bs.skinnedMergedRouted, ", small skinned instances on their own BLAS ",
+      bs.smallSkinnedOwnBlas,
+      " | all merged buckets: refit in place ", bs.bucketsRefitInPlace, " of ", bs.bucketsRefit, " refits, refit-limit rebuilds ",
+      bs.bucketRefitLimitRebuilds,
+      " | refit in place ", RtxOptions::refitMergedBucketsInPlace() ? "on" : "off", ", rebuild after ",
+      RtxOptions::maxBlasRefitsBeforeRebuild(), " refits"));
 
     if (RtxOptions::accelDirtyLogTopN() != 0) {
       m_accelManager.logDirtyAttribution(RtxOptions::accelDirtyLogTopN(), bs.frames, m_instanceManager.getInstanceTable());

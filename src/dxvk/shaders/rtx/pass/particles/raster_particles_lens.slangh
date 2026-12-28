@@ -1,0 +1,71 @@
+#pragma once
+
+// A water drop as a lens (documentation/RasterParticles.md, Drops as lenses). Needs the draw bindings.
+
+#include "rtx/pass/particles/raster_particles_draw.h"
+#include "rtx/utility/color.slangh"
+
+static const float kWaterIor = 1.333f;
+
+// Returns the light the drop bends toward the camera at one place, pre-exposed. place: where that is on the drop's disc,
+// inside the unit circle.
+vec3 rasterParticleLensTap(RasterParticleVertex input, vec3 view, vec3 up, vec2 place)
+{
+  // A ray that meets a ball off its middle is bent toward the axis on the way in and on the way out, so the scene behind it
+  // shows upside down and mirrored, and from far to the sides near the rim.
+  const float offCentre = length(place);
+  const float bend = 2.0f * (asin(offCentre) - asin(offCentre / kWaterIor));
+  const vec3 outward = offCentre > 1.0e-4f ? (input.lensRight.xyz * place.x + up * place.y) / offCentre : vec3(0.0f);
+  const vec3 direction = view * cos(bend) - outward * sin(bend);
+
+  // Where the camera sees that direction: what is behind a drop is far away against its distance from the camera.
+  const vec4 clip = mul(cb.camera.viewToProjection, mul(cb.camera.worldToView, vec4(direction, 0.0f)));
+  if (clip.w <= 1.0e-4f)
+  {
+    return input.lensLight;
+  }
+  const vec2 uv = vec2(clip.x, -clip.y) / clip.w * 0.5f + 0.5f;
+  // Past the screen's edge its last pixels go on for a while and fade into the stand-in light.
+  const vec2 outside = max(-uv, uv - 1.0f);
+  const float seen = 1.0f - smoothstep(0.0f, 0.3f, max(outside.x, outside.y));
+  // What the two surfaces let through. The rest they reflect, which makes the rim take the stand-in light.
+  const float grazing = 1.0f - sqrt(max(0.0f, 1.0f - offCentre * offCentre));
+  const float through = 0.98f * (1.0f - pow(grazing, 5.0f));
+  const vec3 scene = input.lensTint * Surroundings.SampleLevel(saturate(uv), 0).rgb;
+  // The stand-in light is no brighter than twice the picture where the ray left it: the sky and fog it is made of can be
+  // brighter than what the camera sees there.
+  const float limit = 2.0f * calcBt709Luminance(scene);
+  const vec3 standIn = input.lensLight * min(1.0f, limit / max(calcBt709Luminance(input.lensLight), 1.0e-6f));
+  return lerp(standIn, scene, seen * through * through);
+}
+
+// Returns the light of the lens over a pixel. pixelSize: the pixel's size on the billboard (corner).
+vec3 rasterParticleLens(RasterParticleVertex input, vec2 pixelSize)
+{
+  const vec3 view = normalize(input.fromCamera);
+  const vec3 up = normalize(cross(input.lensRight.xyz, view)) * input.lensRight.w;
+  const bool streak = (input.shape.x & 0xffu) == RASTER_PARTICLES_FACING_VELOCITY;
+  const float start = float((input.shape.x >> 8) & 0xffu) * (1.0f / 256.0f);
+
+  const uint kTaps = 6;
+  vec3 sum = vec3(0.0f);
+  for (uint i = 0; i < kTaps; ++i)
+  {
+    // Spread over the pixel, so a drop a pixel wide shows the mean of all it bends into it.
+    const float across = (float(i) + 0.5f) / float(kTaps) - 0.5f;
+    const float other = frac(start + float(i) * 0.618034f);
+    vec2 place = vec2(clamp(input.corner.x + across * pixelSize.x, -0.98f, 0.98f), 0.0f);
+    if (streak)
+    {
+      // While the frame was exposed the whole drop fell past this pixel, so it shows every height of the drop.
+      place.y = (2.0f * other - 1.0f) * 0.98f * sqrt(max(0.0f, 1.0f - place.x * place.x));
+    }
+    else
+    {
+      place.y = input.corner.y + (other - 0.5f) * pixelSize.y;
+      place *= min(1.0f, 0.98f / max(length(place), 1.0e-4f));
+    }
+    sum += rasterParticleLensTap(input, view, up, place);
+  }
+  return sum * (1.0f / float(kTaps));
+}

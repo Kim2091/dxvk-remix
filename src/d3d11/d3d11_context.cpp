@@ -7,6 +7,7 @@
 #include "d3d11_video.h"
 
 #include "../dxbc/dxbc_util.h"
+#include "../util/com/com_query_log.h"
 
 namespace dxvk {
   
@@ -65,8 +66,7 @@ namespace dxvk {
       return S_OK;
     }
   
-    Logger::warn("D3D11DeviceContext::QueryInterface: Unknown interface query");
-    Logger::warn(str::format(riid));
+    logUnknownInterfaceQuery("D3D11DeviceContext::QueryInterface", riid);
     return E_NOINTERFACE;
   }
   
@@ -467,6 +467,7 @@ namespace dxvk {
       cDstSlice = buf->GetBufferSlice(DstAlignedByteOffset),
       cSrcSlice = std::move(counterSlice)
     ] (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
       ctx->copyBuffer(
         cDstSlice.buffer(),
         cDstSlice.offset(),
@@ -546,6 +547,7 @@ namespace dxvk {
       cClearValue = color,
       cImageView  = std::move(view)
     ] (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
       ctx->clearRenderTarget(
         cImageView,
         VK_IMAGE_ASPECT_COLOR_BIT,
@@ -604,6 +606,7 @@ namespace dxvk {
           cClearValue = Values[0],
           cDstSlice   = bufferView->slice()
         ] (DxvkContext* ctx) {
+          const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
           ctx->clearBuffer(
             cDstSlice.buffer(),
             cDstSlice.offset(),
@@ -624,6 +627,7 @@ namespace dxvk {
           cClearValue = clearValue,
           cDstView    = bufferView
         ] (DxvkContext* ctx) {
+          const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
           ctx->clearBufferView(
             cDstView, 0,
             cDstView->elementCount(),
@@ -646,6 +650,7 @@ namespace dxvk {
         cClearValue = clearValue,
         cDstView    = imageView
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         ctx->clearImageView(cDstView,
           VkOffset3D { 0, 0, 0 },
           cDstView->mipLevelExtent(0),
@@ -687,6 +692,7 @@ namespace dxvk {
         cClearValue = clearValue,
         cDstView    = std::move(bufView)
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         ctx->clearBufferView(
           cDstView, 0,
           cDstView->elementCount(),
@@ -697,6 +703,7 @@ namespace dxvk {
         cClearValue = clearValue,
         cDstView    = std::move(imgView)
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         ctx->clearImageView(cDstView,
           VkOffset3D { 0, 0, 0 },
           cDstView->mipLevelExtent(0),
@@ -743,6 +750,7 @@ namespace dxvk {
       cAspectMask = aspectMask,
       cImageView  = dsv->GetImageView()
     ] (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
       ctx->clearRenderTarget(
         cImageView,
         cAspectMask,
@@ -837,6 +845,7 @@ namespace dxvk {
           cRangeLength  = length,
           cClearValue   = clearValue
         ] (DxvkContext* ctx) {
+          const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
           ctx->clearBufferView(
             cBufferView,
             cRangeOffset,
@@ -863,6 +872,7 @@ namespace dxvk {
           cClearAspect  = clearAspect,
           cClearValue   = clearValue
         ] (DxvkContext* ctx) {
+          const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
           const VkImageUsageFlags rtUsage =
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -903,6 +913,7 @@ namespace dxvk {
 
     EmitCs([cDstImageView = view->GetImageView()]
     (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
       ctx->generateMipmaps(cDstImageView, VK_FILTER_LINEAR);
     });
   }
@@ -1047,6 +1058,7 @@ namespace dxvk {
         cDstLayers = dstSubresourceLayers,
         cSrcLayers = srcSubresourceLayers
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         ctx->copyImage(
           cDstImage, cDstLayers, VkOffset3D { 0, 0, 0 },
           cSrcImage, cSrcLayers, VkOffset3D { 0, 0, 0 },
@@ -1063,6 +1075,7 @@ namespace dxvk {
         cSrcSubres = srcSubresourceLayers,
         cFormat    = format
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         VkImageResolve region;
         region.srcSubresource = cSrcSubres;
         region.srcOffset      = VkOffset3D { 0, 0, 0 };
@@ -1240,6 +1253,7 @@ namespace dxvk {
     D3D10DeviceLock lock = LockContext();
     
     EmitCs([=] (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCompute);
       ctx->dispatch(
         ThreadGroupCountX,
         ThreadGroupCountY,
@@ -1259,6 +1273,7 @@ namespace dxvk {
 
     EmitCs([cOffset = AlignedByteOffsetForArgs]
     (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCompute);
       ctx->dispatchIndirect(cOffset);
     });
   }
@@ -3105,6 +3120,7 @@ namespace dxvk {
       cAttachments = std::move(attachments)
     ] (DxvkContext* ctx) {
       ctx->bindRenderTargets(cAttachments);
+      ctx->setGpuWorkFromTargets();
     });
   }
   
@@ -3171,6 +3187,7 @@ namespace dxvk {
       cBufferSlice  = bufferSlice,
       cCounterSlice = counterSlice
     ] (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
       if (cCounterSlice.defined() && cOffset != ~0u) {
         ctx->updateBuffer(
           cCounterSlice.buffer(),
@@ -3236,6 +3253,7 @@ namespace dxvk {
       cCounterSlice = pUav != nullptr ? pUav->GetCounterSlice() : DxvkBufferSlice(),
       cCounterValue = Counter
     ] (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
       if (cCounterSlice.defined() && cCounterValue != ~0u) {
         ctx->updateBuffer(
           cCounterSlice.buffer(),
@@ -3270,6 +3288,7 @@ namespace dxvk {
       cDstBuffer = pDstBuffer->GetBufferSlice(DstOffset, ByteCount),
       cSrcBuffer = pSrcBuffer->GetBufferSlice(SrcOffset, ByteCount)
     ] (DxvkContext* ctx) {
+      const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
       if (cDstBuffer.buffer() != cSrcBuffer.buffer()) {
         ctx->copyBuffer(
           cDstBuffer.buffer(),
@@ -3402,6 +3421,7 @@ namespace dxvk {
         cSrcOffset = SrcOffset,
         cExtent    = SrcExtent
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         // CopyResource can only copy between different images, and
         // CopySubresourceRegion can only copy data from one single
         // subresource at a time, so this check is safe.
@@ -3465,6 +3485,7 @@ namespace dxvk {
               cSrcExtent  = srcMipExtent,
               cSrcFormat  = pSrcTexture->GetPackedFormat()
             ] (DxvkContext* ctx) {
+              const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
               if (cDstLayers.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
                 ctx->copyBufferToImage(cDstImage, cDstLayers, cDstOffset, cDstExtent,
                   cSrcBuffer, cSrcOffset, cSrcLayout.RowPitch, cSrcLayout.DepthPitch);
@@ -3494,6 +3515,7 @@ namespace dxvk {
               cDstExtent  = dstMipExtent,
               cDstFormat  = pDstTexture->GetPackedFormat()
             ] (DxvkContext* ctx) {
+              const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
               if (cSrcLayers.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
                 ctx->copyImageToBuffer(cDstBuffer, cDstOffset, cDstLayout.RowPitch,
                   cDstLayout.DepthPitch, cSrcImage, cSrcLayers, cSrcOffset, cSrcExtent);
@@ -3539,6 +3561,7 @@ namespace dxvk {
               cDstSize   = util::computeBlockCount(dstMipExtent, dstBlockSize),
               cExtent    = util::computeBlockCount(blockCount, planeBlockSize)
             ] (DxvkContext* ctx) {
+              const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
               ctx->copyPackedBufferImage(
                 cDstBuffer, cDstStart, cDstOffset, cDstSize,
                 cSrcBuffer, cSrcStart, cSrcOffset, cSrcSize,
@@ -3609,6 +3632,7 @@ namespace dxvk {
         cDataBuffer   = std::move(dataSlice),
         cBufferSlice  = std::move(bufferSlice)
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         ctx->updateBuffer(
           cBufferSlice.buffer(),
           cBufferSlice.offset(),
@@ -3625,6 +3649,7 @@ namespace dxvk {
         cStagingSlice = std::move(stagingSlice),
         cBufferSlice  = std::move(bufferSlice)
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         ctx->copyBuffer(
           cBufferSlice.buffer(),
           cBufferSlice.offset(),
@@ -3716,6 +3741,7 @@ namespace dxvk {
         cStagingSlice     = std::move(StagingBuffer),
         cPackedFormat     = pDstTexture->GetPackedFormat()
       ] (DxvkContext* ctx) {
+        const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
         if (cDstLayers.aspectMask != (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
           ctx->copyBufferToImage(cDstImage,
             cDstLayers, cDstOffset, cDstExtent,
@@ -3776,6 +3802,7 @@ namespace dxvk {
           cSrcStart       = StagingBuffer.offset() + srcPlaneOffset,
           cPixelSize      = elementSize
         ] (DxvkContext* ctx) {
+          const DxvkGpuWorkScope work(*ctx, perf::GpuWork::GameCopies);
           ctx->copyPackedBufferImage(
             cDstBuffer, cDstStart, cDstOffset, cDstSize,
             cSrcBuffer, cSrcStart, VkOffset3D(), cDstExtent,

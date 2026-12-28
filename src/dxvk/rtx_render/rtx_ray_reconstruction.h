@@ -73,7 +73,16 @@ namespace dxvk {
     RTX_OPTION("rtx.rayreconstruction", bool, useSpecularHitDistance, true, "Use specular hit distance to reduce ghosting.\n");
     RTX_OPTION("rtx.rayreconstruction", bool, preserveSettingsInNativeMode, false, "Preserve settings when switched to native mode, otherwise the default preset will be applied.\n");
     RTX_OPTION("rtx.rayreconstruction", bool, combineSpecularAlbedo, true, "Combine primary and secondary specular albedo to improve DLSS-RR reflection quality.\n");
+    RTX_OPTION("rtx.rayreconstruction", bool, skyGuides, false,
+               "Gives pixels without a surface the guide values NVIDIA recommends for sky: a diffuse albedo of 0.5 and an infinite reflection distance, instead of 0 for both.");
+    RTX_OPTION_ARGS("rtx.rayreconstruction", float, albedoGuideFloor, 0.0f,
+               "The least diffuse albedo that DLSS Ray Reconstruction is told a surface has. It takes surfaces without any (burnt wood, a black effect surface "
+               "that only glows) for brightly lit ones and shows them white. Only the guide changes, not the light on the surface. 0 = off, 0.02 is a dark soot.",
+               args.minValue = 0.0f; args.maxValue = 1.0f);
     RTX_OPTION("rtx.rayreconstruction", bool, enableDetailEnhancement, true, "Enable detail enhancement filter to enhance normal map details.\n");
+    RTX_OPTION("rtx.rayreconstruction", bool, smoothPreExposureSteps, true,
+               "Keeps DLSS Ray Reconstruction's input at a steady brightness scale when the pre-exposure steps, and only moves it, slowly, when it is more than 6 stops away. "
+               "Without it, each step looks like all light changing at once, and the image darkens and blurs for about a second. The final brightness is the same.\n");
     RTX_OPTION("rtx.rayreconstruction", bool, demodulateRoughness, true, "Demodulate roughness to enhance roughness details.\n");
     RTX_OPTION("rtx.rayreconstruction", float, upscalerRoughnessDemodulationOffset, 1.5f, "Strength of upscaler roughness demodulation. Only used by DLSS-RR.");
     RTX_OPTION("rtx.rayreconstruction", float, upscalerRoughnessDemodulationMultiplier, 0.15f, "Multiplier of upscaler roughness demodulation to suppress noise. Only used by DLSS-RR.");
@@ -99,10 +108,13 @@ namespace dxvk {
 
   private:
     void initializeRayReconstruction(Rc<DxvkContext> pRenderContext);
+    // This frame's multiplier on the pre-exposed input (1 outside of the frames after a pre-exposure step).
+    float updateInputScale(bool resetHistory);
 
     bool                        m_biasCurrentColorEnabled = true;
     RayReconstructionPreset     m_prevPreset;
     bool                        m_cnnPresetWarningLogged = false;
+    float                       m_inputScaleStops = 0.0f;  // log2 of the input's scale over P
 
     Rc<DxvkBuffer> m_constants;
     std::unique_ptr<NGXRayReconstructionContext> m_rayReconstructionContext;

@@ -87,6 +87,10 @@ initialiazation, resource registration (meshes, materials, lights), and submitti
 
     * If a target app is not compatible with a given Remix Renderer binaries, initialization will return `REMIXAPI_ERROR_CODE_INCOMPATIBLE_VERSION` error code.
 
+    * Initialization writes only the part of `remixapi_Interface` that the target app's version knows.
+
+    * The version in `remixapi_InitializeLibraryInfo` is process-global, so the most recent initialization wins.
+
     </details>
 
     <br>
@@ -125,7 +129,7 @@ Light:
     * `remixapi_LightInfoDistantEXT` -- distant (sun)
     * `remixapi_LightInfoDomeEXT` - dome (sky)
 * `.hash` should be a unique ID, it is used to identify the light source between the current and previous frame for a more stable denoising / light sampling
-* A created light stays in the scene every frame until `remixapi_Interface::DestroyLight`. To change its parameters, call `remixapi_Interface::UpdateLightDefinition` with the same handle. Do not destroy and re-create the same `.hash` in one frame: the destroy is applied at the end of the frame, after the create.
+* A created light stays in the scene every frame until `remixapi_Interface::DestroyLight`. To change its parameters, call `remixapi_Interface::UpdateLightDefinition` with the same handle. Creating a light again with the same `.hash` in the frame that destroyed it also works: it replaces the light.
 
 ---
 
@@ -177,9 +181,15 @@ to turn on/off the fallback light programmatically.
 
 Remix API is designed to be extensible and backward compatible.
 
-To add new struct types, add a type and corresponding entry to `remixapi_StructType` enum. Then follow the instructions in `src/dxvk/rtx_render/rtx_remix_specialization.inl`. Add handling code to the `src/dxvk/rtx_render/rtx_remix_api.cpp` to tie the API with an internal implementation. If a change is not compatible with previous versions, increase `REMIXAPI_VERSION_MAJOR`; or other macros, according to versioning.
+To add new struct types, add a type and corresponding entry to `remixapi_StructType` enum. Then follow the instructions in `src/dxvk/rtx_render/rtx_remix_specialization.inl`. Add handling code to the `src/dxvk/rtx_render/rtx_remix_api.cpp` to tie the API with an internal implementation.
 
-If adding a function, append the entry to `remixapi_Interface`, but specififcally at the end of that struct, to preserve the compatibility with previous versions.
+Every change to `public/include/remix/remix_c.h` follows these rules:
+* An addition (an interface pointer, struct field, sType, enum value or flag bit) bumps `REMIXAPI_VERSION_MINOR`. The 1.x check does not compare the patch version.
+* Interface pointers and struct fields are only appended, at the end of `remixapi_Interface` or of their struct. A zero-initialized new field must leave behavior unchanged.
+* An appended interface pointer also adds a branch to `remixapi_version::clientInterfaceSize` in `src/util/util_remix_api_version.h`.
+* The change gets an entry in [RemixApiChangelog.md](RemixApiChangelog.md).
+
+A change that cannot follow these rules is not compatible with previous versions. It increases `REMIXAPI_VERSION_MAJOR`.
 
 
 

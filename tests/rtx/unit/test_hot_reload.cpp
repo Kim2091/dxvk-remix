@@ -37,7 +37,9 @@
 #include <pxr/usd/usd/stage.h>
 #include <pxr/usd/usd/notice.h>
 #include <pxr/usd/usd/attribute.h>
+#include <pxr/usd/sdf/layer.h>
 #include <pxr/usd/sdf/path.h>
+#include <pxr/usd/sdf/primSpec.h>
 #include <pxr/usd/sdf/types.h>
 #include <pxr/base/tf/weakBase.h>
 #include <pxr/base/tf/notice.h>
@@ -211,6 +213,89 @@ static void testOrphanSweepOnPureDeletionReload() {
   }
 
   Logger::info("testOrphanSweepOnPureDeletionReload passed");
+}
+
+// rtx.usd.loadMeshesOnDemand: an unread bucket is exchanged once its geometry is there, and whoever draws the old
+// one has to notice.
+static void testUnreadMeshIsExchanged() {
+  AssetReplacements live;
+  constexpr XXH64_hash_t kMesh = 0x2222;
+
+  auto unread = std::make_shared<ReplacementBucket>();
+  unread->unreadPrim = "/RootNode/meshes/mesh_2222";
+  live.setMesh(kMesh, std::shared_ptr<ReplacementBucket>(unread));
+  if (!hasMeshBucket(live, kMesh) || live.isMeshRead(kMesh)) {
+    throw DxvkError("an unread mesh must be known, but not count as read");
+  }
+
+  auto read = std::make_shared<ReplacementBucket>();
+  if (live.exchangeMesh(kMesh, read.get(), read) || unread->stale.load()) {
+    throw DxvkError("a bucket the table does not hold must not be exchanged");
+  }
+  if (!live.exchangeMesh(kMesh, unread.get(), read) || !unread->stale.load() || !live.isMeshRead(kMesh)) {
+    throw DxvkError("the read bucket must take the place of the unread one and mark it stale");
+  }
+
+  // The replacement could not be read.
+  if (!live.exchangeMesh(kMesh, read.get(), nullptr) || !read->stale.load() || hasMeshBucket(live, kMesh)) {
+    throw DxvkError("an exchange with nothing must take the replacement away");
+  }
+
+  Logger::info("testUnreadMeshIsExchanged passed");
+}
+
+// An edit of a material that is named after a hash must reach the unread mesh that brings it along.
+static void testCollectMeshesUsingMaterialsFindsUnreadMeshes() {
+  AssetReplacements live;
+  auto unread = std::make_shared<ReplacementBucket>();
+  unread->unreadPrim = "/RootNode/meshes/mesh_3333";
+  unread->unreadMaterials = { 0xAAAA };
+  live.setMesh(0x3333, std::move(unread));
+
+  std::unordered_set<XXH64_hash_t> meshes;
+  live.collectMeshesUsingMaterials({ 0xBBBB }, meshes);
+  if (!meshes.empty()) {
+    throw DxvkError("an unread mesh must not be dirtied by a material it does not use");
+  }
+  live.collectMeshesUsingMaterials({ 0xAAAA }, meshes);
+  if (meshes.count(0x3333) == 0) {
+    throw DxvkError("an unread mesh must be dirtied by its material");
+  }
+
+  Logger::info("testCollectMeshesUsingMaterialsFindsUnreadMeshes passed");
+}
+
+// Geometry of a replaced bucket is out of date even while a draw still holds that bucket. A mesh that is read on
+// demand after the reload must not find it.
+static void testReplacedGeometryIsSweptWhileInUse() {
+  AssetReplacements live, scratch;
+  constexpr XXH64_hash_t kMesh = 0x4444;
+  constexpr XXH64_hash_t kKeptMesh = 0x5555;
+
+  const auto addMesh = [&live](XXH64_hash_t mesh, XXH64_hash_t geometryHash) {
+    std::vector<AssetReplacement> replacements;
+    replacements.emplace_back("/mesh");
+    replacements.back().geometry = live.storeGeometry(geometryHash, MeshReplacement{});
+    live.set<AssetReplacement::eMesh>(mesh, std::move(replacements));
+  };
+  addMesh(kMesh, 0xF001);
+  addMesh(kKeptMesh, 0xF002);
+  const std::shared_ptr<const ReplacementBucket> drawn = live.get<AssetReplacement::eMesh>(kMesh);
+
+  setMeshBucket(scratch, kMesh);
+  AssetChanges info;
+  info.dirtyMeshHashes = { kMesh };
+  live.mergeFrom(std::move(scratch), info);
+
+  std::shared_ptr<MeshReplacement> out;
+  if (live.getGeometry(0xF001, out)) {
+    throw DxvkError("geometry of a replaced bucket must be swept, even while a draw holds the bucket");
+  }
+  if (!live.getGeometry(0xF002, out)) {
+    throw DxvkError("geometry of an unchanged mesh must stay");
+  }
+
+  Logger::info("testReplacedGeometryIsSweptWhileInUse passed");
 }
 
 // Simulates modify+undo: two hot-reloads where a standalone material was never
@@ -894,6 +979,41 @@ static void testBareRootNodeResyncTriggersFullRebuild() {
   Logger::info("testBareRootNodeResyncTriggersFullRebuild passed");
 }
 
+// ─── Test: a resync of "/" (e.g. a sublayer added or removed) forces a full rebuild ──
+// The absolute root's GetPrimPath() is empty, so this case must be tested on the path itself.
+static void testAbsoluteRootResyncTriggersFullRebuild() {
+  auto stage = pxr::UsdStage::CreateInMemory("test.usda");
+  stage->DefinePrim(pxr::SdfPath("/RootNode/meshes/mesh_DEADBEEF01234567"));
+
+  ChangeCapture cap;
+  pxr::TfNotice::Register(pxr::TfWeakPtr<ChangeCapture>(&cap),
+                           &ChangeCapture::OnObjectsChanged, stage);
+  cap.reset();
+
+  classifyChangedPath(pxr::SdfPath::AbsoluteRootPath(), /*isResync=*/true, stage, cap.replacements,
+                      cap.dirtyMeshHashes, cap.dirtyMatHashes, cap.dirtyLightHashes,
+                      cap.rebuildAllMeshes, cap.rebuildAllMats, cap.rebuildAllLights);
+
+  if (!(cap.rebuildAllMeshes && cap.rebuildAllMats && cap.rebuildAllLights)) {
+    throw DxvkError("a resync of \"/\" should force a full rebuild of all sections");
+  }
+
+  // The same through USD: a sublayer is added.
+  cap.reset();
+  pxr::SdfLayerRefPtr sublayer = pxr::SdfLayer::CreateAnonymous("sublayer.usda");
+  // USD treats adding an empty sublayer as an insignificant change and resyncs nothing, so the sublayer has a prim.
+  pxr::SdfCreatePrimInLayer(sublayer, pxr::SdfPath("/RootNode/meshes/mesh_0123456789ABCDEF"));
+  stage->GetRootLayer()->InsertSubLayerPath(sublayer->GetIdentifier());
+
+  // USD may resync "/" or only the prims the sublayer adds. Either one must rebuild the new mesh.
+  const bool fullRebuild = cap.rebuildAllMeshes && cap.rebuildAllMats && cap.rebuildAllLights;
+  if (!fullRebuild && cap.dirtyMeshHashes.count(0x0123456789ABCDEFull) == 0) {
+    throw DxvkError("adding a sublayer should rebuild the meshes it adds");
+  }
+
+  Logger::info("testAbsoluteRootResyncTriggersFullRebuild passed");
+}
+
 // ─── Test: a resync entirely outside /RootNode is ignored, not a full rebuild ─
 static void testUnrelatedResyncOutsideRootNodeIsIgnored() {
   auto stage = pxr::UsdStage::CreateInMemory("test.usda");
@@ -1217,6 +1337,9 @@ int main() {
     dxvk::testStandaloneMatSurvivesHotReload();
     dxvk::testDeletedMatErasedFromCache();
     dxvk::testOrphanSweepOnPureDeletionReload();
+    dxvk::testUnreadMeshIsExchanged();
+    dxvk::testCollectMeshesUsingMaterialsFindsUnreadMeshes();
+    dxvk::testReplacedGeometryIsSweptWhileInUse();
     dxvk::testModifyUndoCyclePreservesStandaloneMat();
     dxvk::testSeedMaterialsFromReusesUnchangedMaterial();
     dxvk::testSeedMaterialsFromExcludesDirtyHashes();
@@ -1241,6 +1364,7 @@ int main() {
     dxvk::testRootNodeResyncTriggersFullRebuild();
     dxvk::testDeleteMatPrimDirtiesHash();
     dxvk::testBareRootNodeResyncTriggersFullRebuild();
+    dxvk::testAbsoluteRootResyncTriggersFullRebuild();
     dxvk::testUnrelatedResyncOutsideRootNodeIsIgnored();
     dxvk::testPathOutsideKnownSectionsIsIgnored();
     dxvk::testUnrecognizedPrimNameIsIgnored();

@@ -20,3 +20,16 @@ These tests currently focus on the important SSE operations and math algorithms 
 2. Then change directory into `_Comp64UnitTest/` and run `meson test --verbose <test_name>`.  Leave off the test name to run all tests.
 
 Note: If the above steps don't work, check `tools/ci/gitlab/unit_test.yml` to see if the commands have changed.
+
+## Scripted Tests in a Game
+
+A script that starts a game, takes pictures or measures its speed must wait until all shaders are compiled. Until then parts of the image are missing or come from a slower stand-in, and frames wait for pipelines. A fixed waiting time does not work: the first start of a new build can take minutes, the next one takes seconds, and a new place or a changed setting can ask for more shaders later.
+
+Start the game with the environment variable `RTX_AUTOMATION_WRITE_SHADER_STATUS=1` or with `rtx.automation.writeShaderStatus = True` in `rtx.conf`. Remix then keeps one line in `rtx-remix/logs/shader-status.txt`:
+
+| Line | Meaning |
+| --- | --- |
+| `compiling 37` | 37 pipelines are queued or being compiled. The number is renewed every second. |
+| `ready` | Nothing has been left to compile for a second. |
+
+It counts the pipelines of the startup, the ones that compile in the background, the ones a changed setting asks for, the game's own, and those a frame waits for. The state can go back to `compiling` at any time, so a script reads the file before every picture and every measurement, not only once. The file is deleted when the device is destroyed. A game that crashed leaves it behind, so a script deletes it before it starts the game, and treats a missing or empty file as "not ready". The log has a `[ShaderStatus]` line for each change.

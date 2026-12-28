@@ -63,7 +63,23 @@ namespace dxvk {
       const RtLight rtLight = lightData->toRtLight();
       const XXH64_hash_t assetHash = rtLight.getInitialHash();
       const Vector3 position = rtLight.getPosition();
-      const XXH64_hash_t key = XXH64(&position, sizeof(Vector3), assetHash);
+      XXH64_hash_t key = XXH64(&position, sizeof(Vector3), assetHash);
+      if (m_shiftFrame == frame && m_entries.find(key) == m_entries.end()) {
+        // After a shift the light may round differently than its moved entry. The nearest one within 2 cm is the same light.
+        const float threshold = 0.02f * RtxOptions::getMeterToWorldUnitScale();
+        float best = threshold;
+        for (const XXH64_hash_t shiftedKey : m_shiftedKeys) {
+          const auto found = m_entries.find(shiftedKey);
+          if (found == m_entries.end() || found->second.assetHash != assetHash || found->second.frameLastSeen == frame) {
+            continue;
+          }
+          const float distance = length(found->second.position - position);
+          if (distance <= best) {
+            best = distance;
+            key = shiftedKey;
+          }
+        }
+      }
       const std::shared_ptr<const ReplacementBucket> bucket = m_scene.getAssetReplacer()->getReplacementsForLight(assetHash);
       if (bucket == nullptr) {
         // A light that had a replacement (replacement lights toggled off) loses its replacement lights first.
@@ -111,6 +127,11 @@ namespace dxvk {
         }
         if (replacementLight.relativeTransform()) {
           rtReplacement.applyTransform(transform);
+
+          // Note: The transform of a spot or directional light only has a direction, see RtLight::levelGoboUp.
+          if (light.type != frontend::FixedFunctionLight::Type::Point) {
+            rtReplacement.levelGoboUp(transform, SceneManager::getSceneUp());
+          }
         }
         if (slot < entry.lights.size() && entry.lights[slot] != nullptr) {
           lightManager.updateExternallyTrackedLight(entry.lights[slot], rtReplacement);
@@ -128,6 +149,8 @@ namespace dxvk {
         entry.lightBounds = litBounds;
       }
       entry.transform = transform;
+      entry.position = position;
+      entry.assetHash = assetHash;
       entry.frameLastSeen = frame;
       m_stats.replaced++;
     }
@@ -182,6 +205,29 @@ namespace dxvk {
       m_stats.collected++;
       it = m_entries.erase(it);
     }
+  }
+
+  void GameLights::shiftOrigin(const Vector3d& delta) {
+    m_shiftFrame = m_scene.device()->getCurrentFrameId();
+    m_shiftedKeys.clear();
+    if (m_entries.empty()) {
+      return;
+    }
+    // The replacement lights are externally tracked, so LightManager::shiftOrigin moves them.
+    std::unordered_map<XXH64_hash_t, Entry> shifted;
+    shifted.reserve(m_entries.size());
+    for (auto& [key, entry] : m_entries) {
+      entry.position = entry.positionSource.shift(entry.position, delta);
+      entry.transform = entry.transformSource.shift(entry.transform, delta);
+      // The bounds are in object space, so they stay.
+      XXH64_hash_t newKey = XXH64(&entry.position, sizeof(Vector3), entry.assetHash);
+      while (shifted.find(newKey) != shifted.end()) {
+        newKey = XXH64(&newKey, sizeof(newKey), entry.assetHash);
+      }
+      m_shiftedKeys.push_back(newKey);
+      shifted.emplace(newKey, std::move(entry));
+    }
+    m_entries = std::move(shifted);
   }
 
   frontend::GameLightStats GameLights::takeStats() {

@@ -28,6 +28,29 @@ static const uint8_t opaqueLobeTypeDiffuseReflection = uint8_t(0u);
 static const uint8_t opaqueLobeTypeSpecularReflection = uint8_t(1u);
 static const uint8_t opaqueLobeTypeOpacityTransmission = uint8_t(2u);
 static const uint8_t opaqueLobeTypeDiffuseTransmission = uint8_t(3u);
+// The OpenPBR coat (OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR_LAYERS): a glossy lobe, so it counts as specular.
+static const uint8_t opaqueLobeTypeCoatReflection = uint8_t(4u);
+// The OpenPBR fuzz (OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR_LAYERS): a broad lobe, so it counts as diffuse
+// (opaqueLobeTypeIsDiffuseReflection).
+static const uint8_t opaqueLobeTypeFuzzReflection = uint8_t(5u);
+
+// True for the lobes that go to the diffuse signal and are treated as diffuse reflection by the integrators, and its
+// negation. Without layers they are macros for the plain comparisons the integrators used before the fuzz, so those
+// kernels compile exactly as before (a function call inside || makes the compiler keep a temporary).
+#if OPAQUE_MATERIAL_LAYERS
+bool opaqueLobeTypeIsDiffuseReflection(uint8_t lobe)
+{
+  return lobe == opaqueLobeTypeDiffuseReflection || lobe == opaqueLobeTypeFuzzReflection;
+}
+
+bool opaqueLobeTypeIsNotDiffuseReflection(uint8_t lobe)
+{
+  return lobe != opaqueLobeTypeDiffuseReflection && lobe != opaqueLobeTypeFuzzReflection;
+}
+#else
+#define opaqueLobeTypeIsDiffuseReflection(lobe) ((lobe) == opaqueLobeTypeDiffuseReflection)
+#define opaqueLobeTypeIsNotDiffuseReflection(lobe) ((lobe) != opaqueLobeTypeDiffuseReflection)
+#endif
 
 static const uint8_t translucentLobeTypeSpecularReflection = uint8_t(0u);
 static const uint8_t translucentLobeTypeSpecularTransmission = uint8_t(1u);
@@ -147,8 +170,30 @@ struct TranslucentSurfaceMaterial
   // 17
   uint16_t samplerFeedbackStamp;
 
-  // padding (to keep size matching with MemoryPolymorphicSurfaceMaterial)
-  uint16_t data[14];
+  // 18-24: per-material normal and animated-water values (remixapi_MaterialInfoTranslucentAnimatedNormalEXT). Each is
+  // read only while its TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set in animatedNormalFlags, and is 0 otherwise.
+  // The core material record keeps only bytes 0-35, so these are read only from the full record.
+  // Scalars, not f16vec2: word 19 is not 4-byte aligned, and a vector there would make Slang insert padding.
+  float16_t animatedNormalIntensity;
+  float16_t animatedPrimaryNormalMotionU;
+  float16_t animatedPrimaryNormalMotionV;
+  float16_t animatedSecondaryNormalMotionU;
+  float16_t animatedSecondaryNormalMotionV;
+  float16_t animatedSecondaryNormalScale;
+  uint16_t animatedNormalFlags;
+
+  // 25-29: the medium's look (revision 2), each read only while its TRANSLUCENT_ANIMATED_NORMAL_FLAG_* bit is set in
+  // animatedNormalFlags, and 0 otherwise: in-scatter colour (25-27), reflection scale (28), shore fade depth (29).
+  float16_t inScatterColorR;
+  float16_t inScatterColorG;
+  float16_t inScatterColorB;
+  float16_t reflectionScale;
+  float16_t shoreFadeDepth;
+
+  // 30-31: the sparkle of the rippled surface (revision 3), only while TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE is set.
+  // The record is full now (32 words, MemoryPolymorphicSurfaceMaterial).
+  float16_t sparkleStrength;
+  float16_t sparklePower;
 };
 
 struct RayPortalSurfaceMaterial
@@ -218,6 +263,25 @@ struct OpaqueSurfaceMaterialInteraction
   float thinFilmThickness;
   uint32_t dlssControlMask;
   uint8_t flags;
+  // The OpenPBR base diffuse roughness (OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR), 0 otherwise. 8-bit precision.
+  float diffuseRoughness;
+#if OPAQUE_MATERIAL_LAYERS
+  // The OpenPBR coat (OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR_LAYERS), 0 otherwise: words 2-3 and 4-5 of the
+  // BSDF entry (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COAT), with the pixel's coat weight in the low byte. opaqueCoatCreate
+  // decodes them.
+  uint32_t coatData0;
+  uint32_t coatData1;
+  // The OpenPBR fuzz (OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR_LAYERS), 0 otherwise: words 6-7 of the BSDF
+  // entry as they are (weight, colour R, G, B; SURFACE_MATERIAL_BSDF_ENTRY_FLAG_FUZZ). The fuzz roughness is the high
+  // byte of coatData1. opaqueFuzzCreate decodes them.
+  uint32_t fuzzData;
+  // Words 10-11 of the BSDF entry as they are (OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_OPEN_PBR_LAYERS), 0 otherwise:
+  // the metal tint R, G, B (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_METAL_TINT) and the thin-film IOR byte
+  // (SURFACE_MATERIAL_BSDF_ENTRY_FLAG_THIN_FILM_IOR, 0 = the default).
+  uint32_t metalTintData;
+  // The pixel's metalness for the F82 metal tint (8-bit precision), 0 without a metal tint, which turns the tint off.
+  float metalness;
+#endif
 };
 
 struct DecalMaterialInteraction
@@ -243,6 +307,9 @@ struct TranslucentSurfaceMaterialInteraction
   float normalDetail; // 1.0 - dot(shadingNormal, interpolatedNormal)
 
   float baseReflectivity;
+  // Multiplies the Fresnel reflectance seen from outside the medium (TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE,
+  // times the shore fade). 1 for a material without it.
+  float reflectionScale;
   float refractiveIndex;
   vec3 transmittanceColor;
   vec3 emissiveRadiance;
@@ -313,11 +380,23 @@ struct PolymorphicSurfaceMaterialInteraction
 
   uint32_t i32data0;
   uint32_t i32data1;
+#if OPAQUE_MATERIAL_LAYERS
+  // Opaque: the OpenPBR coat words (coatData0 is in idata0).
+  uint32_t i32data2;
+  // Opaque: the OpenPBR fuzz words (fuzzData).
+  uint32_t i32data3;
+  // Opaque: the metal tint and thin-film IOR words (metalTintData).
+  uint32_t i32data4;
+#endif
   uint32_t dlssControlMask;
 
   uint8_t bdata0;
   uint8_t bdata1;
   uint8_t bdata2;
+#if OPAQUE_MATERIAL_LAYERS
+  // Opaque: the metalness for the metal tint, unorm8 (metalness).
+  uint8_t bdata3;
+#endif
 
   uint8_t type;
 

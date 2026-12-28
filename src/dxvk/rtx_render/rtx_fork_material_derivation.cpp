@@ -8,6 +8,25 @@
 
 namespace dxvk {
 
+  namespace {
+    // Whether an alpha of 1 passes the test.
+    bool fullAlphaPasses(AlphaTestType type, uint8_t referenceValue) {
+      switch (type) {
+      case AlphaTestType::kNever:
+      case AlphaTestType::kLess:
+        return false;
+      case AlphaTestType::kEqual:
+      case AlphaTestType::kLessOrEqual:
+        return referenceValue == 255;
+      case AlphaTestType::kGreater:
+      case AlphaTestType::kNotEqual:
+        return referenceValue != 255;
+      default:
+        return true;
+      }
+    }
+  }
+
   // The derivation InstanceManager::calculateAlphaState calls. categories.any(...) stands for drawCall.testCategoryFlags(...),
   // input.<field> for drawCall.getMaterialData().<field>, and material for materialData.
   AlphaStateDesc deriveAlphaState(const FixedFunctionAlphaInput& input, const MaterialData& material, const CategoryFlags& categories) {
@@ -193,6 +212,19 @@ namespace dxvk {
       blendEnabled = false;
     }
 
+    // An ignored alpha channel counts as 1. A cutout that passes everywhere and standard alpha blending are then solid,
+    // and rays do not have to read the texture. Decals and particles keep their blending, which their passes rely on. A
+    // material with an alpha state of its own keeps that state.
+    if (useLegacyAlphaState && !forceAlphaTest && categories.any(InstanceCategories::IgnoreAlphaChannel)) {
+      if (fullAlphaPasses(out.alphaTestType, out.alphaTestReferenceValue)) {
+        out.alphaTestType = AlphaTestType::kAlways;
+      }
+      if (blendType == BlendType::kAlpha && !invertedBlend &&
+          !categories.any(InstanceCategories::Particle) && !categories.any(DECAL_CATEGORY_FLAGS)) {
+        blendEnabled = false;
+      }
+    }
+
     if (blendEnabled) {
       out.blendType = blendType;
       out.invertedBlend = invertedBlend;
@@ -205,7 +237,10 @@ namespace dxvk {
 
       // Note: Particles are differentiated from typical objects with opacity by labeling their source material textures as being particle textures.
       out.isParticle = categories.any(InstanceCategories::Particle);
-      out.isDecal = categories.any(DECAL_CATEGORY_FLAGS);
+      // Particle with DecalNoOffset is a sheet that lies on the surface behind it: still a particle, but without the soft
+      // fade in front of that surface. With any of the other decal marks it is a decal, as it always was.
+      out.isHardParticle = out.isParticle && categories.test(InstanceCategories::DecalNoOffset);
+      out.isDecal = !out.isHardParticle && categories.any(DECAL_CATEGORY_FLAGS);
     } else {
       out.invertedBlend = false;
       out.emissiveBlend = false;
@@ -248,6 +283,7 @@ namespace dxvk {
     if (a.invertedBlend != b.invertedBlend) return "invertedBlend";
     if (a.emissiveBlend != b.emissiveBlend) return "emissiveBlend";
     if (a.isParticle != b.isParticle) return "isParticle";
+    if (a.isHardParticle != b.isHardParticle) return "isHardParticle";
     if (a.isDecal != b.isDecal) return "isDecal";
     return "none";
   }

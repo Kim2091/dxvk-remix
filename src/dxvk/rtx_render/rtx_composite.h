@@ -27,6 +27,7 @@
 #include "../dxvk_include.h"
 #include "rtx_options.h"
 #include "rtx_accumulation.h"
+#include "rtx_numos.h"
 
 struct RaytraceArgs;
 struct CompositeArgs;
@@ -69,6 +70,10 @@ namespace dxvk {
     void showDenoiseImguiSettings();
     void showStochasticAlphaBlendImguiSettings();
     void showDepthBasedFogImguiSettings();
+
+    // Whether the sky provider composite variant with these haze features has its pipeline compiled. Asking queues it
+    // for compilation in the background. RtxNumos holds the options back until it is ready.
+    static bool skyProviderVariantReady(RtxContext& ctx, const RtxNumos::CompositeHaze& haze);
 
   private:
     Rc<DxvkBuffer> getCompositeConstantsBuffer();

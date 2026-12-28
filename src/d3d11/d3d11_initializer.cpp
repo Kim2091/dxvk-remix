@@ -10,6 +10,7 @@ namespace dxvk {
   : m_parent(pParent),
     m_device(pParent->GetDXVKDevice()),
     m_context(m_device->createContext()) {
+    m_context->setListWork(perf::GpuWork::NewResources);
     m_context->beginRecording(
       m_device->createCommandList());
   }
