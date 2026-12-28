@@ -28,6 +28,12 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-28
+
+### A game's own screenshots work through the bridge
+A game that locks the back buffer to save a screenshot got an empty picture. The bridge option that fetches the rendered picture did not help, because the client locked the surface before it filled the copy, and the second lock was refused. The copy is now filled first.
+- Options: `client.enableBackbufferCapture` in `bridge.conf` works again (default off).
+
 ## 2026-12-27
 
 ### Faint glows stay faint

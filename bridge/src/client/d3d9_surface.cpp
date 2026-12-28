@@ -129,6 +129,27 @@ HRESULT Direct3DSurface9_LSS::LockRect(D3DLOCKED_RECT* pLockedRect, CONST RECT* 
   if (pLockedRect == nullptr) {
     return D3DERR_INVALIDCALL;
   }
+  // The client's copy of the back buffer has no rendered picture, so a game's own screenshot needs the server's.
+  // The copy is filled before the lock is taken, because filling it locks the surface as well.
+  if (m_isBackBuffer && ClientOptions::getEnableBackbufferCapture() && !(Flags & D3DLOCK_DISCARD)) {
+    {
+      BRIDGE_PARENT_DEVICE_LOCKGUARD();
+      if (m_lock) {
+        return D3DERR_INVALIDCALL;
+      }
+    }
+    DeviceBridge::ResponseTransaction responseTransaction;
+    UID currentUID;
+    {
+      ClientMessage c(Commands::IDirect3DSurface9_LockRect, getId());
+      currentUID = c.get_uid();
+    }
+    const HRESULT hresult = copyServerSurfaceRawData(this, currentUID);
+    if (FAILED(hresult)) {
+      return hresult;
+    }
+  }
+
   // Store locked rect pointer locally so we can copy the data on unlock
   {
     BRIDGE_PARENT_DEVICE_LOCKGUARD();
@@ -142,18 +163,6 @@ HRESULT Direct3DSurface9_LSS::LockRect(D3DLOCKED_RECT* pLockedRect, CONST RECT* 
       Logger::err(ss.str());
       return E_FAIL;
     }
-  }
-
-  // We send LockRect() calls to server in cases wherein backbuffer is used to capture the screenshot
-  if (m_isBackBuffer && ClientOptions::getEnableBackbufferCapture() && !(Flags & D3DLOCK_DISCARD)) {
-    DeviceBridge::ResponseTransaction responseTransaction;
-    UID currentUID;
-    {
-      ClientMessage c(Commands::IDirect3DSurface9_LockRect, getId());
-      currentUID = c.get_uid();
-    }
-
-    return copyServerSurfaceRawData(this, currentUID);
   }
 
   return S_OK;
