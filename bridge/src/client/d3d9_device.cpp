@@ -2733,10 +2733,28 @@ Direct3DVertexDeclaration9_LSS* Direct3DDevice9Ex_LSS<EnableSync>::getFvfDeclara
     const std::vector<D3DVERTEXELEMENT9> elements = Direct3DVertexDeclaration9_LSS::elementsFromFvf(fvf);
     pDeclaration = trackWrapper(new Direct3DVertexDeclaration9_LSS(this, elements.data(), fvf));
     m_implicitRefCnt++;
-    ClientMessage c(Commands::IDirect3DDevice9Ex_CreateVertexDeclaration, getId());
-    c.send_data(elements.size());
-    c.send_data(sizeof(D3DVERTEXELEMENT9) * elements.size(), (void*) elements.data());
-    c.send_data((uint32_t) pDeclaration->getId());
+    DeviceBridge::ResponseTransaction responseTransaction;
+    UID currentUID = 0;
+    {
+      ClientMessage c(Commands::IDirect3DDevice9Ex_CreateVertexDeclaration, getId());
+      currentUID = c.get_uid();
+      c.send_data(elements.size());
+      c.send_data(sizeof(D3DVERTEXELEMENT9) * elements.size(), (void*) elements.data());
+      c.send_data((uint32_t) pDeclaration->getId());
+    }
+    // The server answers this create like any other. An answer that stays in the queue would be taken for the answer
+    // to the next create, which shuts the bridge down. The device keeps the wrapper, so a failure is only logged.
+    if (GlobalOptions::getSendCreateFunctionServerResponses() || GlobalOptions::getSendAllServerResponses()) {
+      if (Result::Success != DeviceBridge::waitForCommand(Commands::Bridge_Response, GlobalOptions::getAckTimeout(), nullptr, true, currentUID)) {
+        Logger::err("The vertex declaration of SetFVF() failed with: no response from server.");
+      } else {
+        const HRESULT result = (HRESULT) DeviceBridge::get_data();
+        DeviceBridge::pop_front();
+        if (FAILED(result)) {
+          Logger::err(format_string("The server could not create the vertex declaration of vertex format 0x%x.", static_cast<uint32_t>(fvf)));
+        }
+      }
+    }
   }
   return pDeclaration;
 }

@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-28
+
+### The bridge no longer shuts down when an overlay draws with an old vertex format
+The first draw with a fixed vertex format (`SetFVF`) creates a vertex declaration, and the client left the server's answer to it unread. The next create call took that answer for its own, the bridge shut down and the game crashed. Overlays and mod menus drawn with Dear ImGui use such a format. The answer is read now.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-27
 
 ### Skin light rays that hit nothing no longer look up a surface
