@@ -7991,13 +7991,13 @@ namespace dxvk {
         const perf::ApiScope perfLayersScope { perf::Api::D3D9Layers }; // [PerfApi] rtx.profile.detailedLogging
         prepareShaderLayers();
       }
-      const perf::ApiScope perfGroundScope { perf::Api::D3D9Surface }; // [PerfApi] rtx.profile.detailedLogging
+      const perf::ApiScope perfGroundScope { perf::Api::D3D9SurfaceLayer }; // [PerfApi] rtx.profile.detailedLogging
       if (!m_worldSpaceDraw.layerRepeat) {
         decideGroundDraw(pVertices != nullptr ? XXH3_64bits(range, sizeof(range)) : 0,
                          pVertices != nullptr && drawContext.Indexed ? XXH3_64bits(mesh, sizeof(mesh)) : 0);
       }
     }
-    perf::ApiScope perfSurfaceScope { perf::Api::D3D9Surface }; // [PerfApi] rtx.profile.detailedLogging
+    perf::ApiScope perfSurfaceScope { perf::Api::D3D9SurfaceLayer }; // [PerfApi] rtx.profile.detailedLogging
     layPaintOnSurfaceBelow();
     // A mix of paints let through as a repeat pass shows only in the ground bake, since one of its paints alone is wrong.
     if (m_worldSpaceDraw.paintMixRepeat && !m_activeDrawCallState.groundRatio.active && !m_activeDrawCallState.keepsBakedGround) {
@@ -17892,7 +17892,7 @@ namespace dxvk {
 
   void D3D9Rtx::observeFrontendInputs(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
                                       const DrawContext& drawContext, bool userPointer, PrepareDrawFlags flags) {
-    const perf::ApiScope perfFrontendScope { perf::Api::D3D9Frontend }; // [PerfApi] rtx.profile.detailedLogging
+    const perf::ApiScope perfFrontendScope { perf::Api::D3D9FrontendInputs }; // [PerfApi] rtx.profile.detailedLogging
     using translator::DrawInputs;
     DrawInputs in;
     fillFrontendIdentity(in, indexContext, vertexContext, drawContext, userPointer);
