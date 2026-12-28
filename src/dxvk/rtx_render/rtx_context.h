@@ -275,6 +275,10 @@ namespace dxvk {
       perf::GpuWork m_previous;
     };
 
+    // Leaves the render pass of the game's draws, if one is open, so that a memory barrier can follow.
+    // The next draw opens it again.
+    void suspendRenderPass() { spillRenderPass(true); }
+
     // This frame's feature mask, computed once right after updateRaytraceArgsConstantBuffer. The slim
     // selectors of the G-buffer, direct and indirect passes read it (rtx_fork_frame_features.h).
     const RtFrameFeatures& getFrameFeatures() const { return m_frameFeatures; }
@@ -345,8 +349,10 @@ namespace dxvk {
 
     VkExtent3D setDownscaleExtent(const VkExtent3D& upscaleExtent);
 
-    VkExtent3D onInjectRtxFrameBegin(const VkExtent3D& upscaleExtent);
+    void onInjectRtxFrameBegin(const VkExtent3D& downscaledExtent, const VkExtent3D& upscaledExtent);
     void onInjectRtxFrameEnd(bool raytracedThisFrame);
+    // Tells the game how long the picture shows a still object it does not draw (__world.framesToKeepStillObjects).
+    void publishFramesToKeepStillObjects(bool raytracedThisFrame);
 
     void dispatchVolumetrics(const Resources::RaytracingOutput& rtOutput);
     void dispatchIntegrate(const Resources::RaytracingOutput& rtOutput);
@@ -498,6 +504,7 @@ namespace dxvk {
     InternalUpscaler m_previousUpscaler = InternalUpscaler::None;
 
     uint32_t m_frameLastInjected = kInvalidFrameIndex;
+    uint32_t m_publishedFramesToKeep = ~0u;  // None yet. The value store outlives the context.
     bool m_captureStateForRTX = true;
 
     Rc<DxvkImage> m_skyProbeImage;

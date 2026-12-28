@@ -937,6 +937,16 @@ namespace dxvk {
            std::abs(dot(axes[1], axes[2])) <= limit;
   }
 
+  std::optional<Vector3> shaderBonePlace(const Vector4* pRows) {
+    Matrix4 transform;
+    for (uint32_t column = 0; column < 3; ++column) {
+      transform[column] = Vector4(pRows[0][column], pRows[1][column], pRows[2][column], 0.f);
+    }
+    const Vector3 place(pRows[0].w, pRows[1].w, pRows[2].w);
+    const float distance = length(place);
+    return isRigidPlacement(transform) && std::isfinite(distance) && distance > 0.f ? std::optional<Vector3>(place) : std::nullopt;
+  }
+
   bool shaderRelativeOwnCamera(const Matrix4& clip, const Vector3& eye, Matrix4& worldToView, Matrix4& viewToProjection) {
     Matrix4 toEye;
     toEye[3] = Vector4(-eye.x, -eye.y, -eye.z, 1.f);
@@ -1325,7 +1335,9 @@ namespace dxvk {
   }
 
   uint32_t ShaderEyeRegisters::stabilize(uint64_t shader, uint64_t source, const Vector3& eye, Vector4* pRegisters, uint32_t count,
-                                         std::vector<std::pair<uint32_t, Vector4>>* pRewritten) {
+                                         std::vector<std::pair<uint32_t, Vector4>>* pRewritten,
+                                         const std::array<uint64_t, 4>& unread) {
+    static_assert(kRegisters == 64 * std::tuple_size_v<std::array<uint64_t, 4>>, "One bit per register.");
     count = std::min(count, kRegisters);
     Learned& learned = m_shaders[shader];
     // The camera position comes from a float solve, so it carries rounding that grows with its distance from the origin.
@@ -1350,6 +1362,9 @@ namespace dxvk {
           }
           const Vector3 change = current.xyz() - previous.xyz();
           const uint64_t bit = uint64_t(1) << (reg % 64);
+          if ((unread[reg / 64] & bit) != 0) {
+            continue;
+          }
           const bool known = ((learned.minus[reg / 64] | learned.plus[reg / 64]) & bit) != 0;
           if (length(change + move) <= tolerance) {
             learned.minus[reg / 64] |= bit;
@@ -1744,14 +1759,18 @@ namespace dxvk {
       if (!(std::abs(area) > 0.0)) {
         return;
       }
-      const auto first = [](double v0, double v1, double v2) {
-        return int32_t(std::ceil((std::max)(0.0, (std::min)({ v0, v1, v2 }))));
+      // The initializer list forms of min and max are calls into the runtime library with MSVC.
+      const auto first = [](const double (&v)[3]) {
+        return int32_t(std::ceil((std::max)(0.0, (std::min)((std::min)(v[0], v[1]), v[2]))));
       };
-      const auto last = [](double v0, double v1, double v2) {
-        return int32_t(std::floor((std::min)(double(kCells - 1), (std::max)({ v0, v1, v2 }))));
+      const auto last = [](const double (&v)[3]) {
+        return int32_t(std::floor((std::min)(double(kCells - 1), (std::max)((std::max)(v[0], v[1]), v[2]))));
       };
-      for (int32_t row = first(y[0], y[1], y[2]); row <= last(y[0], y[1], y[2]); ++row) {
-        for (int32_t column = first(x[0], x[1], x[2]); column <= last(x[0], x[1], x[2]); ++column) {
+      const int32_t lastRow = last(y);
+      const int32_t firstColumn = first(x);
+      const int32_t lastColumn = last(x);
+      for (int32_t row = first(y); row <= lastRow; ++row) {
+        for (int32_t column = firstColumn; column <= lastColumn; ++column) {
           const double w1 = ((column - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (row - y[0])) / area;
           const double w2 = ((x[1] - x[0]) * (row - y[0]) - (column - x[0]) * (y[1] - y[0])) / area;
           const double w0 = 1.0 - w1 - w2;
@@ -1879,6 +1898,25 @@ namespace dxvk {
       changed = true;
     }
     return changed;
+  }
+
+  void ClosedShapes::note(uint64_t shape, const GroundFacing& facing) {
+    if (shape == 0 || facing.triangles == 0) {
+      return;
+    }
+    if (continuesGround(facing)) {
+      m_places.erase(shape);
+      return;
+    }
+    if (m_places.size() >= kMaxShapes) {
+      m_places.clear();
+    }
+    ++m_places[shape];
+  }
+
+  bool ClosedShapes::contains(uint64_t shape) const {
+    const auto found = m_places.find(shape);
+    return found != m_places.end() && found->second >= kPlaces;
   }
 
   bool followClass(HeldClass& held, uint8_t next, bool known, uint32_t frame, uint32_t delay) {

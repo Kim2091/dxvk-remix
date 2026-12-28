@@ -640,6 +640,7 @@ one of these numbers.
 | 16 | `Texture2D<float> RemixFxProjectedDepth` | Projection-space `z / w`. Prefer linear depth for physical distances |
 | 17 | `StructuredBuffer<RemixFxDistortionVolume> RemixFxDistortionVolumes` | The distortion volumes a host set with `remixapi_SetDistortionVolumes`, `remixFxFrame.distortionVolumeCount` of them (section 7, "Distortion volumes") |
 | 18 | `ConstantBuffer<RemixFxParameters> remixFxParams` | Declared parameter values |
+| 19 | `Texture3D<float> RemixFxAirShadow` | How much of a game's light in the air reaches the air in front of the picture (section 7, "Light in the air"). Read it with `remixFxAirLit` |
 
 None of the G-buffers is guaranteed to exist: which ones the renderer produced
 this frame depends on the pipeline configuration. **Ask before you read**, and
@@ -763,6 +764,25 @@ for (uint i = 0u; i < remixFxFrame.distortionVolumeCount; i++) {
 `position` is relative to the camera, in world axes and units, so the effect
 needs only the rotation of `worldToView` (`w = 0`) and no origin. How a volume
 bends the view is the effect's choice; `strength` is the host's scale for it.
+
+### Light in the air
+
+Some games add a light of their own to the air (volumetric light beams) as
+display values, which an effect can repeat. Its shadow comes from the runtime.
+A host sets `rtx.airShadow.direction` (the way the light travels, world space)
+and `rtx.airShadow.reach`: a share `exp(-reach / distance)` of the light is in
+front of a distance. The runtime then traces shadow rays through a grid of 64 x
+36 cells and 12 slices that hold the same share each, joins them with the last
+frames', and sets `REMIXFX_INPUT_AIR_SHADOW`:
+
+```hlsl
+// The light in front of this pixel, with its shadows. Without the input it is the share itself.
+const float lit = remixFxAirLit(uv, exp(-reach / abs(remixFxLoadLinearDepth(uv))));
+color += lightOfTheAir * lit;
+```
+
+Opaque surfaces and the solid part of alpha-tested ones cast it; glass and water
+do not. With `reach` 0, the default, nothing is traced.
 
 ## 8. `historyInvalid` vs `cameraCut`
 

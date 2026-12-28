@@ -20,20 +20,26 @@ RWTexture2D<float4> InPartials;
 
 // x = adapted exposure, y = 1 once anything has been metered since the last reset, z = the running average of the
 // excluded view model share, w = the seconds the current view model spike has held the exposure.
+// Texel 1: x = the average light, adapted like the exposure and read back by PreExposure. 0 = nothing metered yet.
 layout(rgba32f, binding = AUTO_EXPOSURE_HALO_STATE_INPUT_OUTPUT)
 RWTexture1D<float4> InOutState;
 
 layout(r32f, binding = AUTO_EXPOSURE_HALO_EXPOSURE_OUTPUT)
 RWTexture1D<float> OutExposure;
 
+// The light on open ground (auto_exposure_open_light), read while openLightShare is above 0.
+layout(r32f, binding = AUTO_EXPOSURE_HALO_OPEN_LIGHT_INPUT)
+RWTexture1D<float> InOpenLight;
+
 layout(push_constant)
 ConstantBuffer<ToneMappingHaloMeterArgs> cb;
 
-static const float kMeterFloor = 1e-4f;
 // The time constant of the running average of the excluded view model share, in seconds.
 static const float kViewModelShareTimeConstant = 1.0f;
 // The longest a view model spike holds the exposure, in seconds, so a lasting change such as a bigger weapon adapts.
 static const float kViewModelMaxHoldSeconds = 0.5f;
+// The share of the centre-weighted frame a bright sky needs to limit a held exposure.
+static const float kHoldSkyShare = 0.25f;
 static const uint kResolveThreads = 256u;
 
 groupshared float g_meterLogSum[kResolveThreads];
@@ -42,6 +48,8 @@ groupshared float g_meterSurfaceSum[kResolveThreads];
 groupshared float g_meterCentreSum[kResolveThreads];
 // The metered weight with the view model included, for the share the exclusion removed.
 groupshared float g_meterAllWeightSum[kResolveThreads];
+// The radiance as the picture shows it and the number of pixels in it, for brightLimit.
+groupshared float2 g_meterBrightSum[kResolveThreads];
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -49,14 +57,18 @@ void main(uint index : SV_GroupIndex)
 {
   const uint groups = cb.groupsX * cb.groupsY;
 
-  // Each tile has the sums without the excluded view model pixels, then its metered weight with them.
+  // Each tile has the sums without the excluded view model pixels, then in y its metered weight with them and in x and z
+  // the sums for brightLimit.
   float4 sum = float4(0.0f);
   float allWeight = 0.0f;
+  float2 bright = float2(0.0f);
   for (uint i = index; i < groups; i += kResolveThreads)
   {
     const uint2 tile = uint2((i % cb.groupsX) * 2u, i / cb.groupsX);
     sum += InPartials[tile];
-    allWeight += InPartials[tile + uint2(1u, 0u)].y;
+    const float4 second = InPartials[tile + uint2(1u, 0u)];
+    allWeight += second.y;
+    bright += second.xz;
   }
 
   g_meterLogSum[index] = sum.x;
@@ -64,6 +76,7 @@ void main(uint index : SV_GroupIndex)
   g_meterSurfaceSum[index] = sum.z;
   g_meterCentreSum[index] = sum.w;
   g_meterAllWeightSum[index] = allWeight;
+  g_meterBrightSum[index] = bright;
 
   GroupMemoryBarrierWithGroupSync();
   [unroll]
@@ -76,6 +89,7 @@ void main(uint index : SV_GroupIndex)
       g_meterSurfaceSum[index] += g_meterSurfaceSum[index + stride];
       g_meterCentreSum[index] += g_meterCentreSum[index + stride];
       g_meterAllWeightSum[index] += g_meterAllWeightSum[index + stride];
+      g_meterBrightSum[index] += g_meterBrightSum[index + stride];
     }
     GroupMemoryBarrierWithGroupSync();
   }
@@ -109,6 +123,14 @@ void main(uint index : SV_GroupIndex)
     (excludedShare > averageShare + cb.viewModelSpikeMargin || excludedShare > cb.viewModelHoldThreshold);
   const bool viewModelHold = viewModelSpike && heldSeconds < kViewModelMaxHoldSeconds;
 
+  const bool hold = coverage < cb.minCoverage;
+  // A bright sky can limit a held exposure (rtx.autoExposure.halo.holdMaxStops). Without that, looking up while a night
+  // turns into a day keeps the night's exposure, and the whole picture is white. A night sky has no weight and limits nothing.
+  const float skyShare = g_meterCentreSum[0] > 0.0f
+    ? (g_meterWeightSum[0] - g_meterSurfaceSum[0]) / g_meterCentreSum[0]
+    : 0.0f;
+  const bool skyLimitsHold = cb.holdMaxStops > 0.0f && skyShare >= kHoldSkyShare;
+
   if (viewModelHold)
   {
     heldSeconds += cb.frameSeconds;
@@ -120,7 +142,21 @@ void main(uint index : SV_GroupIndex)
     averageShare = lerp(averageShare, excludedShare, 1.0f - exp(-cb.frameSeconds / kViewModelShareTimeConstant));
   }
 
-  if (g_meterWeightSum[0] <= 1e-6f || coverage < cb.minCoverage || viewModelHold)
+  // __sky.openExposure: the exposure that shows an 18 % grey card on open ground at the target, in stops.
+  float openEv = 0.0f;
+  bool byOpenLight = false;
+  if (cb.openLightShare > 0.0f)
+  {
+    const float openLight = InOpenLight[0];
+    byOpenLight = isfinite(openLight) && openLight > 0.0f;
+    if (byOpenLight)
+    {
+      openEv = clamp(log2(cb.target * 3.14159265f / (0.18f * openLight)), -24.0f, 24.0f) + cb.openLightStops;
+    }
+  }
+
+  const bool nothingMetered = g_meterWeightSum[0] <= 1e-6f;
+  if ((!byOpenLight && (nothingMetered || (hold && !skyLimitsHold))) || viewModelHold)
   {
     InOutState[0] = float4(previous, averageShare, heldSeconds);
     if (previous.y > 0.5f)
@@ -145,18 +181,45 @@ void main(uint index : SV_GroupIndex)
     return;
   }
   // The scene's EV100 sets a compensation bias, so night can sit a few stops under mid grey.
-  const float sceneEv = log2(max(mean, kMeterFloor)) + cb.evOffset;
+  const float sceneEv = log2(max(mean, cb.pixelFloor)) + cb.evOffset;
   const float nightWeight = cb.compensationDayEv > cb.compensationNightEv
     ? saturate((cb.compensationDayEv - sceneEv) / (cb.compensationDayEv - cb.compensationNightEv))
     : (sceneEv <= cb.compensationNightEv ? 1.0f : 0.0f);
   const float compensation = exp2(cb.compensationNightStops * nightWeight);
-  const float wanted = clamp(cb.target / max(mean, kMeterFloor) * compensation,
-                             exp2(cb.minEv), exp2(cb.maxEv));
+  float wanted = clamp(cb.target / max(mean, cb.pixelFloor) * compensation,
+                       exp2(cb.minEv), exp2(cb.maxEv));
+  if (hold && !byOpenLight && previous.y > 0.5f)
+  {
+    const float range = exp2(cb.holdMaxStops);
+    wanted = clamp(previous.x, wanted / range, wanted * range);
+  }
+
+  if (byOpenLight)
+  {
+    // The light on open ground sets the exposure, and the picture moves it by no more than the band. A view with
+    // nothing to meter, as straight up into the sky, goes by that light alone.
+    const float meterEv = log2(wanted);
+    const float heldEv = nothingMetered ? openEv : clamp(meterEv, openEv - cb.openLightBand, openEv + cb.openLightBand);
+    wanted = exp2(nothingMetered ? heldEv : lerp(meterEv, heldEv, cb.openLightShare));
+  }
+  // rtx.autoExposure.halo.brightLimit: the plain mean of the picture, not the mean of its stops, may not pass a level. From
+  // under a dark roof the mean of the stops goes by the roof, and the snow outside it was white.
+  if (cb.brightLimit > 0.0f && g_meterBrightSum[0].y > 0.0f)
+  {
+    const float brightMean = g_meterBrightSum[0].x / g_meterBrightSum[0].y;
+    if (isfinite(brightMean) && brightMean > 0.0f)
+    {
+      wanted = min(wanted, max(cb.brightLimit / brightMean, exp2(cb.minEv)));
+    }
+  }
 
   // State .y is 1 once anything has been metered since the last reset. Until then the blend snaps.
   const float blend = previous.y > 0.5f ? saturate(cb.adaptation) : 1.0f;
   const float exposure = lerp(previous.x, wanted, blend);
 
+  const float previousLight = InOutState[1].x;
+  const bool lightValid = previous.y > 0.5f && isfinite(previousLight) && previousLight > 0.0f;
+  InOutState[1] = float4(lightValid ? lerp(previousLight, mean, blend) : mean, 0.0f, 0.0f, 0.0f);
   InOutState[0] = float4(exposure, 1.0f, averageShare, heldSeconds);
   OutExposure[0] = exposure;
 }

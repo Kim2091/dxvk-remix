@@ -38,7 +38,156 @@ Motion vectors, depth and the denoiser's camera matrices were computed from abso
 - Docs: [LargeWorldPrecision.md](LargeWorldPrecision.md), [Lens.md](../documentation/Lens.md)
 - Commits: the commit that adds this entry.
 
+### Resolution changes free the old frame images first
+Changing the resolution or the upscaler's quality made each new frame image while the old ones were still in use, so for a moment both sets had to fit in video memory. On a full card part of the new set landed in system memory and stayed there, which is slow until the next change. The old set is freed before the new one is made now. This covers the images of the path tracer and of DLSS, Ray Reconstruction, neural uplift, NRD, FSR, XeSS, lenses, depth of field, effects from files and performance mode's first hit. Two leftovers of the old size are fixed with it: the neural radiance cache kept using the old output image after a change of the output resolution alone, and the reference denoiser's accumulated image kept its first size.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Skin light rays that hit nothing no longer look up a surface
+A subsurface ray that missed still read a surface and its material with an invalid number, and the result was thrown away. It ends right away now. The picture is meant to stay the same.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### RTX IO waits for its reads when the game closes
+With `rtx.io.enabled` on, closing the game while textures were still loading took RTX IO away under the running reads. It waits for them now, and later requests are refused. RTX IO is off by default.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### The automatic graphics preset looks at the card in use
+On a PC with two NVIDIA cards the automatic preset (`rtx.graphicsPreset` on Auto) was picked for the first card, also when the game runs on the other one. It is picked for the card that renders now. If that card cannot be told apart, the first one still decides, and the log says so.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Neural radiance cache: path data follows the render resolution
+With `rtx.neuralRadianceCache.includeDirectLighting` off, one image of the neural radiance cache kept its old size after a change of the resolution or the upscaler mode. After a change to a larger picture, part of it had no path data. The image is made again now. The option is on by default, and then nothing changes.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### The bridge server checks its launch arguments
+Starting the 64-bit bridge program by hand, without the arguments a game passes, could crash it. It writes a line to its log and closes now, also for an incomplete id.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### A damaged or cut-off mod package is noticed
+Reading a texture from a package ignored how much was read, so a package that was cut off or damaged gave black or wrong textures without a word. Such a texture now fails with a line in the log, and keeps the detail it already has. Two threads that read from the same package at the same time no longer get each other's data.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### DLSS frame generation stops at a failed swap chain image
+With more than one generated frame, a failed swap chain image (resizing the window, switching away from the game) could be followed by a successful one, and the next generated frame was then recorded into a command list that had just been reset. That could crash or hang the game. The loop ends at the first failure now.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Shorter stalls when many new objects come into view
+World-space capture reads from the game's shaders which way each new mesh's normal map bends. When a move of the camera brought hundreds of new meshes, all of them were read in one frame. A frame now spends about 2 ms on it. The other meshes take the last answer of the same shaders and are read in the following frames. Shaders that have no answer yet get up to about 8 ms per frame, and their further meshes are drawn without the normal map for those few frames. In one route these first answers alone took 295 ms of a 440 ms frame. The registers that the vertices of a new mesh reach through an index, as grass and skinned meshes have, are now worked out once per distinct index instead of once per vertex, and with the same limit per frame. Both are preset-independent, because every mesh still gets its own answer.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### Shorter stalls when a game first draws with a new shader
+World-space capture works out how a pixel shader uses its vertex colours at the shader's first draw, on the thread the game waits for. It evaluated the whole shader anew for each of thousands of samples, also for inputs the colour never reads. Those inputs are now ruled out first, and samples share one prepared evaluation. The answers are the same. It is preset-independent, because it is a pure performance fix.
+- Measured on a laptop processor over the 1007 shaders of one D3D9 game, with 4466 equal answers before and after: the longest vertex colour analysis went from 9.7 to 3.0 ms, the longest search for a weighted tint from 13.9 to 7.0 ms, and all of them together from 3.7 to 1.5 s.
+
+### Weather changes no longer cost 15 to 22 ms per frame in the sky
+While one weather blended into the next, every small move of the cloud layer threw all cloud shadow map levels away, and any cloud field that changed baked the multiscattering table again, whole and on every frame. The levels are now kept and baked again in turn, the table is spread over eight frames, and its key holds only what its bake reads. A sudden cut to another weather is still baked in one frame. It is preset-independent, because it is a pure performance fix.
+- Measured: RTX 5080 Laptop in its quiet mode, 1920x1200 with DLSS Quality, a D3D9 game with a large mod list, sky work per frame during blends of about ten seconds (sum of the stages' medians): 15.0 to 22.6 ms before, 3.0 to 4.8 ms after; calm weather unchanged at 1.5 to 3.2 ms. A fast blend still bakes the table whole now and then, which costs 6 to 7 ms in that frame.
+- Commits: 6f49d222f28, e47af0a6073 (sky library 456d38c, 1fb78e7).
+
 ## 2026-12-26
+
+The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
+
+### Each water body can have its own look (Remix API 1.22)
+All animated water of a scene shared one wave strength, flow and layer scale, and deep water was black: it only absorbed light and scattered none back. A host can now set these per material, and give the water a colour of its own that the sky lights, a stronger or weaker reflection, a soft shore line and sun sparkle on its ripples. The colour gets darker under roofs, bridges and trees. Materials that set none of it keep their hashes and look as before.
+- API: `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` (`0x4E56100C`) revision 3, version 1.22.0, no new interface slot.
+- USD: `inputs:animated_normal_flags` and the values it selects on translucent materials.
+- Options: `rtx.skyProvider.waterLight` (1), `rtx.skyProvider.waterShade` (1); both act only on water with a colour of its own.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
+### A cover that settles on surfaces from above (Remix API 1.22)
+Many engines lay snow, moss, dust or sand on a mesh in the shader, wherever the surface faces up. Such a cover was lost, or a host had to bake it into every texture. A host can now give an opaque material a cover: a second set of textures, projected in world space, with a noise texture that breaks up its border. It stays in place when the render origin moves, and hides a metal, the detail layers, the emission and a clear coat under it. Materials without a cover keep their hashes and read no new texture.
+- API: `remixapi_MaterialInfoCoverEXT` (`0x4E561010`), version 1.22.0, no new interface slot.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
+### Rain and snow match a sky a game has shaped
+A rain drop shows the sky around it, but took the light of the real one. Where a game shows its sky darker or in another color, rain came out white. Drops now take the sky as the picture shows it, and snow flakes go half the way with its color. Two new options show the fog behind a drop and set the width of a streak. Without settings under `rtx.skyProvider` that change the visible sky, nothing changes.
+- Options: added `rtx.rasterParticles.rainSeesFog` (off) and `rtx.rasterParticles.rainDropSize` (0.012, as before).
+- Commits: the commit that adds this entry.
+- Docs: [RasterParticles.md](../documentation/RasterParticles.md)
+
+### A game can give the sun and the shade its own colors
+A clear sky lights the shade a deep blue, and its sun turns snow and pale rock warm. Many games light a sunny place with a warm sun plus a nearly grey light from everywhere, and grade the picture for that. Two game values now give the sky's diffuse light and the sun's light on surfaces a game's color at the same brightness. The visible sky, the clouds, the haze and reflections keep theirs.
+- Game values: added `__sky.shadeLight` and `__sky.sunLight` = `"<r> <g> <b> <amount>"`, read while `rtx.weather.gameSky` is on. Without them nothing changes.
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md)
+
+### Distant clouds on mountains stand in a game's fog
+A game that paints its fog into the color of its effects showed them wrong far away: before the sky, which has no such fog, a cloud stood dark or bright in it, and before a mountain the fog that shines by itself lay on the cloud a second time and made it glow at night. With the game's fog range set, the fog's part of such an effect takes the light of the sky behind it, and the effect hides the shining fog behind it. Off by default. Not seen in a game yet.
+- Options: added `rtx.skyProvider.layerFogMax` (0), `layerFogStartMeters` (0), `layerFogEndMeters` (1000), `layerFogPower` (1).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "Fog a game paints itself"
+
+### Fog a game paints itself: a veil over far land and a fog that shines
+The physical haze needs light and leaves mountains a few kilometers away nearly clear, where many games hide them in a painted fog or fill a cave with glowing mist. A game can now lay a veil in the color of the air over far land, blend the haze the way a game blends fog over its finished picture, and set a fog that shines by itself. Auto exposure takes that fog off the surfaces before it measures them. Everything is off by default.
+- Options: `rtx.skyProvider.farVeilMax` (0), `farVeilMeters` (2500), `farVeilNearColor`, `farVeilFarColor` (1, 1, 1), `farVeilAirColor` (black), `hazeDisplayBlend` (0), `glowFogMax` (0), `glowFogColor` (black), `glowFogNearColor` (-1, -1, -1), `glowFogCutAtMax` (off), `glowFogDisplayLevel` (1), `glowFogStartMeters` (0), `glowFogEndMeters` (1000), `glowFogPower` (1), `glowFogDisplayBlend` (off), `glowFogSurfaceLight` (0).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "Fog a game paints itself"
+
+### A game can set the look of the visible sky
+A real sky at dusk is many times brighter than the land under it, and an exposure for the land shows it white. Long before dawn it is black. A game paints both as it likes. Settings under `rtx.skyProvider` now shape the picture of the sky, its clouds, the haze and their reflections: a brightness limit and a floor, color factors, the game's own colors for the sky and its clouds, and a backdrop of three colors in place of the sky for other worlds. The light on the scene does not change. Everything is off by default.
+- Options: `rtx.skyProvider.displayLimit` (0), `displayLimitContrast` (0.25), `displayLimitThinHaze` (0), `displayGain` (1, 1, 1), `displayFloor` (0, 0, 0), `paletteAmount` (0), `paletteZenith`, `paletteMiddle`, `paletteHorizon`, `paletteClouds`, `paletteHaze`, `paletteCloudLimit` (1), `paletteCloudCover` (0), `backdropZenith`, `backdropMiddle`, `backdropHorizon` (black), `backdropDisplayLevel` (1), `backdropLayerDistanceMeters` (0).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "The look of the visible sky"
+
+### Rooms: light without a source, dark gaps, and no sky light from below
+Games light their rooms with a light that has no source, a colour per direction that reaches everything. A path traced room had only its lamps, so it stayed darker than the game's. A game can now give that light (`rtx.roomLight`). It arrives over the indirect rays, only as far as they see free space, so corners and undersides stay dark, and fog, smoke and blended surfaces get it too. Two more settings are for rooms with small gaps between their walls: the sky behind them can stay black to the camera while it still lights the scene, and the sky's light from below the horizon, which stands for the ground outdoors, can be taken away. All three are off by default.
+- Options: `rtx.roomLight.strength` (0), `rtx.roomLight.reach` (0 = 1.5 metres), `rtx.roomLight.posX` to `negZ` (black), `rtx.skyProvider.visibleToCamera` (True), `rtx.skyProvider.belowHorizonLight` (1).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), "Rooms"
+
+### A shadow for a game's own light in the air
+Some games draw light beams in the air as a color of their own, and an effect that repeats them shone through walls. A host can now give the direction of that light, and the runtime traces shadow rays through a coarse grid in front of the camera: 64 x 36 cells and 12 slices, joined with the frames before. Effects read it as `RemixFxAirShadow` with `remixFxAirLit`. Nothing is traced until a host sets a reach.
+- Options: added `rtx.airShadow.direction`, `rtx.airShadow.reach` (0 = off), `rtx.airShadow.rayLengthMeters` (400), `rtx.airShadow.newShare` (0.08).
+- Commits: the commit that adds this entry.
+- Docs: [RemixFx.md](RemixFx.md), "Light in the air"
+
+### A game can lead the exposure
+The light meter goes by the picture, so it lifts a dark cellar and a bright hall to the same level, turns a sunny hill beside a shaded wall too bright, and shows the land outside a dark porch white. Games that never adapt to a view look different there. A game can now set the meter's limits for the place the player is in, and hold the exposure of a day to the light on open ground: a small compute pass works that out from the same sun, clouds, fog and sky that light the scene, so it follows every weather. A new option limits the mean level of the exposed picture.
+- Game values: added `__sky.exposureRange` = `"<low> <high>"` and `__sky.openExposure` = `"<share> <stops> <band>"`. Without them nothing changes and the pass does not run.
+- Options: added `rtx.autoExposure.halo.brightLimit` (0 = off, about 0.3).
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md)
+
+### A game can describe its own snowfall
+The raster snow had one look for every game, and flakes born under a roof stayed there. A host can now send its game's snowfall: how many flakes per cubic metre, how large, how fast, how they circle, and its own flake picture. Such a snowfall fills a box around the camera with a fixed number of flakes, and one that leaves on one side comes in on the other. Whether a flake is out in the open is tested where it is drawn, with one ray per flake and frame, so it stops under roofs, porches and trees. The flakes of the normal snow can also be small turning clumps with torn edges instead of soft round dots.
+- Game values: added `__precip.snow` = `"<flakes per m3> <width m> <fall m/s> <box m>"`, `__precip.snowSwirl` = `"<min m> <max m> <degrees/s>"`, `__precip.snowPicture` = `"<texture hash> <columns> <rows>"`. Without them nothing changes.
+- Options: added `rtx.rasterParticles.gameSnowDensity`, `gameSnowSize`, `gameSnowReach`, `gameSnowBrightness` (1), `gameSnowSizeSpread` (0) and `snowClumps` (off).
+- Commits: the commit that adds this entry.
+- Docs: [RemixPrecipAPI.md](../documentation/RemixPrecipAPI.md), [RasterParticles.md](../documentation/RasterParticles.md)
+
+### Smoke and other raster particles can be blended on the picture's scale
+Many games mix a particle's color with the finished picture on its gamma scale, and the opacities of their textures are made for that. Blended as light, thin smoke in front of something dark shows about 2.5 times too strong, and dark smoke and faint glows too weak. With the new option the particles a host sends and the ones a game draws go into a layer of their own that one compute pass lays over the picture, which is the game's blend. Rain and snow are not part of it.
+- Options: added `rtx.rasterParticles.hostPictureBlend` (off).
+- Commits: the commit that adds this entry.
+- Docs: [RasterParticles.md](../documentation/RasterParticles.md)
+
+### Thin broken clouds in the NUMOS sky
+A second kind of high cloud beside the cirrus streaks: altocumulus, patches of small soft cloudlets with clear sky between them, at 5 to 6 km. They follow the wind and the weather presets, cast a faint shadow and show in reflections. In the Sky menu under the clouds, "Thin broken clouds", and in the weather preset editor.
+- Options: added `rtx.atmosphere.cloudAltocumulusEnable` (default off), `cloudAltocumulusBaseHeightMeters` (5500), `cloudAltocumulusCoverageMean` (0.5), `cloudAltocumulusOpticalDepth` (0.5), `cloudAltocumulusCellSizeMeters` (400), `cloudAltocumulusRippleAmount` (0.3), `cloudAltocumulusRippleDirection` (60), `cloudAltocumulusWindScale` (1.5) and `cloudAltocumulusNoiseSeed` (1).
+- Off, no pass runs for them, no memory is held and the picture is the same. The speed with them on is not measured yet.
+- Commits: the commit that adds this entry.
+
+### A game's own moon surfaces
+A game with its own moons can show them with their own pattern and colour, a red moon for example, instead of the face of Earth's Moon. Their light keeps `rtx.atmosphere.moon<N>.color`.
+- Options: added `rtx.numos.gameMoonMaps` (default empty = Earth's Moon, as before), a folder with `moon0.bin` to `moon3.bin` in the format of `numos/nightsky/moon.bin`. A game integration sets it; it is never saved.
+- Commits: the commit that adds this entry.
+- Docs: [RemixSkyAPI.md](RemixSkyAPI.md), RtxOptions.md, NUMOS `docs/night-sky.md`.
+
+### Height fog settles within seconds after an arrival on a mountain
+The height fog stands on a ground level that is measured around the camera and moves slowly. After a load or a teleport onto a mountain top it stood on the summit, and came down so slowly that all land below lay in one thick grey sheet for up to half an hour. A level more than 40 metres from the measured ground now closes the rest of the gap by a fifth a second.
+- Behavior change: only while the level in force is more than 40 metres from the measured ground.
+- Commits: the commit that adds this entry.
 
 ### Terrain layers read gloss from normal maps that load late
 Whether a layer's normal map has an alpha channel for gloss was decided when the host created the material. A texture that was not loaded by then never gave gloss, also after it arrived. It is decided when the material is written for the GPU now, and again when a texture arrives.
@@ -47,8 +196,19 @@ Whether a layer's normal map has an alpha channel for gloss was decided when the
 
 ### Replacement switches work on objects that are already in the scene
 Turning enhanced assets, meshes, materials or lights off or on (`rtx.enableReplacementAssets`, `rtx.enableReplacementMeshes`, `rtx.enableReplacementMaterials`, `rtx.enableReplacementLights`) did nothing to the objects the scene keeps between frames, such as most of what a Remix API host draws. They went on showing what they were built with. A change of one of these switches now builds them again.
+- Commits: the commit that adds this entry.
 
-The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
+### A host can ask whether Remix mods are still loading
+Mods load in the background while frames go on, so a game that loads quickly started playing before its replacements were there. A host can now keep its loading screen up until they are loaded.
+- Options: none.
+- API: the named export `remixapi_GetLoadingModCount`. No interface change. The 32-bit bridge does not forward it.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
+### Surfaces under water keep their sky light
+A surface seen through water, such as the bed of a puddle or a shoreline, was not marked as inside the water. Its indirect rays could then never leave the water, so it kept only direct light and went black at night. It is marked now, also when the camera is under water.
+- Options: none.
+- Commits: the commit that adds this entry.
 
 ### Option changes take effect in frames that are not ray traced
 With an API host, option changes were only applied in ray traced frames. At a main menu the Remix menu's hotkey therefore seemed dead, and the menu opened by itself in the next world. Frames without ray tracing apply them now, too.
@@ -59,6 +219,16 @@ With an API host, option changes were only applied in ray traced frames. At a ma
 The shadow terminator offset moves the start of a shadow ray off its triangle. With a long limit (`rtx.shadowTerminator.maxLength`), the start could end up behind the wall in the corner of a room, and the sky behind the wall drew a white line there. The offset can now end in front of the first surface it would pass through.
 - Options: added `rtx.shadowTerminator.stopAtSurfaces` (default off), in Shadow Terminator Fix. It traces one very short ray per pixel whose offset is longer than 5 mm. The cost is not measured yet.
 - Commits: the commit that adds this entry.
+
+### Meshes that only change their colors keep their acceleration structure
+A host that animates the colors or texture coordinates of a mesh with `remixapi_MeshInfoRefreshGeometryEXT` (glows, mist, foam) had its BLAS refit or rebuilt and its instances built anew on every refresh, although no vertex moved. The runtime now compares the shape of the mesh with the last refresh and only copies the new vertices when it is the same.
+- Options: added `rtx.hostImport.keepBlasOnContentRefresh` (default off), in Host Integration (API). The image is the same.
+- `rtx.geometry.optimizeAnimatedTexcoords` no longer copies over the vertices of view models and of meshes with wind, whose buffers hold vertices that Remix computed.
+- `[PerfCpu] transientPerFrame` has a new last field `content`: draws of such meshes, which `builtAssets` counted before.
+- Not measured yet. In the logs of an open-world game, 15 to 40 of these refreshes per frame caused most of its 25 to 90 instance builds per frame.
+- Tests: `tests/rtx/unit/test_mesh_refresh.cpp`.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi-Performance.md](RemixApi-Performance.md)
 
 ### A limit for how far particles fade in front of surfaces
 Particles fade out in front of the surface behind them over a share of the view distance (`rtx.particleSoftnessFactor`, 5 %). At 14 m that is 70 cm, so a fire in front of its logs nearly disappeared. The new option limits that distance, for path traced particles and for those the raster particle pass draws.
@@ -74,6 +244,120 @@ Particles fade out in front of the surface behind them over a share of the view 
 It named the denoisers only. DLSS, RTXDI, SHaRC, NRC, RTX Character Rendering, RTX IO, Image Scaling and Reflex are there now, with FSR and XeSS.
 - Options: none.
 - Commits: the commit that adds this entry.
+
+### Ground shows replacement textures without an sRGB mark
+A replacement material whose albedo is stored without an sRGB format, as old meshes with strong vertex colours need it, was skipped without a message where the ground mixes it with other textures, so the land kept the game's own textures. Such an albedo is now mixed as it is. Where the game reads the paint as sRGB, the log names the texture.
+- Commits: 6d022499b6c.
+- Docs: [ShaderLayers.md](../documentation/ShaderLayers.md)
+
+### Panels built from two facing sheets are no longer black
+Some games build a door panel or a sign from two one-sided sheets that face each other, so that each side shows the far sheet through the back of the near one. The camera ray culled the near sheet, but its shadow kept all light from the far one, which was then pure black. When a shadow ray is blocked close to a surface that the camera sees, the runtime now looks whether a sheet lies between that surface and the camera, and leaves its shadow out.
+- Options: added `rtx.culledSheetShadowDistance` (0, off).
+- Commits: c2cfbb23569, 7936337cb1b.
+- Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
+### A program can widen a lamp that stands inside a solid object
+Lamps of old games cast no shadows, so many stand inside the model they belong to and light nothing when ray traced. A program that knows which ones can now give such a point light a radius of its own through the `Falloff` field of its D3DLIGHT9. Its total strength stays the same. It lights nothing within the radius, since the samples of a point inside a sphere light come from behind that point and would light the outer walls of the housing.
+- Options: added `rtx.lightConversionPointLightRadiusFromFalloff` (default off).
+- Commits: a1a8490d23f, 2168bb9b016.
+- Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
+### Strong neon signs are as bright as the game shows them
+Games multiply the colour of a neon tube by a strength of 4 to 12. The cap for blended glow divided that strength out again, so such a sign had only about a fifth of its brightness. A blended glow above a set intensity is now brighter by the ratio, up to a level of its own, and keeps its colour. It is preset-independent, because it costs nothing. See-through parts gain only their share, so faint haze stays faint.
+- Options: added `rtx.hostCalibration.emissiveBlendWhiteIntensity` (0, off) and `rtx.hostCalibration.emissiveBlendStrongDisplayLevel` (4).
+- Commits: 78de6d6020b, b182faa1e75, 26b1c6a48f3, 947d172a8c2.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
+### People are no longer measured as ground at every step
+With `rtx.materialProbe.bakeGround`, a mesh whose shader mixes several textures is measured to tell whether it is ground. A person's skin does, so every step and pose was read back and measured anew. A shape that faced down as well as up at three places in a row is now known to be a closed object and is not measured at its next places. Only surfaces that lie like ground get the height grid they are compared by, and filling that grid no longer recomputes its limits for every cell.
+- Measured: before the change, in a hall with 15 people, this work took 4.3 ms of the 17 ms frame on the command thread, which is the thread that limits the frame there. After it, none of 2,019 stack samples shows the work, and the thread takes 15.3 ms a frame instead of 17 to 20 (laptop in quiet mode).
+- Commits: a6725b0a199.
+- Docs: [ShaderMaterialProbe.md](../documentation/ShaderMaterialProbe.md), "Moving meshes"
+
+### The game's own color grading can be switched off in the graphics settings
+Some games tint their finished picture for every place and weather, and with `rtx.worldSpaceCapture.gameScreenEffects` that works on the ray traced image. **Game's Color Grading** in the graphics settings switches off only those colors. Blur, fades and the effects of injuries stay. The game's plugin or wrapper does the work, so the switch shows only when it says that it can (`__grade.canLeaveOut`, `__grade.leaveOut`). It is a matter of taste, so the graphics presets leave it alone.
+- Options: added `rtx.tonemap.gameColorGrading` (on, as before).
+- Commits: bb5dabbb1c9.
+- Docs: [RemixGradeAPI.md](../documentation/RemixGradeAPI.md)
+
+### Ground keeps its layers above distant land seen before
+The ground bake left out a surface that lay above any other candidate, also one that was too steep for the bake. Games draw distant land as coarse blocks whose sides reach far down, so ground the player came to after seeing it from afar counted as stacked above such a block. It then showed only its first texture, such as gravel in place of a cracked road. Only surfaces the bake can hold count as below now.
+- Options: none.
+- Commits: 3b49ab2e4.
+- Docs: [ShaderMaterialProbe.md](../documentation/ShaderMaterialProbe.md)
+
+### Still objects need not be drawn in every frame
+A mod or a wrapper that controls what the engine draws can now draw objects that stand still only every few frames. The scene keeps them in between, also in view, so neither the game nor Remix spends time on draws that change nothing. Captured vertices last as long as the objects, so nothing is captured anew when an object is drawn again. The runtime tells the game while its picture is not path traced and everything has to be drawn (`__world.framesToKeepStillObjects`). The option saves time without a change of the picture, so the graphics presets leave it alone.
+- Options: added `rtx.antiCulling.object.framesToKeepStillObjects` (0, off).
+- Commits: 94f3e55e716.
+- Docs: [AntiCullingSystem.md](../documentation/AntiCullingSystem.md), [RemixWorldAPI.md](../documentation/RemixWorldAPI.md)
+
+### An object keeps its identity when the draws before it change
+A draw was told apart from others also by render states that have no effect on it, such as the reference of an alpha test that is off or the factors of a blend that is off. An application leaves these as an earlier draw set them, so an object got a new identity, and lost its history, whenever another draw came before it. The same states made the baked ground count as changed, and it was painted again in almost every frame. Only states with an effect count now.
+- Commits: 131b7dc5a64.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_unchanged_draw.cpp`.
+
+### HDR output through the game's own screen effects
+With `rtx.worldSpaceCapture.gameScreenEffects` the ray traced image passes through render targets of the game. Their 8-bit formats cut off everything brighter than the white of a page, so an HDR screen showed highlights of ordinary range. While HDR output is on, render targets of the screen's size now hold a 16-bit float image. The game still sees its own format, and what it reads back or uploads is converted. In one test scene at night the brightest lamps went from 460 to 2,130 nits.
+
+The game's colour grading can also brighten the image past the display's peak, to which it was tone mapped. Highlights above half of `rtx.tonemap.hdrPeakNits` now roll off towards it as the last step, on the screen and in screenshots, only with `gameScreenEffects` on.
+- Commits: dfcb7db8a18.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### Skinned characters stay the same objects from frame to frame
+A skinned mesh captured in world space took its place from the first constant that holds a world place, also when its shader does not read that constant. What the draw before had left there decided it, so a character could be a new object in every frame: built again, without motion vectors and without its denoised history. Its place is now that of its first bone, and constants a shader does not read are no longer looked at.
+- Options: none.
+- Commits: 1b186d0f495.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_shader_matrix.cpp`, `test_capture_plan.cpp`.
+
+### Characters that share a model all keep their textures
+In a room lit by many lamps, a game can draw the light of its characters first and multiply their textures over it afterwards. The passes of all characters with the same mesh, such as hands, counted as passes over one surface, so only the first character got the texture and the mesh was missing from the others. The first bones now tell the characters apart.
+- Options: none.
+- Commits: c6e8816f466.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), "Normal samplers and repeated lighting passes"
+
+### Skinned characters no longer wear a sheet of the game's fog
+With `rtx.worldSpaceCapture.skipDistanceFog`, the fog pass of a skinned mesh was not recognized as fog, because the bone weights of its vertices reach its output. The path tracer showed it as a see-through layer in the fog's color over the character. Bone weights and indices now count as part of the position.
+- Options: none.
+- Commits: d82656dd60f.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_cutout.cpp`.
+
+### Fog and reflection passes over people are left out before they are prepared
+With `rtx.worldSpaceCapture.skipUnchangedDraws`, a pass that ends before ray tracing is left out once it is known how it ends. That did not cover distance fog, untextured passes that multiply the picture and untextured passes over a textured mesh, nor any pass of a skinned mesh. These are now left out as well.
+- Options: none.
+- Commits: cad06c9f55b.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_unchanged_draw.cpp`.
+
+### Signs and windows with a measured glow are prepared only when they change
+With `rtx.worldSpaceCapture.skipUnchangedDraws`, a draw whose emission map the material probe measures was prepared in full in every frame, also long after its glow was known. It is now left out like any other unchanged draw. The `[UnchangedDraws]` report names draws without a color texture, draws whose opacity is measured and draws whose glow is measured apart from each other.
+- Options: none.
+- Commits: 61b42e5572f, 9fbffe4cab7.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_material_probe.cpp`.
+
+### Unchanged draws stay cheap after an option changes
+`rtx.worldSpaceCapture.skipUnchangedDraws` dropped all its records with every change of an option. A game that draws the objects out of view in turns, two frames in a row out of several, then never got new ones, and every such draw was prepared in full and captured again. The records now stay and are refreshed when their draw comes again.
+- Commits: e42a1e5cd9c.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### The background colour of rooms keeps its brightness in the dark
+The colour that `rtx.worldSpaceCapture.clearColorIntensity` shows past the windows of a room is now limited by `rtx.hostCalibration.seenEmissiveDisplayLevel`, as glowing surfaces are. Before, auto exposure lifted it in a dark room, and a nearly black background turned into a bright blue.
+- Commits: c2a21a04ae1.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### Dark unlit surfaces stay dark
+With `rtx.worldSpaceCapture.unlitTextures`, an unlit surface whose colour comes from its texture or its vertex colours took the strength of that colour as light without the display's gamma, unlike the other glowing surfaces. A plate behind a window that shows the dark blue of the night was about eight times too bright. White and stronger colours look the same as before.
+- Commits: bfc49342aa3.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### Bulbs with soft edges glow by their material colour
+With `rtx.worldSpaceCapture.materialGlowIntensity` above 0, a surface drawn with an ordinary alpha blend now also glows in the material state's emissive colour, in the measure of its opacity. Before, every blended draw stayed dark, for example a sign whose bulbs are cut out with soft edges.
+- Commits: decdcce1340.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 
 ### World-space capture: more draws find their place
 Instanced draws were left as raster and are now ray traced, each instance with vertices of its own. Vertices that a shader hides, such as terrain cut off at the edge of a region, are left out instead of stretching triangles across the scene. Camera-relative draws (`rtx.worldSpaceCapture.relativeClipMatrices`) use the camera of their own draw and stay exact far from the world's origin. The camera can also come from the view and projection transforms (`SetTransform`) that a game or its proxy sets, and weapons and hands with a field of view of their own are placed as view models.
@@ -176,6 +460,13 @@ Each captured draw read its material, vertices and constants again in every fram
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 - Tests: `test_capture_plan.cpp`, `test_unchanged_draw.cpp`.
 
+### What DLSS and Ray Reconstruction are told about sky and black surfaces
+Three options for the extra inputs the upscaler gets, all off or as before by default.
+- `rtx.numos.upscalerSkyMask` (default 1, as before; 2 = only open sky; 0 = off), in the menu under Clouds > Motion vectors. DLSS, Ray Reconstruction and FSR are told to take this frame's colour, not their history, by each pixel's share of sky, clouds and air. NVIDIA's DLSS Programming Guide (3.15) asks for a mask of only 0 and 1, on single problem spots, and warns of its borders. In fog the leaves around every gap to the sky turned into flat grey squares. The mask can now be 1 for sky with no surface within 3 pixels and 0 everywhere else. The composite then no longer carries the sky's share of each pixel through the haze.
+- `rtx.rayreconstruction.skyGuides` (default off): NVIDIA's DLSS-RR Integration Guide (3.4) recommends a diffuse albedo of 0.5 and a reflection distance of 65504 for sky pixels. The runtime gives 0 for both; the option gives the recommended ones.
+- `rtx.rayreconstruction.albedoGuideFloor` (default 0 = off): the least diffuse albedo Ray Reconstruction is told a surface has. It takes surfaces with next to none for brightly lit ones. Setting them to exactly 0, as the runtime does, did not help burnt logs whose picture is almost black: they came out white.
+- Commits: the commit that adds this entry.
+
 ### World-space capture: raster work that nobody sees is left out
 Captured draws still went through the whole raster pipeline into a picture that the ray traced image then covers. They can now run without pixels, and the game's shadow maps, reflections and other targets are left out when nothing reads them.
 - Options: added `rtx.worldSpaceCapture.captureWithoutPixels`, `skipReplacedRaster` and `skipUnreadTargets`.
@@ -204,12 +495,31 @@ A captured mesh is turned into world-space triangles, so it has no place of its 
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 - Tests: `test_mesh_place.cpp`, `test_table_copies.cpp`.
 
+### Replacement meshes can be read when they are first drawn
+All meshes of a mod are read at the start, also those that never come into the picture: a mod with 2,565 meshes and 77.7 million triangles took 20.5 seconds and 3 GB of system memory. With the new option the start only notes which meshes a mod replaces. The first draw of one asks for it, two to six threads read, and the mesh appears once it and its color texture are there. Until then the draw is left out. It is not shown with the game's own mesh, unless the mod keeps that or the wait gets longer than the time limit. Materials, lights and replacements without geometry are still read at the start, and so is everything with `rtx.initializer.asyncAssetLoading` off.
+- Options: added `rtx.usd.loadMeshesOnDemand` (default off) and `rtx.usd.loadMeshesOnDemandTimeLimit` (default 5 seconds, only used with it), in the developer menu under Enhancements.
+- Where Remix places replacements for the copies a D3D9 game draws from a table, it has to know all of them, so there all meshes are read in the background right after the start. The game's own copies are shown until then.
+- Without the option, reading takes less time too: equal vertices are found with a flat table instead of a hash map (4.9 instead of 10 to 12.4 ms for 250,632 triangles, measured alone), meshes that hold triangles already skip the triangulation, and a mesh with subsets that is used twice is read once.
+- A replacement of which no mesh can be read leaves the game's mesh in place. Before, nothing was drawn there.
+- A reload reads the meshes that are in use again at once, and the others when they are drawn. Meshes that are no longer drawn stay in system memory.
+- Log: `[ModMeshes] <mod>: N meshes with T triangles read in X ms, M MB in system memory` after a load. With the option also how many meshes are known at the start, and at most one line every 10 seconds on what was read since.
+- Commits: the commit that adds this entry.
+
 ### Mesh replacements follow the colours of the game's variants
-A game can draw one mesh in several colours that differ only in the vertices. One replacement for all of them now takes the colour of each variant. A replacement can also use its own vertex colours, and plants can differ a little from place to place.
+A game can draw one mesh in several colours that differ only in the vertices. One replacement for all of them now takes the colour of each variant. A replacement can also use its own vertex colours, and plants can differ a little from place to place. A mesh whose vertex colours the game does not use is never tinted, since the game may not even have filled them.
 - Options: added `rtx.replacementMeshVertexColor` and `rtx.replacementFoliageColorVariation` (0).
 - Commits: 1954ee1e7e7, 3ece05e3ce4.
 - Docs: [MeshReplacementTints.md](../documentation/MeshReplacementTints.md)
 - Tests: `test_vertex_color_tint.cpp`, `test_foliage_tint.cpp`.
+
+### See-through layers in fog take the air of the right distance
+The air in front of the see-through layers of a pixel (smoke, mist, beams, glass) went by the nearest of them. A thin veil of mist at the camera gave clouds on a mountain kilometers behind it the air of a few meters: they shone white through thick fog, with the outline of the mist cut into them. The distance now goes by what each layer shows and by the density of the fog. A single layer keeps its own distance. It holds with the NUMOS sky (`rtx.skyMode = 1`), and pixels with mirrored or refracted surfaces are as before.
+- Tests: `test_layer_distance`.
+- Commits: the commit that adds this entry.
+
+### Replacements come back at once when they are switched on in play
+`rtx.enableReplacementAssets`, `rtx.enableReplacementMeshes` and `rtx.enableReplacementMaterials` now have every captured draw translated again. Before, an object that was already described kept the game's own mesh until something else about it changed.
+- Commits: ae6c0923bcd.
 
 ### Light through leaves
 A cut-out surface can pass a share of the light that falls on it to its other side, in the colour of the leaf including its vertex colours. Leaves no longer select the slow kernels for layered materials or for shadows through glass.
@@ -217,21 +527,72 @@ A cut-out surface can pass a share of the light that falls on it to its other si
 - Measured: one thin-walled material cost 1.0 to 1.5 ms per frame before, with the kernels for shadows through glass, and 0.8 to 1.5 ms with the layered ones. After it, five places of one game took 15.22 / 15.25 / 15.63 / 16.05 / 11.40 ms with leaves that let light through (quiet mode).
 - Commits: 1954ee1e7e7, 3ece05e3ce4.
 
+### The light meter: a held exposure, glowing effects, haze and very dark scenes
+Five options for the Halo Meter, all neutral by default. They are for games with a day and a night, and for games whose effects follow the exposure (`rtx.hostCalibration.emissiveBlendsFollowExposure`).
+- `rtx.autoExposure.halo.holdMaxStops` (default 0 = no limit): the meter holds the exposure while almost only sky is in view. Waiting from night to noon with the camera up kept the night's exposure, and everything turned white. With this, a bright sky limits how far a held exposure may be off.
+- `rtx.autoExposure.halo.excludeGlowBeforeSky` and `excludeGlowBeforeSurfaces` (default off): the glow of effects in front of the sky or of a surface no longer counts as light. An aurora that fills the view could drive the exposure to its floor, and bright clouds on a mountain made the landscape about a stop darker.
+- `rtx.autoExposure.halo.excludeHaze` (default off, needs `excludeGlowBeforeSurfaces` and the v3 haze): the meter divides each pixel by the albedo of its surface, so haze in front of a dark tree counted as several times the light it is and misty views came out too dark, about half a stop at noon and three stops with the sun at the horizon. The composite pass now stores the haze of each surface pixel for the meter to take off.
+- `rtx.autoExposure.halo.pixelFloor` (default 0.0001, the old fixed value): below it every frame got the same exposure, whatever `meanFloorEv` and `maxEv` said. A real dawn with the sun 6 degrees under the horizon is darker than that.
+- Commits: the commit that adds this entry.
+
 ### Effects that add light look right by day and by night
 An additive effect no longer has to darken what is behind it, and it can keep its brightness on the screen at noon and at midnight as in a game's own picture. Faint effects keep their shading in dark places, and strong signs keep their colour instead of turning white.
 - Options: added `rtx.wboitAdditiveBlending`, `rtx.wboitAdditiveBackgroundLevel` (0), `rtx.hostCalibration.emissiveBlendsKeepShading`, `rtx.hostCalibration.emissiveBlendsFollowExposure` and `rtx.hostCalibration.seenEmissiveDisplayLevel` (0).
 - Commits: 1954ee1e7e7.
+
+### Sky and cloud work nobody sees can be left out
+The NUMOS sky spent the same time in a closed room as outdoors, and baked the cloud reflection dome anew on every frame of a slow weather change. Three options leave that work out, all off by default. The first two do not change the picture. With the third, clouds in reflections can trail a slow weather change by up to 2 %.
+- Options: added, all under `rtx.atmosphere.`: `cloudSkipUnseenTiles`, `hazeSkipEmptyInterior`, `cloudSecondaryLutDriftInterleave`, with controls in the NUMOS sky menu.
+- `cloudSkipUnseenTiles`: the on-screen cloud passes leave alone the 16x16 pixel tiles in which only surfaces in front of the clouds show. This frame's depth decides, so clouds are there in the same frame a door opens on the sky. Its pass `cloud_render_tiles` compiles only while the option is on.
+- `hazeSkipEmptyInterior`: in an interior without fog the v3 haze writes its empty volume once and then rests. The sky light cells and what particles read from them keep running.
+- `cloudSecondaryLutDriftInterleave`: the cloud reflection dome keeps its turns (Cloud Reflection Interleave) while sun and weather only drift. A jump, such as a weather command or fast travel, starts it over in that same frame.
+- `rtx.atmosphere.aerialPerspectiveFarLutInterval` above 1 now rebuilds the distant air whole in every frame in which an input moves by more than a visible step, so a sudden change arrives everywhere at once. No change at 1, the default.
+- Not measured yet.
+- Tests: `tests/rtx/unit/test_numos_features.cpp`, and in NUMOS `testCloudScreenTiles`, `testHazeSkipEmptyInterior`, `testBakeTurns` and `testBakeTurnsRenderer`.
+- Commits: the commit that adds this entry.
+- Docs: `docs/cloud-temporal-filter.md` and `docs/aerial-perspective-v2.md` in NUMOS.
 
 ### Smoke, dust and stains take the right light
 Blended particles beyond the range of the volumetric light cache are lit by the sun, a game's own particles can take the sky's light, and a half see-through layer can take the light of the surface behind it. Ray Reconstruction can drop the history of pixels where smoke passed in front of an open sky, which kept smudges there for seconds.
 - Options: added `rtx.particles.skyLitGameParticles`, `rtx.stochasticAlphaBlendBackingDistance` (0) and `rtx.rayreconstruction.clearSkyHistoryBehindParticles`.
 - Commits: 1954ee1e7e7.
 
+### See-through layers behind clouds take the air once
+Smoke, glass cards and other blended surfaces that lie behind or inside a cloud got the clouds and the air in the wrong way: a stochastic alpha blended surface took the air on top of the cloud's light, which already has its own, and the other layers took it before the cloud was laid over them. All now go the way of solid surfaces: first the cloud, then the air on what is not cloud. Pixels without clouds in front of a see-through layer do not change.
+- Needs a NUMOS that can lay one evaluated cloud over several values (the submodule moves along).
+- Commits: the commit that adds this entry.
+
 ### Lamps are no longer lost behind a sun that is blocked
 RTXDI ranks its light candidates without a shadow test, so a sun that is blocked everywhere, as in a room, won against the lamps in many pixels and made their light sparse and noisy. The distant light can now be tested first, with at most one shadow ray per pixel.
 - Options: added `rtx.di.distantLightVisibility`.
 - Measured: a lamp-lit room at the Medium preset, option off, on, and the light BVH: mean brightness 24.5, 27.4, 27.9; change from frame to frame (p99) 1.7, 1.0, 1.0.
 - Commits: 1954ee1e7e7.
+
+### The specular level can come from the normal texture's alpha (Remix API 1.22)
+Many older games keep how strongly a surface shines in the alpha of its normal texture. A host could only give one value for the whole material, or convert the texture into a map of its own. A flag of the dielectric specular now multiplies it by that alpha per texel.
+- API: `remixapi_MaterialInfoDielectricSpecularEXT` revision 3, `REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA`. Materials without the flag are unchanged.
+- Options: none. As before, `rtx.hostImport.enableMaterialDielectricSpecular` has to be on.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md), "Dielectric specular"
+
+### A light from the viewer's side on people (Remix API 1.22)
+Many games light their characters a little from the camera so that faces stay readable. Path traced without it, people are darker than the room around them. Instances marked `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`, or drawn with a texture of `rtx.viewerLitTextures`, can now get such a light. It follows the average light that the auto exposure's meter reads, only the camera sees it, and it casts no shadows and lights nothing else. Surfaces with a [texture cutout](../documentation/OpacityCutout.md) do not get it.
+- API: `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT` (`1u << 31`). USD category `remix_category:viewer_lit`.
+- Options: added `rtx.hostCalibration.viewerLight` (default 0 = off), in the photometer's section of the developer menu, and `rtx.viewerLitTextures`.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi-Plugin-Guide.md](../documentation/RemixApi-Plugin-Guide.md), "Instances and categories"
+
+### Lamps with a reach (Remix API 1.22)
+The lamps of many games end at a radius. A traced light falls off with the distance and never ends, so a hall full of lamps adds up to far more light than the game shows. A host can now give a sphere light the distance at which its light is gone. The light fades out softly towards it, and a light out of reach takes no samples from others. The same struct raises the limit of `rtx.hostCalibration.nearLightLimit` for one light, so a large fire may shine brighter on its surroundings than a candle.
+- API: `remixapi_LightInfoFalloffEXT` (`0x4E561011`), no new interface slot. A light without the struct is unchanged.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixApi.md](RemixApi.md)
+
+### A lamp can be kept from burning out what is right next to it
+A game's lamp shines from a point in the air and never gives more than its own level. A light moved to the tip of a flame gives its candle, hearth or wall a hundred times that. The new option is the most a single sphere light gives a surface: its falloff goes from 1 / d^2 to 1 / (d^2 + s^2), with s from the light's own strength, so light further away hardly changes. It holds for surfaces, reflections of the light and fog alike. Lights with a projected image are left out.
+- Options: added `rtx.hostCalibration.nearLightLimit` (default 0 = off), in the photometer's section of the developer menu.
+- Commits: the commit that adds this entry.
 
 ### View models: lamps in the hand and scopes
 A light right beside a held object can light it as from a chosen distance, so a lamp in the player's hand no longer turns the weapon white or the dust around it into fog. The empty parts of a scope's see-through layers can be passed without a full surface evaluation.
@@ -246,6 +607,11 @@ Displacement extras, particles along indirect rays and mixed ground are now comp
 - Measured: the composition takes 0.20 to 0.28 ms less in five places of New Vegas on an RTX 5080 Laptop. Compiler statistics only for the others: the displaced first hit kernel goes from 45,298 to 26,545 instructions on RADV (RDNA2), and the SHaRC query kernel's spilled registers from 1710 to 611. Cold compile times on the RTX 5080 Laptop in quiet mode, against dev before this change: the 23 kernels a default start binds take 102.1 s instead of 131.4 s (median of three runs). Part of that is the composition, 1.7 s instead of 18.1 s, because each haze has its own kernel now and the one for haze v3 (17.0 s) compiles only when it is used; without the composition it is 100.4 s instead of 113.3 s. The SHaRC query goes from 14.9 to 11.6 s, the SHaRC update from 14.3 to 11.8 s, the displaced PSR kernels from about 11 to about 8.5 s. The largest increase among the 23 is 0.7 s (first hit without displacement, 2.6 to 3.3 s). Slower are the kernels that have everything compiled in: ray generation, NRC, debug views and the full fallback of the slim kernels. They always carry the mixed ground and the texture cutout, so that every mode draws the same materials without another set of kernels. The 100 kernels whose code grew most take 874 s instead of 785 s together (+11 %, one run each), single ones up to 3.1 s more. Seven of them take over 30 s, and all seven did before (47 to 66 s, now 47 to 68 s). With default settings a frame binds the large ones only when the scene holds something the slim kernels leave out, such as a clear coat, skin with a diffusion profile, thin film or a ray portal. The first start compiles the full fallback kernels as well, to have them ready for that case. All 708 kernels that both versions have are 6.7 % larger together.
 - Commits: 1954ee1e7e7.
 - Docs: [ShaderVariants.md](ShaderVariants.md)
+
+### Leaf and grass cards whose normals point up
+Some games light their tree and grass cards like the ground: every vertex normal points up, at right angles to the card. Rounding decided for each triangle whether such a normal was turned upside down, so single triangles of a card came out dark. A normal at right angles to its triangle now stays as it is. The half of a far card that faces away from the light also shaded itself, because its shadow rays start on the viewer's side. The new option lets them start past the card.
+- Options: added `rtx.shadowRays.startFootprints` (default 0 = at the surface, as before; 1 is enough for such cards), in the developer menu with the other shadow ray options. Shadows inside one pixel are lost with it. It holds for direct light, not for indirect rays and not for RTXDI's own visibility rays.
+- Commits: the commit that adds this entry.
 
 ### Moving meshes are updated instead of built again
 Geometry with an opacity micromap cannot be updated, so swaying plants and people with cut out hair were built in full in every frame. Geometry whose vertices keep changing can go without a micromap. A skinned or captured object also keeps its geometry when only its material changes.

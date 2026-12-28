@@ -91,8 +91,19 @@ bool indirectCachePassFinishPath(RayHitInfo rayHitInfo, inout PathState pathStat
 
     const vec3 radianceAttenuation = calcVolumetricAttenuation(cb.volumeArgs, none, true, 0.0f, pathState.origin, pathState.direction);
     accumulateRadiance(pathState, evalIndirectSkyRadiance(pathState) * radianceAttenuation);
+    if (roomLightReaches(pathState) && pathState.skyGatherEligible)
+    {
+      // Without the fog's attenuation, as in integrator_indirect.slangh.
+      accumulateRadiance(pathState, roomLightAlongMatteRay(pathState.direction, false, 0.0f));
+    }
     sharcOnMiss(pathState);
     return true;
+  }
+
+  // The room's light on a surface seen in a mirror needs that surface's colour, so its textures.
+  if (roomLightReaches(pathState) && !pathState.skyGatherEligible)
+  {
+    return false;
   }
 
   Ray ray;
@@ -145,6 +156,11 @@ bool indirectCachePassFinishPath(RayHitInfo rayHitInfo, inout PathState pathStat
 
   sharcCountFirstHit();
   pathState.firstBounceHitDistance = float16_t(min(float16Max, pathState.segmentHitDistance));
+  if (roomLightReaches(pathState))
+  {
+    // Before the fog's attenuation, as in integrator_indirect.slangh.
+    accumulateRadiance(pathState, roomLightAlongMatteRay(pathState.direction, true, pathState.segmentHitDistance));
+  }
   accumulateThroughput(pathState, calcVolumetricAttenuation(cb.volumeArgs, none, false, rayHitInfo.hitDistance, ray.origin, ray.direction));
   accumulateRadiance(pathState, cachedRadiance);
   return true;

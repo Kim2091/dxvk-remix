@@ -118,7 +118,18 @@ namespace dxvk {
   LensManager::TextureHashLookup LensManager::s_textureHashLookup = nullptr;
 
   LensManager::LensManager(DxvkDevice* device)
-    : CommonDeviceObject(device) {
+    : CommonDeviceObject(device)
+    , m_resizeEvents([this](const ResizeRelease& release) {
+        if (release.downscaledExtent) {
+          m_features = {};
+        }
+        if (release.targetExtent) {
+          m_colorCopy = {};
+          m_peripheralBlur[0] = {};
+          m_peripheralBlur[1] = {};
+        }
+      }) {
+    device->getCommon()->getResources().addEventHandler(m_resizeEvents);
   }
 
   void LensManager::addLens(uint64_t id, const LensDesc& lens, const LensPose* previousPose) {

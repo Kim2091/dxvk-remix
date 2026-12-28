@@ -564,6 +564,8 @@ dxvk_src = files([
   'rtx_render/rtx_wave_size.cpp',
   'rtx_render/rtx_wave_size.h',
   'rtx_render/rtx_wave_size_choice.h',
+  'rtx_render/rtx_air_shadow.cpp',
+  'rtx_render/rtx_air_shadow.h',
   'rtx_render/rtx_xess.cpp',
   'rtx_render/rtx_xess.h',
   'rtx_render/rtx_zone.h',
@@ -622,6 +624,7 @@ dxvk_src = files([
 
   'rtx_render/rtx_gui_widgets.cpp',
   'rtx_render/rtx_gui_widgets.h',
+  'rtx_render/rtx_highlight_roll_off.h',
   'rtx_render/rtx_option_blocking_popup.cpp',
   'rtx_render/rtx_option_blocking_popup.h',
 

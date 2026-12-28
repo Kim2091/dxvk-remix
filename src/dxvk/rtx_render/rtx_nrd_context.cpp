@@ -166,7 +166,15 @@ namespace dxvk {
   }
 
   NRDContext::NRDContext(DxvkDevice* device, DenoiserType type)
-    : CommonDeviceObject(device), m_vkd(device->vkd()), m_type(type) {
+    : CommonDeviceObject(device), m_vkd(device->vkd()), m_type(type)
+    , m_resizeEvents([this](const ResizeRelease& release) {
+        // prepareResources makes them again.
+        if (release.downscaledExtent) {
+          destroyResources();
+        }
+      }) {
+    device->getCommon()->getResources().addEventHandler(m_resizeEvents);
+
     m_hNRD = nrd::initialize();
 
     if (m_hNRD == NULL) {

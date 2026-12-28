@@ -23,10 +23,15 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+
+#include "../../util/xxHash/xxhash.h"
 
 // The decisions behind cheap per-frame geometry refreshes, kept free of device code so they can be unit tested
 // (tests/rtx/unit/test_mesh_refresh.cpp):
 // - rtx.hostImport.refreshGeometryInPlace: which path a surface of remixapi_CreateMesh takes;
+// - rtx.hostImport.keepBlasOnContentRefresh: whether a refresh moved a vertex, and which geometry can take new colors
+//   and texture coordinates without an update of its BLAS;
 // - rtx.rebuildParticleBlas: whether a per-geometry BLAS is rebuilt instead of refit;
 // - the spare BLAS of a geometry that is rebuilt every frame: whether it can take the build, and when it is given back;
 // - rtx.refitMergedBucketsInPlace: whether a dirty merged bucket refits the BLAS it already has.
@@ -62,6 +67,67 @@ namespace dxvk::mesh_refresh {
       return SurfacePath::InPlace;
     }
     return SurfacePath::Allocate;
+  }
+
+  // Hashes the part of a surface that its BLAS and its shading frame depend on: positions, normals, indices and counts.
+  // Two refreshes with the same hash differ at most in colors and texture coordinates.
+  // vertices points to the first vertex. Its first shapeBytes bytes are the position and the normal.
+  // Returns 0, which never matches, for a surface without vertices.
+  inline uint64_t shapeHash(const void* vertices, size_t vertexStride, size_t shapeBytes, size_t vertexCount,
+                            const uint32_t* indices, size_t indexCount) {
+    if (vertices == nullptr || vertexCount == 0) {
+      return 0;
+    }
+    constexpr size_t kChunkBytes = 3072;
+    uint8_t chunk[kChunkBytes];
+    const uint64_t counts[2] = { vertexCount, indexCount };
+    uint64_t hash = XXH3_64bits(counts, sizeof(counts));
+    const uint8_t* src = static_cast<const uint8_t*>(vertices);
+    size_t used = 0;
+    for (size_t i = 0; i < vertexCount; ++i, src += vertexStride) {
+      if (used + shapeBytes > kChunkBytes) {
+        hash = XXH3_64bits_withSeed(chunk, used, hash);
+        used = 0;
+      }
+      std::memcpy(chunk + used, src, shapeBytes);
+      used += shapeBytes;
+    }
+    hash = XXH3_64bits_withSeed(chunk, used, hash);
+    if (indices != nullptr && indexCount > 0) {
+      hash = XXH3_64bits_withSeed(indices, indexCount * sizeof(uint32_t), hash);
+    }
+    return hash != 0 ? hash : 1;
+  }
+
+  // Whether a refresh left the shape of its surface alone. A hash of 0 means that the shape is not known.
+  inline bool sameShape(uint64_t lastHash, uint64_t hash) {
+    return hash != 0 && hash == lastHash;
+  }
+
+  // What is known about geometry whose vertices are about to be overwritten in the buffer its BLAS was built from.
+  struct VertexCopyInput {
+    bool vertexShader = false;       // the vertices come from a captured vertex shader
+    bool skinned = false;            // the buffer holds the posed vertices, not the mesh's
+    bool wind = false;               // the buffer holds the vertices the wind moved
+    bool smoothNormals = false;      // the buffer holds generated normals
+    bool viewModel = false;          // the perspective correction of a view model may have moved the vertices
+    bool sharedBuffer = false;       // the buffer belongs to the mesh or to several geometries
+    bool interleaved = false;        // the source has the cached layout and formats the card reads
+    bool sameLayout = false;         // every attribute lies where the cached geometry has it
+    uint32_t vertexCount = 0;
+    uint32_t cachedVertexCount = 0;
+    size_t vertexBytes = 0;          // aligned as the cached buffer is
+    size_t cachedBytes = 0;          // 0 without a cached buffer
+  };
+
+  // Whether the new vertices can be copied over the cached ones. The BLAS keeps its addresses, and nothing that was
+  // computed into the cached buffer is lost.
+  inline bool canCopyVerticesInPlace(const VertexCopyInput& in) {
+    if (in.vertexShader || in.skinned || in.wind || in.smoothNormals || in.viewModel || in.sharedBuffer) {
+      return false;
+    }
+    return in.interleaved && in.sameLayout && in.vertexCount != 0 && in.vertexCount == in.cachedVertexCount &&
+           in.cachedBytes != 0 && in.vertexBytes == in.cachedBytes;
   }
 
   // rtx.rebuildParticleBlas: a per-geometry BLAS that would be refit this frame is rebuilt instead when it holds
