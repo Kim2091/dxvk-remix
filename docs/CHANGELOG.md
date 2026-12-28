@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Water and mirrors show the sky as bright as the sky itself
+With `rtx.skyProvider.displayLimit` set, the glow that thin clouds make of the sun counted as the sun's disk in reflections and stayed far above the limit, so a lake could turn white at sunset. Only the disks themselves stay above it now. Water and polished surfaces whose reflection the indirect pass traces follow the limit as well; surfaces with a roughness above 0.4 keep the sky's true light. Nothing changes while the limit and the other display settings of the sky are off.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Clouds and thick haze look the same before mountains as before the sky
 With `rtx.skyProvider.paletteAmount` set, low clouds in front of a mountain did not get the palette's cloud colour and limit, so peaks were pale cut-outs. They get both now, and thick haze over land goes over to the sky's colour at the same height. Nothing changes while the palette is off.
 - Options: none.

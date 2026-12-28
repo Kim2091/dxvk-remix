@@ -3171,9 +3171,21 @@ void geometryPSRResolverVertex(
                                           /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
                                           NUMOS_SKY_DISKS_ALL);
         skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f);
-        // Water and mirrors show the sky as bright as the composite does.
-        skyRadiance = skyDisplayLimitWithDisks(skyRadiance, cb.skyDisplayGain, cb.skyDisplayFloor, cb.skyDisplayLimit,
-                                               cb.skyPalette, skyProviderHeight(ray.direction));
+        // Water and mirrors show the sky as bright as the composite does. Only the disks themselves stay above the limit. The
+        // glow that thin clouds make of the sun is as bright as a disk but degrees wide, and turned a whole lake white at
+        // sunset. So where the sky is far above the limit, it is read again without the disks to tell the two apart.
+        vec3 disks = vec3(0.0f);
+        if (cb.skyDisplayLimit > 0.0f && skyDisplayLuminance(skyRadiance) > 1000.0f * cb.skyDisplayLimit)
+        {
+          vec3 withoutDisks = skyProviderRadiance(ray.direction, geometryPSRResolverState.pixelCoordinate,
+                                                  /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
+                                                  NUMOS_SKY_DISKS_NONE);
+          withoutDisks = skyProviderHazeSky(withoutDisks, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f);
+          disks = max(skyRadiance - withoutDisks, vec3(0.0f));
+          skyRadiance = withoutDisks;
+        }
+        skyRadiance = disks + skyDisplayLimitWithoutDisks(skyRadiance, cb.skyDisplayGain, cb.skyDisplayFloor,
+                                                          cb.skyDisplayLimit, cb.skyPalette, skyProviderHeight(ray.direction));
       }
       else
       {
