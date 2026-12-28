@@ -25,7 +25,8 @@ namespace dxvk {
     }
 
     // Note: A gobo is immutable, so the same gobo object means the same gobo.
-    if (m_gobo != newLight.m_gobo || std::memcmp(&m_goboUp, &newLight.m_goboUp, sizeof(m_goboUp)) != 0) {
+    if (m_gobo != newLight.m_gobo || std::memcmp(&m_goboUp, &newLight.m_goboUp, sizeof(m_goboUp)) != 0 ||
+        m_nearLightLimit != newLight.m_nearLightLimit || m_reach != newLight.m_reach) {
       return false;
     }
 
@@ -61,7 +62,7 @@ namespace dxvk {
       const RtSphereLight& a = m_sphereLight;
       const RtSphereLight& b = newLight.m_sphereLight;
       return a.getHash() == b.getHash() && same(a.getPosition(), b.getPosition()) && same(a.getRadiance(), b.getRadiance()) &&
-        same(a.getRadius(), b.getRadius()) && sameShaping(a.getShaping(), b.getShaping()) &&
+        same(a.getRadius(), b.getRadius()) && a.isDarkInside() == b.isDarkInside() && sameShaping(a.getShaping(), b.getShaping()) &&
         same(a.getVolumetricRadianceScale(), b.getVolumetricRadianceScale());
     }
     case RtLightType::Rect:

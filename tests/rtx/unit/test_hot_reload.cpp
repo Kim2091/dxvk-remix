@@ -219,6 +219,89 @@ static void testOrphanSweepOnPureDeletionReload() {
   Logger::info("testOrphanSweepOnPureDeletionReload passed");
 }
 
+// rtx.usd.loadMeshesOnDemand: an unread bucket is exchanged once its geometry is there, and whoever draws the old
+// one has to notice.
+static void testUnreadMeshIsExchanged() {
+  AssetReplacements live;
+  constexpr XXH64_hash_t kMesh = 0x2222;
+
+  auto unread = std::make_shared<ReplacementBucket>();
+  unread->unreadPrim = "/RootNode/meshes/mesh_2222";
+  live.setMesh(kMesh, std::shared_ptr<ReplacementBucket>(unread));
+  if (!hasMeshBucket(live, kMesh) || live.isMeshRead(kMesh)) {
+    throw DxvkError("an unread mesh must be known, but not count as read");
+  }
+
+  auto read = std::make_shared<ReplacementBucket>();
+  if (live.exchangeMesh(kMesh, read.get(), read) || unread->stale.load()) {
+    throw DxvkError("a bucket the table does not hold must not be exchanged");
+  }
+  if (!live.exchangeMesh(kMesh, unread.get(), read) || !unread->stale.load() || !live.isMeshRead(kMesh)) {
+    throw DxvkError("the read bucket must take the place of the unread one and mark it stale");
+  }
+
+  // The replacement could not be read.
+  if (!live.exchangeMesh(kMesh, read.get(), nullptr) || !read->stale.load() || hasMeshBucket(live, kMesh)) {
+    throw DxvkError("an exchange with nothing must take the replacement away");
+  }
+
+  Logger::info("testUnreadMeshIsExchanged passed");
+}
+
+// An edit of a material that is named after a hash must reach the unread mesh that brings it along.
+static void testCollectMeshesUsingMaterialsFindsUnreadMeshes() {
+  AssetReplacements live;
+  auto unread = std::make_shared<ReplacementBucket>();
+  unread->unreadPrim = "/RootNode/meshes/mesh_3333";
+  unread->unreadMaterials = { 0xAAAA };
+  live.setMesh(0x3333, std::move(unread));
+
+  std::unordered_set<XXH64_hash_t> meshes;
+  live.collectMeshesUsingMaterials({ 0xBBBB }, meshes);
+  if (!meshes.empty()) {
+    throw DxvkError("an unread mesh must not be dirtied by a material it does not use");
+  }
+  live.collectMeshesUsingMaterials({ 0xAAAA }, meshes);
+  if (meshes.count(0x3333) == 0) {
+    throw DxvkError("an unread mesh must be dirtied by its material");
+  }
+
+  Logger::info("testCollectMeshesUsingMaterialsFindsUnreadMeshes passed");
+}
+
+// Geometry of a replaced bucket is out of date even while a draw still holds that bucket. A mesh that is read on
+// demand after the reload must not find it.
+static void testReplacedGeometryIsSweptWhileInUse() {
+  AssetReplacements live, scratch;
+  constexpr XXH64_hash_t kMesh = 0x4444;
+  constexpr XXH64_hash_t kKeptMesh = 0x5555;
+
+  const auto addMesh = [&live](XXH64_hash_t mesh, XXH64_hash_t geometryHash) {
+    std::vector<AssetReplacement> replacements;
+    replacements.emplace_back("/mesh");
+    replacements.back().geometry = live.storeGeometry(geometryHash, MeshReplacement{});
+    live.set<AssetReplacement::eMesh>(mesh, std::move(replacements));
+  };
+  addMesh(kMesh, 0xF001);
+  addMesh(kKeptMesh, 0xF002);
+  const std::shared_ptr<const ReplacementBucket> drawn = live.get<AssetReplacement::eMesh>(kMesh);
+
+  setMeshBucket(scratch, kMesh);
+  AssetChanges info;
+  info.dirtyMeshHashes = { kMesh };
+  live.mergeFrom(std::move(scratch), info);
+
+  std::shared_ptr<MeshReplacement> out;
+  if (live.getGeometry(0xF001, out)) {
+    throw DxvkError("geometry of a replaced bucket must be swept, even while a draw holds the bucket");
+  }
+  if (!live.getGeometry(0xF002, out)) {
+    throw DxvkError("geometry of an unchanged mesh must stay");
+  }
+
+  Logger::info("testReplacedGeometryIsSweptWhileInUse passed");
+}
+
 // Simulates modify+undo: two hot-reloads where a standalone material was never
 // dirty — it must survive both.
 static void testModifyUndoCyclePreservesStandaloneMat() {
@@ -1419,6 +1502,9 @@ int main() {
     dxvk::testStandaloneMatSurvivesHotReload();
     dxvk::testDeletedMatErasedFromCache();
     dxvk::testOrphanSweepOnPureDeletionReload();
+    dxvk::testUnreadMeshIsExchanged();
+    dxvk::testCollectMeshesUsingMaterialsFindsUnreadMeshes();
+    dxvk::testReplacedGeometryIsSweptWhileInUse();
     dxvk::testModifyUndoCyclePreservesStandaloneMat();
     dxvk::testSeedMaterialsFromReusesUnchangedMaterial();
     dxvk::testSeedMaterialsFromExcludesDirtyHashes();

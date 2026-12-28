@@ -659,9 +659,12 @@ SurfaceInteraction surfaceInteractionCreate<let GenerateTangents : bool>(
     normals[2] = safeNormalize(mul(surface.normalObjectToWorld, normals[2]), triangleNormal);
 
     // Really the only reason to flip this normal is for double-sided geometry.  Do not flip based on view vector!
-    normals[0] *= dot(normals[0], flippedTriangleNormal) >= float16_t(0.0) ? 1 : -1;
-    normals[1] *= dot(normals[1], flippedTriangleNormal) >= float16_t(0.0) ? 1 : -1;
-    normals[2] *= dot(normals[2], flippedTriangleNormal) >= float16_t(0.0) ? 1 : -1;
+    // A normal at right angles to the triangle has no side: grass and tree cards that are lit like the ground they stand
+    // on point up. Rounding decided whether those were turned upside down, triangle by triangle.
+    const float kNoSideCosine = 0.01f;
+    normals[0] *= dot(normals[0], flippedTriangleNormal) >= -kNoSideCosine ? 1 : -1;
+    normals[1] *= dot(normals[1], flippedTriangleNormal) >= -kNoSideCosine ? 1 : -1;
+    normals[2] *= dot(normals[2], flippedTriangleNormal) >= -kNoSideCosine ? 1 : -1;
 
     const vec3 interpolatedNormal = safeNormalize(interpolateHitAttribute(normals, bary), triangleNormal);
     sccrEdgeCurvature = sccrPhongEdgeCurvature(worldPositions, normals, flippedTriangleNormal);

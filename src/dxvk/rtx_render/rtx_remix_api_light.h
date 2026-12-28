@@ -34,5 +34,13 @@ namespace dxvk {
     // Sets the light's bounce light factor from the struct.
     // Returns false when the factor is negative or not finite.
     bool applyIndirect(RtLight& light, const remixapi_LightInfoIndirectEXT& src);
+
+    // Returns the chain's remixapi_LightInfoFalloffEXT.
+    // Returns nullptr when there is none or its body is too small for revision 1.
+    const remixapi_LightInfoFalloffEXT* findFalloff(const void* pNext);
+
+    // Sets the falloff of a sphere light from the struct. Other light types store it and do not use it.
+    // Returns false when a value is negative or not finite.
+    bool applyFalloff(RtLight& light, const remixapi_LightInfoFalloffEXT& src);
   }
 }

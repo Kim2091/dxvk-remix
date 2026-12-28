@@ -351,6 +351,37 @@ namespace dxvk {
     return true;
   }
 
+  bool TransientLane::updateContent(const Rc<DxvkContext>& ctx, Entry& entry, const ExternalDrawState& state,
+                                    const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef, uint32_t frame) {
+    using Geometry = RetainedScene::Geometry;
+    const std::vector<RasterGeometry>& submeshes = *submeshesRef;
+    if (!RtxOptions::HostImport::keepBlasOnContentRefresh() || entry.skinned || submeshes.size() != entry.subs.size() ||
+        submeshes.size() != entry.materialHashes.size() || entry.submeshes.lock() == submeshesRef) {
+      return false;
+    }
+    for (size_t i = 0; i < submeshes.size(); ++i) {
+      const MaterialData* material = m_scene.resolveExternalDrawMaterial(state, submeshes[i]);
+      if ((material != nullptr ? material->getHash() : kEmptyHash) != entry.materialHashes[i]) {
+        return false;
+      }
+      const Submesh& sub = entry.subs[i];
+      if (sub.geometry == nullptr) {
+        continue;  // an ignored material
+      }
+      if (sub.instance == nullptr || sub.instance->isMarkedForGC() ||
+          !m_retained.contentInPlaceReady(*static_cast<const Geometry*>(sub.geometry), submeshes[i], frame)) {
+        return false;
+      }
+    }
+    for (size_t i = 0; i < submeshes.size(); ++i) {
+      if (entry.subs[i].geometry != nullptr) {
+        m_retained.updateContentInPlace(ctx, *static_cast<Geometry*>(entry.subs[i].geometry), submeshesRef, i);
+      }
+    }
+    entry.submeshes = submeshesRef;
+    return true;
+  }
+
   void TransientLane::release(Entry& entry) {
     for (Submesh& sub : entry.subs) {
       if (sub.instance != nullptr) {
@@ -421,6 +452,9 @@ namespace dxvk {
     } else {
       const bool moved = !sameBits(objectToWorld, entry->objectToWorld);
       const bool descriptionMatches = descriptionHash(state) == entry->descHash;
+      if (descriptionMatches && !blocked && updateContent(ctx, *entry, state, submeshesRef, frame)) {
+        ++m_stats.content;
+      }
       const bool assetsMatch = descriptionMatches && assetsCurrent(*entry, state, submeshesRef);
       const bool sameDescription = !blocked && descriptionMatches && assetsMatch;
       const bool samePose = state.drawCall.getSkinningState().boneHash == entry->boneHash;

@@ -98,7 +98,8 @@ namespace dxvk {
     // Also answers a new rtx.screenshot.thumbnailRequest from the latest ray traced frame.
     // Call it at present, after the frame's own rendering and before the Remix menu or the DXVK HUD is drawn
     // into the back buffer. hdrOutput tells whether the back buffer holds HDR10 output (rtx_tone_mapping.h).
-    void capture(DxvkContext* ctx, const Rc<DxvkImage>& backBuffer, bool hdrOutput);
+    // highlightPeak is the peak that highlights roll off to at present (rtx_highlight_roll_off.h).
+    void capture(DxvkContext* ctx, const Rc<DxvkImage>& backBuffer, bool hdrOutput, float highlightPeak = 0.0f);
 
     // Keeps a downscaled copy of the ray traced frame for rtx.screenshot.thumbnailRequest. Call it right after the
     // frame is written to the game's render target, before the game draws its interface into it.

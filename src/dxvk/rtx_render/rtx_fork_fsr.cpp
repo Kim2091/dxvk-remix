@@ -195,6 +195,14 @@ namespace dxvk {
     m_unavailable = false;
   }
 
+  void DxvkFSR::releaseOnResize(const ResizeRelease& release) {
+    // The context is made for the output resolution and takes any render resolution up to it.
+    // Without a context, dispatch() makes a new one.
+    if (release.targetExtent) {
+      destroyFSRContext();
+    }
+  }
+
   DxvkFSR::Status DxvkFSR::getStatus() const {
     if (m_unavailable) {
       return Status::Failed;

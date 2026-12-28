@@ -236,6 +236,8 @@ namespace dxvk {
     virtual void onFrameBegin(Rc<DxvkContext>& ctx, const FrameBeginContext& frameBeginCtx) override;
     virtual bool onActivation(Rc<DxvkContext>& ctx) override;
     virtual void onDeactivation() override;
+    virtual void createTargetResource(Rc<DxvkContext>& ctx, const VkExtent3D& targetExtent) override;
+    virtual void releaseTargetResource() override;
     virtual void releaseDownscaledResource() override;
     virtual void createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) override;
 

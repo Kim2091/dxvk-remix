@@ -43,6 +43,12 @@ namespace dxvk {
                "Applies the grade a game sets through the __grade.* game values (saturation, contrast, brightness, tint; "
                "documentation/RemixGradeAPI.md) on top of the grade preset, every frame. Turn it on for a game whose plugin "
                "publishes its own color grading (for example the weather's and location's look). Off, the game values are ignored.");
+    RTX_OPTION_ARGS("rtx.tonemap", bool, gameColorGrading, true,
+                    "Keeps the color grading that the game itself applies to its picture for a place or a weather, such as a "
+                    "tint, less color or more contrast. Turn it off to see the image without those colors. Blur, fades and the "
+                    "effects of injuries stay. Works only with a game plugin or wrapper that can leave the grading out "
+                    "(documentation/RemixGradeAPI.md), and does nothing otherwise.",
+                    args.flags = RtxOptionFlags::UserSetting);
     RTX_OPTION("rtx.tonemap", std::string, gradePresetDirectory, std::string("rtx-remix/colorgrade"),
                "Folder of the color grade preset files (<name>.conf), relative to the game's folder unless absolute.");
 
@@ -57,6 +63,10 @@ namespace dxvk {
     static color_grade::Params current();
     // The game's grade from the __grade.* game values; neutral for keys that are not set or do not parse.
     static color_grade::GameGrade gameGradeValues();
+    // Returns true when the game has set __grade.canLeaveOut, so it follows rtx.tonemap.gameColorGrading.
+    static bool gameFollowsGradingChoice();
+    // Hands rtx.tonemap.gameColorGrading to the game as __grade.leaveOut.
+    static void publishGradingChoice();
 
     enum class SaveResult { Saved, InvalidName, WriteFailed };
     static SaveResult savePreset(const std::string& name, const color_grade::Params& params);
@@ -72,6 +82,8 @@ namespace dxvk {
     static void showImguiSettings();
     // The user menu's preset picker.
     static void showUserPresetPicker();
+    // The switch for the game's own color grading. Shows nothing when the game does not follow it.
+    static void showGradingChoice();
   };
 
 }

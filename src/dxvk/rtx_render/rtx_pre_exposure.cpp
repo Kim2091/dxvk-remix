@@ -18,6 +18,8 @@ namespace dxvk {
     // Exposure readback ring: the 1x1 exposure texture is copied into the next slot after the auto exposure
     // ran, and read once the GPU is done with it. Never waits.
     constexpr uint32_t kReadbackSlots = 3;
+    // The second texel of the halo meter's state (four floats) lies behind the exposure in the same buffer.
+    constexpr VkDeviceSize kMeterOffset = 16;
     // The drift past which NRD history restarts. ReLAX tracks squared radiance in 16 bits, which limits the range.
     constexpr int32_t kDenoiserExposureStops = 4;
     struct ReadbackSlot {
@@ -33,6 +35,7 @@ namespace dxvk {
       uint64_t readSequence = 0;  // newest copy read back
       float exposure = 1.0f;      // the auto exposure last read back (1 until the first one arrives)
       float tracked = 1.0f;       // exposure x 2^bias this frame's P follows
+      float averageLight = 0.0f;  // the meter's average light last read back, 0 while nothing was metered
       int32_t log2P = 0;
       float p = 1.0f;
       float ratio = 1.0f;
@@ -57,8 +60,11 @@ namespace dxvk {
       if (slot.sequence > s.readSequence) {
         float value = 1.0f;
         std::memcpy(&value, slot.buffer->mapPtr(0), sizeof(float));
+        float averageLight = 0.0f;
+        std::memcpy(&averageLight, slot.buffer->mapPtr(kMeterOffset), sizeof(float));
         if (std::isfinite(value) && value > 0.0f) {
           s.exposure = value;
+          s.averageLight = std::isfinite(averageLight) && averageLight > 0.0f ? averageLight : 0.0f;
           s.readSequence = slot.sequence;
         }
       }
@@ -94,8 +100,8 @@ namespace dxvk {
     }
   }
 
-  void PreExposure::queueExposureReadback(DxvkContext* ctx, const Resources::Resource& exposure) {
-    if (!enable() || exposure.image == nullptr) {
+  void PreExposure::queueExposureReadback(DxvkContext* ctx, const Resources::Resource& exposure, const Resources::Resource& meter) {
+    if (!enable() || exposure.image == nullptr || meter.image == nullptr) {
       return;
     }
     State& s = state();
@@ -119,6 +125,8 @@ namespace dxvk {
     subresource.baseArrayLayer = 0;
     subresource.layerCount = 1;
     ctx->copyImageToBuffer(slot.buffer, 0, 0, 0, exposure.image, subresource, VkOffset3D { 0, 0, 0 },
+                           VkExtent3D { 1, 1, 1 });
+    ctx->copyImageToBuffer(slot.buffer, kMeterOffset, 0, 0, meter.image, subresource, VkOffset3D { 1, 0, 0 },
                            VkExtent3D { 1, 1, 1 });
     slot.sequence = ++s.sequence;
     slot.pending = true;
@@ -148,6 +156,10 @@ namespace dxvk {
 
   float PreExposure::trackedExposure() {
     return state().tracked;
+  }
+
+  float PreExposure::averageLight() {
+    return DxvkAutoExposure::enabled() && enable() ? state().averageLight : 0.0f;
   }
 
   void PreExposure::showImguiSettings() {

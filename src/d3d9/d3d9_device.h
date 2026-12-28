@@ -676,6 +676,29 @@ namespace dxvk {
     D3D9_VK_FORMAT_MAPPING LookupFormat(
       D3D9Format            Format) const;
 
+    // Whether a new texture can hold the game's scene on its way to HDR10 output, so that its image needs a high range.
+    // See documentation/WorldSpaceShaderCapture.md, "The game's own screen effects".
+    bool WantsHighRangeImage(const D3D9_COMMON_TEXTURE_DESC& Desc) const;
+
+    // Creates an image that holds what goes into or comes out of a high range image in the game's own format.
+    Rc<DxvkImage> CreateCopyImage(VkExtent3D Extent, VkFormat Format);
+
+    // Fills a region of a high range image from tightly packed bytes of the given format.
+    void EmitUploadInFormat(
+      const Rc<DxvkImage>&            Image,
+      const VkImageSubresourceLayers& Layers,
+            VkOffset3D                Offset,
+            VkExtent3D                Extent,
+      const DxvkBufferSlice&          Source,
+            VkFormat                  Format);
+
+    // Copies one subresource of an image without multisampling into a new image of the given format and returns it.
+    Rc<DxvkImage> EmitCopyInFormat(
+      const Rc<DxvkImage>&            Image,
+      const VkImageSubresourceLayers& Layers,
+            VkExtent3D                Extent,
+            VkFormat                  Format);
+
     const DxvkFormatInfo* UnsupportedFormatInfo(
       D3D9Format            Format) const;
 

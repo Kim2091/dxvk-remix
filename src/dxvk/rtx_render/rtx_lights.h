@@ -259,6 +259,15 @@ struct RtSphereLight {
     return m_radius;
   }
 
+  // Whether points inside the sphere get no light.
+  bool isDarkInside() const {
+    return m_darkInside;
+  }
+
+  void setDarkInside(bool darkInside) {
+    m_darkInside = darkInside;
+  }
+
   const RtLightShaping& getShaping() const {
     return m_shaping;
   }
@@ -282,6 +291,7 @@ private:
   float m_radius;
   RtLightShaping m_shaping;
   float m_volumetricRadianceScale;
+  bool m_darkInside = false;
 
   XXH64_hash_t m_cachedHash;
 };
@@ -794,6 +804,13 @@ struct RtLight {
     return m_gobo.get();
   }
 
+  // Shapes the falloff of a sphere light. nearLightLimit raises rtx.hostCalibration.nearLightLimit for this light, 0 = the
+  // option's value. reach is the distance at which the light is gone, 0 = no end. See remixapi_LightInfoFalloffEXT.
+  void setFalloff(const float nearLightLimit, const float reach) {
+    m_nearLightLimit = nearLightLimit;
+    m_reach = reach;
+  }
+
   // Sets the gobo texture's state for the current frame. The size is that of the asset's top mip.
   // An index of BINDING_INDEX_INVALID renders the light without its gobo.
   void setGoboTexture(const uint16_t textureIndex, const uint32_t width, const uint32_t height, const VkFormat format) const;
@@ -858,6 +875,8 @@ private:
   // replacements keyed on a light's hash still match it.
   std::shared_ptr<const RtLightGobo> m_gobo;
   Vector3 m_goboUp { 0.0f, 1.0f, 0.0f };
+  float m_nearLightLimit = 0.0f;
+  float m_reach = 0.0f;
   // Note: Set each frame by LightManager::trackGoboTextures before the bindless tables are built.
   mutable uint16_t m_goboTextureIndex = BINDING_INDEX_INVALID;
   mutable uint16_t m_goboTextureWidth = 1;

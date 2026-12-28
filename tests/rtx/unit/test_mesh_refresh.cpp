@@ -20,12 +20,16 @@
 * DEALINGS IN THE SOFTWARE.
 */
 // The decisions behind cheap per-frame geometry refreshes (rtx_mesh_refresh.h): which path a refreshed surface takes
-// under rtx.hostImport.refreshGeometryInPlace, when rtx.rebuildParticleBlas rebuilds into the spare BLAS, and when
+// under rtx.hostImport.refreshGeometryInPlace, what rtx.hostImport.keepBlasOnContentRefresh takes for an unchanged shape
+// and where it can copy the vertices, when rtx.rebuildParticleBlas rebuilds into the spare BLAS, and when
 // rtx.refitMergedBucketsInPlace refits a dirty merged bucket's own BLAS.
 // Also which geometry counts as changing for rtx.opacityMicromap.changingGeometryFrames (rtx_blas_refit.h).
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 #include "../../../src/dxvk/rtx_render/rtx_blas_refit.h"
 #include "../../../src/dxvk/rtx_render/rtx_mesh_refresh.h"
@@ -89,6 +93,118 @@ namespace {
     empty.vertexBytes = 0;
     empty.slotVertexBytes = 0;
     expect(chooseSurfacePath(empty) == SurfacePath::Usual, "a surface without vertices takes the usual path");
+  }
+
+  // The layout of remixapi_HardcodedVertex.
+  struct Vertex {
+    float position[3];
+    float normal[3];
+    float texcoord[2];
+    uint32_t color;
+    uint32_t pad[7];
+  };
+
+  struct Mesh {
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+
+    explicit Mesh(uint32_t quads) {
+      for (uint32_t v = 0; v < quads * 4; ++v) {
+        Vertex vertex {};
+        vertex.position[0] = float(v);
+        vertex.position[1] = float(v % 7);
+        vertex.normal[2] = 1.f;
+        vertex.color = 0xFFFFFFFFu;
+        vertices.push_back(vertex);
+      }
+      for (uint32_t q = 0; q < quads; ++q) {
+        for (const uint32_t corner : { 0u, 1u, 2u, 0u, 2u, 3u }) {
+          indices.push_back(q * 4 + corner);
+        }
+      }
+    }
+
+    uint64_t hash() const {
+      return shapeHash(vertices.data(), sizeof(Vertex), offsetof(Vertex, texcoord), vertices.size(), indices.data(),
+                       indices.size());
+    }
+  };
+
+  void testShapeHash() {
+    // Part of a chunk of the hash, exactly one chunk, a second chunk with one quad, and many chunks.
+    for (const uint32_t quads : { 1u, 32u, 33u, 500u }) {
+      const Mesh mesh(quads);
+      const uint64_t base = mesh.hash();
+      expect(base != 0 && mesh.hash() == base, "the hash is stable");
+
+      Mesh content = mesh;
+      for (Vertex& vertex : content.vertices) {
+        vertex.color = 0x10203040u;
+        vertex.texcoord[0] += 0.25f;
+        vertex.texcoord[1] -= 3.f;
+      }
+      expect(sameShape(base, content.hash()), "colors and texture coordinates are not part of the shape");
+
+      for (const size_t v : { size_t(0), mesh.vertices.size() / 2, mesh.vertices.size() - 1 }) {
+        Mesh moved = mesh;
+        moved.vertices[v].position[2] += 1.0e-4f;
+        expect(!sameShape(base, moved.hash()), "any moved vertex is another shape");
+        Mesh turned = mesh;
+        turned.vertices[v].normal[0] = 0.01f;
+        expect(!sameShape(base, turned.hash()), "a turned normal is another shape");
+      }
+      Mesh wound = mesh;
+      std::swap(wound.indices[mesh.indices.size() - 1], wound.indices[mesh.indices.size() - 2]);
+      expect(!sameShape(base, wound.hash()), "other indices are another shape");
+      Mesh fewer = mesh;
+      fewer.indices.resize(mesh.indices.size() - 3);
+      expect(!sameShape(base, fewer.hash()), "a triangle less is another shape");
+      Mesh unindexed = mesh;
+      unindexed.indices.clear();
+      expect(!sameShape(base, unindexed.hash()), "a mesh without indices is another shape");
+    }
+    expect(Mesh(3).hash() != Mesh(4).hash(), "other counts are another shape");
+    expect(shapeHash(nullptr, 64, 24, 0, nullptr, 0) == 0, "a surface without vertices has no known shape");
+    expect(!sameShape(0, 0), "two unknown shapes are not the same");
+    expect(!sameShape(0, Mesh(1).hash()), "the first refresh with a hash is an update");
+  }
+
+  VertexCopyInput copyable() {
+    VertexCopyInput in;
+    in.interleaved = true;
+    in.sameLayout = true;
+    in.vertexCount = 100;
+    in.cachedVertexCount = 100;
+    in.vertexBytes = 6400;
+    in.cachedBytes = 6400;
+    return in;
+  }
+
+  void testVertexCopy() {
+    expect(canCopyVerticesInPlace(copyable()), "a plain mesh with the cached layout takes the copy");
+    const auto rejects = [](bool VertexCopyInput::*member, bool value) {
+      VertexCopyInput in = copyable();
+      in.*member = value;
+      return !canCopyVerticesInPlace(in);
+    };
+    expect(rejects(&VertexCopyInput::vertexShader, true), "not over captured vertices");
+    expect(rejects(&VertexCopyInput::skinned, true), "not over a pose");
+    expect(rejects(&VertexCopyInput::wind, true), "not over vertices the wind moved");
+    expect(rejects(&VertexCopyInput::smoothNormals, true), "not over generated normals");
+    expect(rejects(&VertexCopyInput::viewModel, true), "not over a view model's corrected vertices");
+    expect(rejects(&VertexCopyInput::sharedBuffer, true), "not into a buffer that others read");
+    expect(rejects(&VertexCopyInput::interleaved, false), "not from a source that needs a conversion");
+    expect(rejects(&VertexCopyInput::sameLayout, false), "not when an attribute appears, goes or moves");
+    VertexCopyInput in = copyable();
+    in.vertexCount = 99;
+    expect(!canCopyVerticesInPlace(in), "not with another vertex count");
+    in = copyable();
+    in.vertexBytes = 6464;
+    expect(!canCopyVerticesInPlace(in), "not with another buffer size");
+    in = VertexCopyInput {};
+    in.interleaved = true;
+    in.sameLayout = true;
+    expect(!canCopyVerticesInPlace(in), "not without a cached buffer");
   }
 
   void testParticleRebuild() {
@@ -258,6 +374,8 @@ namespace {
 
 int main() {
   testSurfacePath();
+  testShapeHash();
+  testVertexCopy();
   testParticleRebuild();
   testSpare();
   testBucketRefitInPlace();

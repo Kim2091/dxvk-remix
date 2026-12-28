@@ -775,7 +775,7 @@ namespace dxvk {
                                     const Inputs& textures, const Bools& bools, bool legacyMultiply) const {
     std::vector<float> values(nodes.size(), 0);
     std::vector<uint8_t> state(nodes.size(), 0);
-    std::function<bool(uint32_t)> visit = [&](uint32_t id) {
+    const auto visit = [&](const auto& self, uint32_t id) -> bool {
       if (!id || id >= nodes.size()) { return false; }
       if (state[id]) { return state[id] == 1; }
       const auto& n = nodes[id];
@@ -792,23 +792,23 @@ namespace dxvk {
         values[id] = texel[n.component];
       } else if (n.op == Op::Select) {
         // Only the side that is taken has to give a number.
-        if (!visit(n.args[0])) { return false; }
+        if (!self(self, n.args[0])) { return false; }
         const uint32_t taken = n.args[values[n.args[0]] >= 0.f ? 1 : 2];
-        if (!visit(taken)) { return false; }
+        if (!self(self, taken)) { return false; }
         values[id] = values[taken];
       } else if (n.op == Op::Switch && bools) {
         const uint32_t taken = n.args[bools(n.reg) ? 0 : 1];
-        if (!visit(taken)) { return false; }
+        if (!self(self, taken)) { return false; }
         values[id] = values[taken];
       } else if (n.op == Op::Relative) {
-        if (!visit(n.args[0])) { return false; }
+        if (!self(self, n.args[0])) { return false; }
         constexpr float kRegisters = 256.f;
         const float reg = std::round(values[n.args[0]]) + float(n.reg);
         if (!(reg >= 0.f && reg < kRegisters)) { return false; }
         values[id] = constants(uint32_t(reg))[n.component];
       } else {
         if (!arity(n.op)) { return false; }
-        for (int i = 0; i < arity(n.op); ++i) { if (!visit(n.args[i])) { return false; } }
+        for (int i = 0; i < arity(n.op); ++i) { if (!self(self, n.args[i])) { return false; } }
         const float a = values[n.args[0]];
         const float b = values[n.args[1]];
         values[id] = legacyMultiply && n.op == Op::Mul && (a == 0.f || b == 0.f) ? 0.f : calculate(n.op, a, b, values[n.args[2]]);
@@ -818,7 +818,7 @@ namespace dxvk {
       return true;
     };
     for (size_t i = 0; i < count; ++i) {
-      if (!visit(roots[i]) || !std::isfinite(values[roots[i]])) { return false; }
+      if (!visit(visit, roots[i]) || !std::isfinite(values[roots[i]])) { return false; }
       results[i] = values[roots[i]];
     }
     return true;
@@ -1008,9 +1008,10 @@ namespace dxvk {
       std::vector<uint32_t> constants;
       // The nodes of the input components.
       std::vector<uint32_t> inputs;
+      // The channels read of each sampler, as sampler times 4 plus channel.
+      std::vector<uint32_t> texels;
       // Constants looked up by a number, such as bones.
       bool indexed = false;
-      bool textures = false;
     };
     Reads readsOf(const DxsoShaderMath& math, std::vector<uint32_t> stack) {
       Reads result;
@@ -1030,7 +1031,9 @@ namespace dxvk {
           result.inputs.push_back(id);
         }
         result.indexed |= n.op == Op::Relative;
-        result.textures |= n.op == Op::Texture;
+        if (n.op == Op::Texture) {
+          result.texels.push_back(n.reg * 4 + n.component);
+        }
         for (int i = 0; i < arity(n.op); ++i) {
           stack.push_back(n.args[i]);
         }
@@ -1082,12 +1085,15 @@ namespace dxvk {
     // again in every call. This does it once per set of constants, together with everything the constants alone decide.
     class RepeatedEvaluation {
     public:
-      // The constants stay in use, so what the functions refer to has to outlive this object.
-      RepeatedEvaluation(const DxsoShaderMath& math, std::vector<uint32_t> roots, DxsoShaderMath::Constants constants, DxsoShaderMath::Bools bools)
+      // The constants stay in use, so what the functions refer to has to outlive this object. The registers in `changing`,
+      // in ascending order, are read again in every run.
+      RepeatedEvaluation(const DxsoShaderMath& math, std::vector<uint32_t> roots, DxsoShaderMath::Constants constants, DxsoShaderMath::Bools bools,
+                         std::vector<uint32_t> changing = {})
         : m_math(math)
         , m_roots(std::move(roots))
         , m_constants(std::move(constants))
         , m_bools(std::move(bools))
+        , m_changing(std::move(changing))
         , m_nodes(math.nodes.size()) {
         for (uint32_t& root : m_roots) {
           root = root < m_nodes.size() ? root : 0;
@@ -1216,7 +1222,8 @@ namespace dxvk {
           step.copy = true;
           step.args = { *taken, 0, 0 };
         }
-        bool varying = n.op == Op::Input || n.op == Op::Texture;
+        bool varying = n.op == Op::Input || n.op == Op::Texture || (n.op == Op::Relative && !m_changing.empty()) ||
+          (n.op == Op::Constant && std::binary_search(m_changing.begin(), m_changing.end(), n.reg));
         for (uint32_t arg : step.args) {
           prepare(arg);
           varying |= m_nodes[arg].varying;
@@ -1239,6 +1246,7 @@ namespace dxvk {
       std::vector<uint32_t> m_roots;
       DxsoShaderMath::Constants m_constants;
       DxsoShaderMath::Bools m_bools;
+      std::vector<uint32_t> m_changing;
       std::vector<Node> m_nodes;
       std::vector<Step> m_steps;
     };
@@ -1268,7 +1276,7 @@ namespace dxvk {
       result.map = map;
       result.light = light;
       const Reads pixel = readsOf(ps, { light.begin(), light.end() });
-      if (pixel.textures || pixel.indexed) {
+      if (!pixel.texels.empty() || pixel.indexed) {
         return std::nullopt;
       }
       for (uint32_t id : pixel.inputs) {
@@ -1283,7 +1291,7 @@ namespace dxvk {
       const Reads vertex = readsOf(vs, result.feeds);
       // With a second register it is open which one holds the light. A row of a matrix that turns the axes answers a
       // change the same way.
-      if (vertex.textures || pixel.constants.size() + vertex.constants.size() != 1) {
+      if (!vertex.texels.empty() || pixel.constants.size() + vertex.constants.size() != 1) {
         return std::nullopt;
       }
       result.lightInVertexShader = pixel.constants.empty();
@@ -1746,22 +1754,31 @@ namespace dxvk {
     using Fill = std::function<void(uint32_t, Lanes&)>;
 
     // One channel of oC0 in one sample. `input` and `texel` change the made-up values of an input register and a texel.
+    // The constants differ between samples alone, so one evaluation per channel and sample serves every question.
+    std::vector<std::optional<RepeatedEvaluation>> evaluations(size_t(kSamples) * 4);
     const auto output = [&](uint32_t lane, uint32_t sample, Kind texels, const Fill& input, const Fill& texel, float& result) {
       const auto values = [sample](Kind kind, uint32_t reg) {
         Lanes value;
         for (uint32_t i = 0; i < 4; ++i) { value[i] = sampleValue(sample, kind, reg, i); }
         return value;
       };
-      const auto constants = [&](uint32_t reg) {
-        // Every second sample has negative constants too.
-        Lanes value = values(kConstant, reg);
-        for (float& v : value) { v = (sample & 1) != 0 ? 2.f * v - 1.f : v; }
-        return value;
-      };
+      if (math.outputs[0][lane] == 0) {
+        return false;
+      }
+      std::optional<RepeatedEvaluation>& evaluation = evaluations[size_t(sample) * 4 + lane];
+      if (!evaluation) {
+        const auto constants = [values, sample](uint32_t reg) {
+          // Every second sample has negative constants too.
+          Lanes value = values(kConstant, reg);
+          for (float& v : value) { v = (sample & 1) != 0 ? 2.f * v - 1.f : v; }
+          return value;
+        };
+        const auto bools = [sample](uint32_t reg) { return sampleValue(sample, kBool, reg, 0) > 0.5f; };
+        evaluation.emplace(math, std::vector<uint32_t> { math.outputs[0][lane] }, constants, bools);
+      }
       const auto inputs = [&](uint32_t reg, Lanes& value) { value = values(kInput, reg); input(reg, value); return true; };
       const auto textures = [&](uint32_t reg, Lanes& value) { value = values(texels, reg); texel(reg, value); return true; };
-      const auto bools = [&](uint32_t reg) { return sampleValue(sample, kBool, reg, 0) > 0.5f; };
-      return math.outputs[0][lane] != 0 && math.evaluate(math.outputs[0][lane], constants, result, inputs, textures, bools);
+      return evaluation->run(inputs, textures, &result);
     };
     // Sets one channel of one register, and changes its other channels among the first `moved`.
     const auto set = [](uint32_t reg, uint32_t lane, float own, uint32_t moved) {
@@ -1867,12 +1884,30 @@ namespace dxvk {
       use.evaluated = output(0, sample, kTexel, asIs, asIs, value) && output(1, sample, kTexel, asIs, asIs, value) &&
                       output(2, sample, kTexel, asIs, asIs, value);
     }
+    // A component that a channel does not read cannot scale it, which rules out most of them without an evaluation.
+    std::array<uint64_t, 4> read;
+    bool readsTexelAlpha = !hasTexture;
+    for (uint32_t lane = 0; lane < 4; ++lane) {
+      const Reads reads = readsOf(math, { math.outputs[0][lane] });
+      read[lane] = 0;
+      for (const uint32_t id : reads.inputs) {
+        read[lane] |= uint64_t(1) << (math.nodes[id].reg * 4 + math.nodes[id].component);
+      }
+      if (lane == 3) {
+        readsTexelAlpha |= std::find(reads.texels.begin(), reads.texels.end(), sampler * 4 + 3) != reads.texels.end();
+      }
+    }
+    const auto reads = [&](uint32_t lane, uint32_t reg, uint32_t component) { return ((read[lane] >> (reg * 4 + component)) & 1u) != 0; };
     for (uint32_t reg = 0; reg < math.inputSemantics.size(); ++reg) {
       if (math.inputSemantics[reg] >= 0) {
-        use.color |= uint16_t(scalesColor(reg, false) || (hasTexture && scalesColor(reg, true)) ? 1u << reg : 0u);
-        use.alpha |= uint16_t(scalesAlpha(reg, 3) ? 1u << reg : 0u);
-        for (uint32_t component = 0; component < 3; ++component) {
-          use.fades |= uint64_t(scalesAlpha(reg, component) ? 1u : 0u) << (reg * 4 + component);
+        if (reads(0, reg, 0) && reads(1, reg, 1) && reads(2, reg, 2)) {
+          use.color |= uint16_t(scalesColor(reg, false) || (hasTexture && scalesColor(reg, true)) ? 1u << reg : 0u);
+        }
+        for (uint32_t component = 0; component < 4; ++component) {
+          if (readsTexelAlpha && reads(3, reg, component) && scalesAlpha(reg, component)) {
+            use.alpha |= uint16_t(component == 3 ? 1u << reg : 0u);
+            use.fades |= uint64_t(component == 3 ? 0u : 1u) << (reg * 4 + component);
+          }
         }
       }
     }
@@ -1888,6 +1923,8 @@ namespace dxvk {
 
     // The registers that reach each channel of the colour with the component of the same name.
     std::array<std::vector<uint32_t>, 3> read;
+    // Whether each channel of the colour reads the same channel of the sampler's texel. One that does not shows no surface.
+    std::array<bool, 3> textured = {};
     uint64_t inputs = 0;
     for (uint32_t lane = 0; lane < 3; ++lane) {
       std::vector<bool> seen(math.nodes.size(), false);
@@ -1904,6 +1941,8 @@ namespace dxvk {
           read[lane].push_back(node.reg);
         } else if (node.op == Op::Input && node.reg < 16) {
           inputs |= uint64_t(1) << (node.reg * 4 + node.component);
+        } else if (node.op == Op::Texture && node.reg == sampler && node.component == lane) {
+          textured[lane] = true;
         }
         open.insert(open.end(), node.args.begin(), node.args.end());
       }
@@ -1917,7 +1956,14 @@ namespace dxvk {
       }
     }
 
-    for (const uint32_t constant : registers) {
+    // What the constants of an evaluation are at the moment: the register that is tried, the value of its channel, and
+    // whether its other channels change as well.
+    uint32_t constant = 0;
+    float tintValue = 0.f;
+    bool othersMoved = false;
+    std::vector<std::optional<RepeatedEvaluation>> evaluations(size_t(kSamples) * 3);
+    for (const uint32_t candidate : registers) {
+      constant = candidate;
       for (uint32_t weight = 0; weight < 64; ++weight) {
         if ((((weights & inputs) >> weight) & 1u) == 0) {
           continue;
@@ -1930,13 +1976,20 @@ namespace dxvk {
             for (uint32_t i = 0; i < 4; ++i) { value[i] = sampleValue(sample, kind, reg, i); }
             return value;
           };
-          std::array<float, 2> ends;
-          for (uint32_t end = 0; end < 2; ++end) {
-            const auto constants = [&](uint32_t reg) {
+          std::optional<RepeatedEvaluation>& evaluation = evaluations[size_t(sample) * 3 + lane];
+          if (!evaluation) {
+            const auto constants = [values, lane, &constant, &tintValue, &othersMoved](uint32_t reg) {
               Lanes value = values(kConstant, reg);
-              for (uint32_t i = 0; reg == constant && i < 3; ++i) { value[i] = i == lane ? tint : moveOthers ? 1.f - value[i] : value[i]; }
+              for (uint32_t i = 0; reg == constant && i < 3; ++i) { value[i] = i == lane ? tintValue : othersMoved ? 1.f - value[i] : value[i]; }
               return value;
             };
+            const auto bools = [sample](uint32_t reg) { return sampleValue(sample, kBool, reg, 0) > 0.5f; };
+            evaluation.emplace(math, std::vector<uint32_t> { math.outputs[0][lane] }, constants, bools, registers);
+          }
+          tintValue = tint;
+          othersMoved = moveOthers;
+          std::array<float, 2> ends;
+          for (uint32_t end = 0; end < 2; ++end) {
             const auto registerInputs = [&](uint32_t reg, Lanes& value) {
               value = values(kInput, reg);
               if (reg == weight / 4) { value[weight % 4] = amount; }
@@ -1947,8 +2000,7 @@ namespace dxvk {
               if (reg == sampler) { value[lane] = float(end); }
               return true;
             };
-            const auto bools = [&](uint32_t reg) { return sampleValue(sample, kBool, reg, 0) > 0.5f; };
-            if (math.outputs[0][lane] == 0 || !math.evaluate(math.outputs[0][lane], constants, ends[end], registerInputs, textures, bools)) {
+            if (!evaluation->run(registerInputs, textures, &ends[end])) {
               return std::numeric_limits<float>::quiet_NaN();
             }
           }
@@ -1959,6 +2011,9 @@ namespace dxvk {
         bool holds = true;
         for (uint32_t sample = 0; sample < kSamples && holds; ++sample) {
           for (uint32_t lane = 0; lane < 3 && holds; ++lane) {
+            if (!textured[lane]) {
+              continue;
+            }
             const float plain = slope(sample, lane, 0.3f, 0.f, false);
             // This sample's values hide the surface, as a cutout does.
             if (!(std::abs(plain) > 1e-3f)) {

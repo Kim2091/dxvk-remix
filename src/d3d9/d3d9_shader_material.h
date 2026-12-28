@@ -22,6 +22,8 @@ namespace dxvk {
   // that shortens its waits by up to half.
   class RemeasurePace {
   public:
+    // Returns true when the next content has to be measured, without counting it.
+    bool isDue() const { return m_wait == 0; }
     // Call once per new content. Returns true when it has to be measured.
     bool due() {
       if (m_wait != 0) {

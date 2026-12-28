@@ -153,6 +153,10 @@ namespace dxvk {
     }
     RemixGui::DragFloat("Host lights (stops)", &HostCalibration::lightsEvObject(), 0.05f, -24.0f, 24.0f, "%.2f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.lightsEv: converts the game's light units to physical.");
+    RemixGui::DragFloat("Most light next to a lamp", &HostCalibration::nearLightLimitObject(), 0.01f, 0.0f, 1000.0f, "%.2f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.nearLightLimit: a small light gives a surface right next to it "
+                                  "no more than this, in the game's light units, so a flame does not burn out its "
+                                  "candle or hearth. 0 = off.");
     RemixGui::DragFloat("Host emissives vs lights (stops)", &HostCalibration::emissiveOffsetEvObject(), 0.05f, -24.0f, 24.0f, "%.2f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveOffsetEv: emissives are scaled by 2^(lightsEv + this).");
     RemixGui::Checkbox("Effects glow relative to exposure", &HostCalibration::exposureRelativeEmissiveBlendsObject());
@@ -170,6 +174,16 @@ namespace dxvk {
     RemixGui::Checkbox("Effects are as bright by day", &HostCalibration::emissiveBlendsFollowExposureObject());
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendsFollowExposure: in daylight such effects are brightened "
                                   "to the level above, so a fire looks the same by day as at night. Needs the option above.");
+    RemixGui::DragFloat("Light on people from the viewer's side", &HostCalibration::viewerLightObject(), 0.01f, 0.0f, 8.0f, "%.2f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.viewerLight: people get a faint light from where you look, as in many "
+                                  "games, so that faces are not too dark. A multiple of the picture's average light. 0 = off.");
+    RemixGui::DragFloat("Effect intensity of white", &HostCalibration::emissiveBlendWhiteIntensityObject(), 0.1f, 0.0f, 1024.0f, "%.1f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendWhiteIntensity: a blended glow with a higher intensity than "
+                                  "this is brighter than the level above, as strong neon signs are in a game's own picture. "
+                                  "Needs \"Effects keep their shading\". 0 = off.");
+    RemixGui::DragFloat("Strongest effect display level", &HostCalibration::emissiveBlendStrongDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendStrongDisplayLevel: how bright the white of the strongest "
+                                  "blended glow gets. Needs the option above.");
     RemixGui::DragFloat("Seen glow display level", &HostCalibration::seenEmissiveDisplayLevelObject(), 0.001f, 0.0f, 16.0f, "%.4f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.seenEmissiveDisplayLevel: how bright solid glowing surfaces (lit "
                                   "signs, lamps, screens) look to the camera at most, at emissive intensity 1. The light "

@@ -379,16 +379,18 @@ namespace dxvk {
                  "Without it such a layer has only the texture's own colour, so raindrops are grey and hard to see by day. Only "
                  "layers with an ordinary alpha blend change.");
       RTX_OPTION("rtx.worldSpaceCapture", float, materialGlowIntensity, 0.f,
-                 "Above 0, solid world-space captured draws glow in the emissive colour of Direct3D's material state "
+                 "Above 0, world-space captured draws glow in the emissive colour of Direct3D's material state "
                  "(IDirect3DDevice9::SetMaterial), with this emissive intensity where that colour is 1. The surface emits its "
                  "texture in that colour and is lit as before. A game or its proxy sets the state for surfaces with a glow of "
                  "their own, such as light bulbs, wall lamps and neon signs, whose shader adds the glow to the light in the "
-                 "room, where it cannot be told apart. 0 does not read the state.");
+                 "room, where it cannot be told apart. Of the blended draws, only those with an ordinary alpha blend glow. "
+                 "0 does not read the state.");
       RTX_OPTION("rtx.worldSpaceCapture", float, clearColorIntensity, 0.f,
                  "Above 0, camera rays that leave the scene show the colour the game cleared its picture to, with this emissive "
                  "intensity, while the game draws no sky, as in rooms. Many games clear a room's picture to its fog colour and "
                  "match the backdrops behind its windows to it. Use the same value as for "
-                 "rtx.worldSpaceCapture.unlitColorIntensity. The light the sky, the sun and the moon give to surfaces does not "
+                 "rtx.worldSpaceCapture.unlitColorIntensity. rtx.hostCalibration.seenEmissiveDisplayLevel limits its "
+                 "brightness as it does for glowing surfaces. The light the sky, the sun and the moon give to surfaces does not "
                  "change. 0 always shows the sky.");
       RTX_OPTION("rtx.worldSpaceCapture", bool, sceneCopyGlass, false,
                  "Renders world-space captured draws whose shader mixes a copy of the scene into a plain colour, such as drinking "
@@ -560,7 +562,8 @@ namespace dxvk {
                  "everything the game drew before its interface. A picture the game saves of its scene, as for the background "
                  "of a menu, then holds the ray traced image too, and what the game draws in front of such a picture, such as a "
                  "lock or a terminal, is drawn by the game itself. Needs a game that draws its scene into a render target "
-                 "before the screen. The game's own colour grading then also changes the image.");
+                 "before the screen. The game's own colour grading then also changes the image. With HDR output, render targets of "
+                 "the screen's size are kept in a high range format, so bright highlights survive these effects.");
       RTX_OPTION("rtx.worldSpaceCapture", bool, objectsOverLivePicture, false,
                  "With rtx.worldSpaceCapture.gameScreenEffects: ray traces an object that the game draws in front of a picture "
                  "of its scene, such as a device in the player's hands, together with that scene. This needs a game or mod that "
@@ -1660,6 +1663,17 @@ namespace dxvk {
       bool known = false;
     };
     fast_unordered_map<RewrittenMeshDirection> m_rewrittenMeshDirections;
+    // The latest measured direction by shaders, stages and switches. It stands in for a mesh that has to wait.
+    fast_unordered_map<DxsoBumpFrame> m_pairDirections;
+    // The time this frame spent on measuring. Past the budget, further meshes wait for a later frame.
+    static constexpr double kNormalDirectionBudgetMs = 2.0;
+    // The same limit for shaders that have no measured direction yet.
+    static constexpr double kNewNormalDirectionBudgetMs = 8.0;
+    struct DirectionBudget {
+      uint32_t frame = 0;
+      double ms = 0.0;
+    };
+    DirectionBudget m_directionBudget;
     fast_unordered_map<Rc<DxvkImageView>> m_flippedNormalMaps;
     fast_unordered_set m_normalMapDirectionsLogged;
     fast_unordered_set m_loggedMaterialColorShaders;
@@ -1826,7 +1840,7 @@ namespace dxvk {
     void applyAddedColour(uint32_t albedoStage);
     // rtx.worldSpaceCapture.brightenedLayers: adds the constant of DxsoSurfaceColour::brightened to a blended layer's colour.
     void applyBrightenedLayer(uint32_t albedoStage);
-    // rtx.worldSpaceCapture.materialGlowIntensity: a solid, lit draw emits its texture in the material state's emissive colour.
+    // rtx.worldSpaceCapture.materialGlowIntensity: a lit draw emits its texture in the material state's emissive colour.
     void applyMaterialGlow();
     fast_unordered_set m_materialGlowLogged;
     fast_unordered_set m_sceneCopyLogged;
@@ -2091,7 +2105,7 @@ namespace dxvk {
       };
       fast_unordered_map<ShaderLightingSurface> m_shaderLightingSurfaces;
       // The entry of the surface a draw lies on. Multipass layouts can bind different vertex streams for the same index
-      // range, so the index range names the surface. place is the draw's placementKey.
+      // range, so the index range names the surface, with the bones of a skinned mesh. place is the draw's placementKey.
       ShaderLightingSurface& shaderLightingSurface(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
                                                    const DrawContext& drawContext, XXH64_hash_t place);
       uint32_t m_shaderLightLogFrames = 0;
@@ -2278,6 +2292,8 @@ namespace dxvk {
     // back and writes the result; the application thread asks for and reads results under m_upFacingMutex.
     struct UpFacingRequest {
       uint64_t key = 0;
+      // ProbeDraw::shape of the draw.
+      uint64_t shape = 0;
       // The read-back measures the facing for upFacing, writes a mesh dump when dumpHeader is set, or both.
       bool facing = true;
       std::string dumpHeader;
@@ -2308,6 +2324,9 @@ namespace dxvk {
     std::vector<UpFacingPending> m_upFacingPending;
     mutable dxvk::mutex m_upFacingMutex;
     fast_unordered_map<UpFacingResult> m_upFacingResults;
+    // Under m_upFacingMutex. See documentation/ShaderMaterialProbe.md, "Moving meshes".
+    ClosedShapes m_closedShapes;
+    bool isClosedShape(uint64_t shape) const;
     // Application thread: keys whose next replayed capture is to be checked.
     fast_unordered_set m_upFacingWanted;
     // Application thread: asks for a facing check of the surface's next replayed capture. Returns the result once one
@@ -2372,6 +2391,8 @@ namespace dxvk {
       // The buffers and draw range of its mesh, whatever they hold and wherever it is placed, and the last frame it was drawn.
       uint64_t range = 0;
       uint32_t drawnFrame = 0;
+      // Its shape is a closed object (m_closedShapes), so it is tilted without a read-back of its own.
+      bool closed = false;
       // The last frame one of its passes waited for the frame camera.
       uint32_t deferredFrame = UINT32_MAX;
       // rtx.materialProbe.groundBeforeAnswer: the frame its passes began to wait (waitsForGround).
@@ -2387,17 +2408,15 @@ namespace dxvk {
       bool base = false;
       // rtx.materialProbe.groundWholeMesh: another piece of its mesh is ground with an opaque pass (m_groundMeshes).
       bool part = false;
-      // Whether m_judgedSurfaces and m_flatSurfaces name it.
-      bool judged = false;
+      // Whether m_flatSurfaces names it.
       bool flat = false;
       // The verdict and kind its passes follow (see groundClass), which trail the measured ones by
       // rtx.materialProbe.groundFlipDelayFrames.
       HeldClass shown;
     };
     fast_unordered_map<GroundSurface> m_groundSurfaces;
-    // The candidates that have a verdict, and of those the lines and the ones that were ground at some time. Every step of a
-    // moving layered mesh is a candidate of its own, so the map holds thousands that no comparison needs to visit.
-    std::vector<std::pair<uint64_t, GroundSurface*>> m_judgedSurfaces;
+    // The candidates with a verdict that are lines or were ground at some time. Every step of a moving layered mesh is a
+    // candidate of its own, so the map holds thousands that no comparison needs to visit.
     std::vector<std::pair<uint64_t, GroundSurface*>> m_flatSurfaces;
     void listGroundSurface(uint64_t key, GroundSurface& surface);
     // How many surfaces name each surface as the one below them (GroundSurface::stackedOn).
@@ -2407,11 +2426,11 @@ namespace dxvk {
     // where it is, so it becomes a candidate when it is drawn there again in the next frame. A particle never is.
     fast_unordered_map<uint32_t> m_groundLineSightings;
     bool seenAsLine(uint64_t surface);
-    // rtx.materialProbe.groundStackGap: another measured candidate lies more than the gap below the surface, under at least
+    // rtx.materialProbe.groundStackGap: another ground candidate lies more than the gap below the surface, under at least
     // half of it: their triangles with rtx.materialProbe.groundStackByTriangles, else their whole boxes.
     bool stackedOver(const GroundSurface& upper, const GroundSurface& lower) const;
-    // A candidate got its verdict: a ground surface above another candidate becomes stacked, and ground surfaces above
-    // the new one do too.
+    // A candidate got its verdict: a ground surface above another one becomes stacked, and ground surfaces above the new
+    // one do too.
     void updateStacking(uint64_t key);
     // A line is stacked when candidates lie under it and no ground surface among them reaches within the gap of it, so a
     // decal on a raised surface that keeps its own material is not painted onto the ground below.
@@ -2468,6 +2487,7 @@ namespace dxvk {
       uint32_t byTexture = 0;
       uint32_t facingRequested = 0;
       uint32_t facingRetried = 0;
+      uint32_t closed = 0;
       uint32_t recentTarget = 0;
       uint32_t lines = 0;
       uint32_t lineListed = 0;
@@ -2592,6 +2612,8 @@ namespace dxvk {
       uint32_t weightSelector = 0;
       // Which way the draw's shaders take its normal map, when followNormalMapDirection could prove it.
       std::optional<DxsoBumpFrame> normalFrame;
+      // The direction stands in for one that is not measured yet, so nothing may keep it.
+      bool normalFrameProvisional = false;
       // An instanced draw is captured per instance: instanceCount copies of instanceVertices vertices. The streams in
       // instancedStreams hold one element per instance. See documentation/WorldSpaceShaderCapture.md, Instanced draws.
       uint32_t instancedStreams = 0;
@@ -2622,6 +2644,8 @@ namespace dxvk {
       std::optional<Vector3> relativeEye;
       // The draw's fit failed, and it takes the last frame's vertices of its slot.
       bool keepAfterFailedFit = false;
+      // With keepAfterFailedFit: where the bones put the mesh when those vertices were captured.
+      std::optional<Vector3> keptBonePlace;
       // The draw's own capture goes to the scratch buffer, which nothing reads: a replay writes its vertices, or it takes
       // kept ones. Without pixel work the draw then produces nothing.
       bool ownCaptureUnused = false;
@@ -2785,6 +2809,9 @@ namespace dxvk {
       bool active = false;
       std::shared_ptr<const MaterialProbe::Recipe> recipe;
       MaterialProbe::DrawDesc desc;
+      // The mesh range, whatever its buffers hold, with the recipe key: a moving object keeps it from place to place.
+      // 0 when the range is unknown.
+      uint64_t shape = 0;
       // The candidate textures, for the variant of the draw at another place (placeProbeRequest).
       std::array<uint64_t, material_probe::kMaxCandidates> textureIds = {};
       // Pixel sampler stages of the kept colour-format textures: cube maps and render targets written lately.
@@ -2921,6 +2948,8 @@ namespace dxvk {
     ShaderSceneMotion m_sceneMotion;
     // rtx.worldSpaceCapture.relativeClipMatrices: registers that follow the camera, and the counts of the last log period.
     ShaderEyeRegisters m_eyeRegisters;
+    // The world places among the constants of the draw being prepared (observeFrontendInputs).
+    std::vector<std::pair<uint32_t, Vector4>> m_drawPlaces;
     // The register each vertex shader's exact camera-relative fit found the camera position in, by shader hash.
     fast_unordered_map<uint32_t> m_relativeEyeRegisters;
     // The cameras this frame's draws gave exactly, which confirm a camera-relative draw's own camera.
@@ -3449,7 +3478,7 @@ namespace dxvk {
     // cannot be found.
     fast_unordered_map<std::shared_ptr<MeshReach>> m_relativeReach;
     // Vertices run for reaches in this frame. A mesh past the budget is found in a later frame.
-    uint64_t m_reachVerticesThisFrame = 0;
+    double m_reachMsThisFrame = 0.0;
     // Whether the captured texture coordinate output is read by a flat or volume texture of the pixel stage.
     bool capturedCoordinateSampled() const;
     // Counts the current draw for the recapture log and keeps its snapshot for the next frame.
@@ -3790,8 +3819,15 @@ namespace dxvk {
       std::vector<std::pair<uint32_t, Vector4>> stableRegisters;
       std::vector<std::pair<uint32_t, Vector4>> keptRegisters;
       Matrix4 placement;
+      std::optional<Vector3> bonePlace;
       uint32_t tagFirst = 0;
       uint32_t tagCount = 0;
+      // The slot, the draw's snapshot among the slot's copies, and the last frame that drew it, for restCaptures.
+      XXH64_hash_t slot = kEmptyHash;
+      uint32_t snapshot = UINT32_MAX;
+      uint32_t lastFrame = 0;
+      // A later frame drew the same vertices again. Those of a moving object are new in every frame and never rest.
+      bool reused = false;
     };
     // The current draw's streams and range, for resolveRelativeClip to find the draw's slot.
     const VertexContext* m_slotVertices = nullptr;
@@ -3802,6 +3838,19 @@ namespace dxvk {
     // By entry: the slot alone, or with rtx.worldSpaceCapture.keepEveryCopy the slot and the copy's inputs (captureEntryKey).
     fast_frame_map<CaptureSlot> m_captureInputsCurrent;
     fast_frame_map<CaptureSlot> m_captureInputsPrevious;
+    // A capture that no draw of the last frame used, with its snapshot.
+    struct RestingCapture {
+      CaptureSlot slot;
+      std::optional<capture_reuse::Snapshot> snapshot;
+    };
+    capture_reuse::RestingCaptures<RestingCapture> m_restingCaptures;
+    // Lays the last frame's captures of still objects that this frame did not draw aside, for as long as the scene keeps
+    // the objects.
+    void restCaptures();
+    // Takes the captures of a slot up again, as if the last frame had drawn them.
+    void wakeCaptures(XXH64_hash_t slot);
+    // Adds a snapshot to the last frame's copies of a slot. Returns its index.
+    uint32_t addPreviousSnapshot(XXH64_hash_t slot, const capture_reuse::Snapshot& snapshot);
     // With rtx.worldSpaceCapture.keepEveryCopy: by slot, the entry of the copy drawn last, which a failed fit takes.
     fast_frame_map<XXH64_hash_t> m_captureLatestCurrent;
     fast_frame_map<XXH64_hash_t> m_captureLatestPrevious;
@@ -3863,6 +3912,8 @@ namespace dxvk {
 
     // rtx.worldSpaceCapture.skipUnchangedDraws. See documentation/WorldSpaceShaderCapture.md, "Draws that did not change".
     struct UnchangedShader {
+      // The option state the shader was judged with (m_unchangedGeneration).
+      uint64_t generation = 0;
       // The shader is placed by one combined camera matrix alone.
       bool eligible = false;
       // The matrix is fitted to the frame's camera (resolveRelativeClip), not divided by the draw's own.
@@ -3970,6 +4021,10 @@ namespace dxvk {
     // Leaves out a pass that ended before ray tracing when it was last prepared and ends the same way now.
     unchanged_draw::Reason lookUpEndedDraw(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],
                                            const DrawContext& drawContext, const UnchangedShader& shader, PrepareDrawFlags& flags);
+    // As lookUpEndedDraw, for a pass whose place and constants do not decide its end.
+    unchanged_draw::Reason lookUpUnplacedPass(EndedDraw& draw, PrepareDrawFlags& flags);
+    // Returns true when the skip is checked with this pass, so it is prepared in full.
+    bool checksEndedDraw(const EndedDraw& draw);
     // Records how the draw just prepared ended, or compares it with its record for the check.
     void noteEndedDraw(const VertexContext vertexContext[caps::MaxStreams], const DrawContext& drawContext, PrepareDrawFlags flags);
     // The material a draw was recorded with still stands. The probe chooses among the draws that ask in every frame, so an
@@ -3981,6 +4036,8 @@ namespace dxvk {
     XXH64_hash_t unchangedMeshKey(const UnchangedShader& shader, XXH64_hash_t rangeKey) const;
     // What every skipped draw does that later draws depend on.
     void noteSkippedCamera(const UnchangedShader& shader);
+    // The part of it that needs no camera of the draw.
+    void noteSkippedPicture();
     bool unchangedOptionsFit() const;
     // Every input of the preparation but the placement and the float constants. Returns 0 for a draw that is never skipped.
     XXH64_hash_t unchangedDrawKey(const IndexContext& indexContext, const VertexContext vertexContext[caps::MaxStreams],

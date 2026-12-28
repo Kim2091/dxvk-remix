@@ -34,6 +34,9 @@ Texture2D<uint> PrimarySurfaceFlags;
 layout(binding = RASTER_PARTICLES_BINDING_ATMOSPHERE_FOREGROUND)
 Texture2D<float4> AtmosphereForeground;
 
+layout(binding = RASTER_PARTICLES_BINDING_PICTURE)
+Sampler2D<float4> Picture;
+
 #else
 
 layout(binding = RASTER_PARTICLES_BINDING_SOURCE)
@@ -228,14 +231,57 @@ vec3 emitterLocalToWorldDirection(RasterParticleEmitterGpu emitter, vec3 local)
   return vec3(dot(emitter.transform[0].xyz, local), dot(emitter.transform[1].xyz, local), dot(emitter.transform[2].xyz, local));
 }
 
-bool insideCameraVolume(RasterParticleEmitterGpu emitter, vec3 position)
+// Returns a position in emitter space, around the camera volume's centre.
+vec3 cameraVolumeLocal(RasterParticleEmitterGpu emitter, vec3 position)
 {
   const vec3 d = position - cameraVolumeCentre(emitter);
-  const vec3 local = vec3(
+  return vec3(
     dot(vec3(emitter.transform[0].x, emitter.transform[1].x, emitter.transform[2].x), d),
     dot(vec3(emitter.transform[0].y, emitter.transform[1].y, emitter.transform[2].y), d),
     dot(vec3(emitter.transform[0].z, emitter.transform[1].z, emitter.transform[2].z), d));
-  return all(abs(local) <= emitter.extent.xyz);
+}
+
+bool insideCameraVolume(RasterParticleEmitterGpu emitter, vec3 position)
+{
+  return all(abs(cameraVolumeLocal(emitter, position)) <= emitter.extent.xyz);
+}
+
+bool wrapsAround(RasterParticleEmitterGpu emitter)
+{
+  return (emitter.kind.z & RASTER_PARTICLES_FLAG_WRAP) != 0;
+}
+
+// Returns a wrapped particle's own share of the emitter's velocity.
+float wrappedPace(uint seed)
+{
+  return 0.85f + 0.3f * float(rasterParticleHash(seed ^ 0x9e3779b9u) >> 8) * (1.0f / 16777216.0f);
+}
+
+// Returns a wrapped particle's own share of the emitter's size. At a spread of 1 half of them are up to 0.35 times as wide, one
+// in five is above 0.7, and the largest are twice as wide: a snowfall is mostly small flakes with a few big clumps.
+float wrappedSizeScale(RasterParticleEmitterGpu emitter, uint seed)
+{
+  const float u = float(rasterParticleHash(seed ^ 0x7f4a7c15u) >> 8) * (1.0f / 16777216.0f);
+  return exp2(emitter.emission.w * (2.7f * u * u * u * u - 1.7f));
+}
+
+// Returns how far a wrapped particle is now from the position it is kept at: where it is on its ellipse.
+vec3 wrappedSwirl(RasterParticleEmitterGpu emitter, uint seed)
+{
+  const uint h = rasterParticleHash(seed ^ 0x5bd1e995u);
+  const float turn = float(h & 0x3ffu) * (6.28318531f / 1024.0f);
+  const float phase = float((h >> 10) & 0x3ffu) * (6.28318531f / 1024.0f);
+  const float radius = lerp(emitter.swirl.x, emitter.swirl.y, float((h >> 20) & 0x7ffu) * (1.0f / 2047.0f));
+  const float angle = phase + emitter.swirl.z * ((h >> 31) != 0 ? 1.0f : -1.0f);
+  return emitterLocalToWorldDirection(emitter,
+    radius * vec3(cos(turn) * cos(angle), sin(turn) * cos(angle), emitter.swirl.w * sin(angle)));
+}
+
+// Returns how much of a wrapped particle shows by its distance from the volume's faces, where it leaves and comes in.
+float wrappedFaceFade(RasterParticleEmitterGpu emitter, vec3 position)
+{
+  const vec3 room = emitter.extent.xyz - abs(cameraVolumeLocal(emitter, position));
+  return saturate(min(room.x, min(room.y, room.z)) / max(emitter.state.w, 1.0e-6f));
 }
 
 uvec4 packParticleLight(vec3 radiance, float skyShare)

@@ -13,7 +13,18 @@ uniform present_info_t {
   ivec2 dst_offset;
   uint  hdr10;             // 1 = encode the back buffer to HDR10 (BT.2020, PQ)
   float white_nits;        // PQ scaling: back buffer 1.0 (UI white) = this many nits
+  float highlight_peak;    // The display's peak relative to UI white, or 0 to leave highlights alone
 };
+
+// The same formula as highlightRollOffScale in rtx_highlight_roll_off.h.
+float highlightRollOffScale(float brightest) {
+  float knee = max(0.5f * highlight_peak, min(1.0f, 0.9f * highlight_peak));
+  if (highlight_peak <= 0.0f || brightest <= knee) {
+    return 1.0f;
+  }
+  float room = highlight_peak - knee;
+  return (knee + room * (1.0f - exp((knee - brightest) / room))) / brightest;
+}
 
 // HDR10 encode of a back buffer that is gamma 2.2 encoded with 1.0 at UI white (the scene was
 // scaled to stay at paper white; values above 1 are highlights): decode, BT.709 -> BT.2020, PQ
@@ -24,6 +35,7 @@ vec3 encodeHdr10(vec3 color) {
     dot(vec3(0.6274038960f, 0.3292830384f, 0.0433130657f), linear709),
     dot(vec3(0.0690972894f, 0.9195403951f, 0.0113623156f), linear709),
     dot(vec3(0.0163914388f, 0.0880133078f, 0.8955952532f), linear709)), vec3(0.0f));
+  linear2020 *= highlightRollOffScale(max(linear2020.r, max(linear2020.g, linear2020.b)));
 
   const float m1 = 2610.0f / 16384.0f;
   const float m2 = 128.0f * (2523.0f / 4096.0f);

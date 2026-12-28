@@ -374,6 +374,20 @@ namespace dxvk {
     return s.frame;
   }
 
+  bool ColorGrade::gameFollowsGradingChoice() {
+    std::string text;
+    return fork_game_state::GameStateStore::get().tryGet("__grade.canLeaveOut", text) && text == "1";
+  }
+
+  void ColorGrade::publishGradingChoice() {
+    auto& store = fork_game_state::GameStateStore::get();
+    const char* choice = gameColorGrading() ? "0" : "1";
+    std::string text;
+    if (!store.tryGet("__grade.leaveOut", text) || text != choice) {
+      store.set("__grade.leaveOut", choice);
+    }
+  }
+
   color_grade::GameGrade ColorGrade::gameGradeValues() {
     auto& store = fork_game_state::GameStateStore::get();
     color_grade::GameGrade g;
@@ -495,6 +509,7 @@ namespace dxvk {
     const std::string selected = gradePreset();
     Preset* edited = findLocked(s, selected);
 
+    showGradingChoice();
     RemixGui::Checkbox("Apply the Game's Grade", &gameGradeObject());
     RemixGui::SetTooltipToLastRow(
       "Applies the grade a game sets through the __grade.* game values on top of the preset (rtx.tonemap.gameGrade).");
@@ -637,6 +652,13 @@ namespace dxvk {
     ImGui::TextDisabled("%s", directory().string().c_str());
     if (!s.message.empty()) {
       ImGui::TextUnformatted(s.message.c_str());
+    }
+  }
+
+  void ColorGrade::showGradingChoice() {
+    if (gameFollowsGradingChoice()) {
+      RemixGui::Checkbox("Game's Color Grading", &gameColorGradingObject());
+      RemixGui::SetTooltipToLastRow("Keeps the tint, saturation and contrast that the game gives its places and weather. Blur, fades and the effects of injuries stay either way.");
     }
   }
 

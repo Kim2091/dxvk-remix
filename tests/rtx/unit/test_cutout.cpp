@@ -393,18 +393,27 @@ namespace {
     return analyzeInputReach(info, DxsoCodeIter(code.data()));
   }
 
+  constexpr uint32_t kUsageBlendWeight = 1;
+  constexpr uint32_t kUsageNormal = 3;
+
   // vs_3_0, the fog form: the world position goes out in texcoord0 and a height factor from it in texcoord1.x. With
-  // withNormal, texcoord0 carries the normal instead.
-  DxsoInputReach fogVertexShader(bool withNormal) {
+  // secondAlone, texcoord0 carries the second input instead. With weighted, the second input scales the position first,
+  // as the weight of a bone does.
+  DxsoInputReach fogVertexShader(bool secondAlone, uint32_t secondUsage = kUsageNormal, bool weighted = false) {
     std::vector<uint32_t> code;
     dclUsage(code, kInput, 0, 0, 0);
-    dclUsage(code, kInput, 1, 3, 0);
+    dclUsage(code, kInput, 1, secondUsage, 0);
     dclUsage(code, kOutput, 0, 0, 0);
     dclUsage(code, kOutput, 1, 5, 0);
     dclUsage(code, kOutput, 2, 5, 1);
-    code.insert(code.end(), { ins(kDp4, 3), dst(kOutput, 0), src(kInput, 0), src(kConst, 0) });
-    code.insert(code.end(), { ins(kDp4, 3), dst(kOutput, 1, 0x1), src(kInput, withNormal ? 1 : 0), src(kConst, 4) });
-    code.insert(code.end(), { ins(kMad, 4), dst(kOutput, 2, 0x1), src(kInput, 0, 0x55), src(kConst, 8, kXxxx), src(kConst, 8, 0x55) });
+    if (weighted) {
+      code.insert(code.end(), { ins(kMul, 3), dst(kTemp, 0), src(kInput, 0), src(kInput, 1, kXxxx) });
+    } else {
+      code.insert(code.end(), { ins(kMov, 2), dst(kTemp, 0), src(kInput, 0) });
+    }
+    code.insert(code.end(), { ins(kDp4, 3), dst(kOutput, 0), src(kTemp, 0), src(kConst, 0) });
+    code.insert(code.end(), { ins(kDp4, 3), dst(kOutput, 1, 0x1), src(secondAlone ? kInput : kTemp, secondAlone ? 1 : 0), src(kConst, 4) });
+    code.insert(code.end(), { ins(kMad, 4), dst(kOutput, 2, 0x1), src(kTemp, 0, 0x55), src(kConst, 8, kXxxx), src(kConst, 8, 0x55) });
     return analyzeReach(code, DxsoProgramType::VertexShader);
   }
 
@@ -442,6 +451,9 @@ namespace {
     require(dxsoDistanceFogBreak(vs, ps).empty(), "Fog: the fog pair is not fog.");
 
     require(!dxsoDistanceFogBreak(fogVertexShader(true), ps).empty(), "Fog: a normal reaching the output is fog.");
+    require(dxsoDistanceFogBreak(fogVertexShader(false, kUsageBlendWeight, true), ps).empty(), "Fog: the fog of a skinned mesh is not fog.");
+    require(!dxsoDistanceFogBreak(fogVertexShader(false, kUsageNormal, true), ps).empty(), "Fog: a normal that scales the position is fog.");
+    require(!dxsoDistanceFogBreak(fogVertexShader(true, kUsageBlendWeight), ps).empty(), "Fog: a bone weight on its own is fog.");
     require(!dxsoDistanceFogBreak(vs, fogPixelShader(true, false)).empty(), "Fog: a sampled alpha is fog.");
     require(!dxsoDistanceFogBreak(vs, fogPixelShader(false, true)).empty(), "Fog: a constant alpha is fog.");
   }
