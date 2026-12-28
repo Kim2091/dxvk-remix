@@ -21,6 +21,19 @@ World-space captured draws:
 - The vertex shader of a captured draw holds its place, so its bounding box is tested where the shader draws it.
 - A mesh its shader draws at several places, such as a person posed by bones or a batch of plants, has no single box. It is dropped as soon as the game stops drawing it, so no one is left standing in an old pose.
 
+### Still objects drawn only every few frames
+
+Every draw costs processor time in the game and in Remix, also when nothing about it has changed. A mod or a wrapper that controls what the engine draws can save most of it: it draws an object that stands still only every few frames. [rtx.antiCulling.object.framesToKeepStillObjects](../RtxOptions.md) then keeps the object in the scene between two draws, in view or not. It counts from the frame of the last draw, so it has to be at least the number of frames from one draw to the next. It works without `rtx.antiCulling.object.enable`. While the option is on, an object whose move from one frame to the next is no larger than the rounding of its matrices counts as standing still.
+
+- An object is kept when it is solid, has been drawn at least twice at the same place and did not move at its last draw. Rounding is no move. When a new object is drawn only every few frames from the start, it is in the picture for one frame and stays from its second draw on, so draw a new object in some frames in a row first.
+- The copies of a mesh are told apart by their places. A game often gives a still object another vertex shader when other lights reach it or the camera turns, and the copies then change one after another, each at its next draw. A draw at a place where an object of the same mesh stood within the last frames is that object, so it takes none of the other copies' objects (`InstanceMatcher::Query::restFrames`). Copies with one pivot, such as the parts of a round railing, are told apart by how they are turned about it (`InstanceMatcher::Query::axes`). An object that spins keeps its object up to about 40 degrees per frame. The game draws it in every frame, so a draw with other axes after a gap is another copy.
+- Not kept are see-through draws, draws from vertex buffers that the game rewrites, skinned meshes, meshes their shader draws at several places, and draws of another camera, such as the weapon in the player's hands. The game has to draw them in every frame. An object that fades in or out is see-through until the fade has ended.
+- A draw can come back under a new identity, as after a change of its shader. The new object takes the place of the old one at once.
+- An object that the game removes stays for the rest of its frames. With 8 frames at 60 fps that is about a tenth of a second.
+- After a jump of the camera, a loading screen or a menu without a scene, draw everything for some frames.
+- The game's own picture has gaps in these frames. While nothing is path traced, everything has to be drawn, and so it has while an effect of the game reads the depth of the scene, such as depth of field. The runtime tells the game when to draw everything, see [RemixWorldAPI.md](RemixWorldAPI.md#objects-the-game-need-not-draw-in-every-frame).
+- To find an object that blinks, turn on `rtx.d3d9v2.log` and hold the camera still. Every 300 frames the line `objects that come and go at one place` names the mesh, its place, how often it was collected and why. `objects not kept` counts all of them by reason. People and effects show up there too.
+
 Debugging:
 Enable debugging view [Is Inside Frustum](../RtxOptions.md) or [rtx.debugView.debugViewIdx = 700](../src/dxvk/shaders/rtx/utility/debug_view_indices.h), green means inside frustum, red means outside. All pixels that the ray is not missing are expected to be green. Please report bug if find any artifacts or wrong results on the debugging view.
 

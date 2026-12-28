@@ -2850,6 +2850,22 @@ texture cache growth is in plugin uploads or fork-side streaming.
 Through the bridge the call waits for the server, and the numbers are those of
 the server's process. Do not call it every frame.
 
+### `remixapi_GetLoadingModCount` (named export)
+
+```c
+uint32_t remixapi_GetLoadingModCount(void);
+```
+
+Returns how many Remix mods are being loaded, or loaded again after one of their files changed. Mods load in the
+background while frames go on, so a host can keep its loading screen up until the count is 0.
+
+- Any thread may call it, and it never waits.
+- Keep presenting while you wait: the runtime takes a finished mod over at the end of a frame.
+- A changed file is seen some frames after it was written, and the count is 0 until then. A host that writes a mod's
+  file waits for the count to rise first, with a time limit.
+- Give the whole wait a time limit too.
+- Look it up by name (`GetProcAddress`). Older runtimes and the 32-bit bridge client do not export it.
+
 ### `remixapi_GetMemoryReport` (named export, 1.20)
 
 ```c
@@ -2943,7 +2959,10 @@ independently of the typed C API.
 | `__precip.scale`, `__precip.wind`, `__precip.timeScale`, `__precip.amount`, `__precip.snow`, `__precip.snowSwirl`, `__precip.snowPicture` | `SetGameValue` (read while `rtx.rasterParticles.enable` is on) | [`RemixPrecipAPI.md`](../documentation/RemixPrecipAPI.md) |
 | `__mcrtx.world_origin.x/y/z` | `SetGameValue` (read while `rtx.worldOrigin.enable` is on) | [`RemixApi-Migration.md`](RemixApi-Migration.md#49-game-values) |
 | `__grade.saturation`, `__grade.contrast`, `__grade.brightness`, `__grade.tint` | `SetGameValue` (read while `rtx.tonemap.gameGrade` is on) | [`RemixGradeAPI.md`](../documentation/RemixGradeAPI.md) |
+| `__grade.canLeaveOut` | `SetGameValue` | [`RemixGradeAPI.md`](../documentation/RemixGradeAPI.md#leaving-the-games-own-grading-out) |
+| `__grade.leaveOut` | `GetGameValue` (set by the runtime) | [`RemixGradeAPI.md`](../documentation/RemixGradeAPI.md#leaving-the-games-own-grading-out) |
 | `__world.id` | `SetGameValue` (read while `rtx.zones.enable` is on) | [`RemixWorldAPI.md`](../documentation/RemixWorldAPI.md) |
+| `__world.framesToKeepStillObjects` | `GetGameValue` (set by the runtime) | [`RemixWorldAPI.md`](../documentation/RemixWorldAPI.md#objects-the-game-need-not-draw-in-every-frame) |
 | `logic.*` | `SetGameValue`, and the Game Value Write components of Remix Logic graphs | [`RemixLogic.md`](../documentation/RemixLogic.md#game-values) |
 | any key a RemixFx effect binds with `param.<id>.gameValue` | `SetGameValue` (read while that effect runs) | [`RemixFx.md`](RemixFx.md#binding-a-parameter-to-a-game-value) |
 

@@ -124,6 +124,7 @@ namespace dxvk {
     nrd::Instance* m_denoiserInstance = nullptr;
 
     // Resources
+    EventHandler m_resizeEvents;
     using Resource = Resources::Resource;
     std::vector<Resource> m_permanentTex;
     std::vector<std::shared_ptr<Resource>> m_transientTex;

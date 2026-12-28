@@ -86,6 +86,7 @@ namespace dxvk {
     virtual bool isEnabled() const override;
     bool enableAccumulation() const;
     virtual void onFrameBegin(Rc<DxvkContext>& ctx, const FrameBeginContext& frameBeginCtx) override;
+    virtual void releaseDownscaledResource() override;
     virtual void createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) override;
 
     dxvk::DxvkDevice* m_device;

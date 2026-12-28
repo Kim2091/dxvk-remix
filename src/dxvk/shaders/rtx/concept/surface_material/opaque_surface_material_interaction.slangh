@@ -1995,6 +1995,7 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
   SurfaceInteraction surfaceInteraction,
   vec3 emissiveColor,
   bool emissiveColorLoaded,
+  float opacity,
   float emissiveBlendOverrideInfluence)
 {
   opaqueSurfaceMaterialApplyEmissiveTextureOperations(surface, surfaceInteraction, emissiveColor);
@@ -2026,11 +2027,21 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
   }
   else if (cb.emissiveBlendExposureScale > 0.0f && surfaceIsBlendedEmitter(surface) && !viewModelLayer)
   {
-    const float cap = cb.emissiveBlendExposureScale * cb.preExposure;
+    float cap = cb.emissiveBlendExposureScale * cb.preExposure;
     if (cb.emissiveBlendsKeepShading)
     {
-      const float scale = cap / (max(float(opaqueSurfaceMaterial.emissiveIntensity), cb.emissiveBlendReferenceIntensity) * cb.preExposure);
+      const float intensity = float(opaqueSurfaceMaterial.emissiveIntensity);
+      const float scale = cap / (max(intensity, cb.emissiveBlendReferenceIntensity) * cb.preExposure);
       emissiveRadiance *= cb.emissiveBlendReferenceIntensity > 0.0f ? scale : min(1.0f, scale);
+
+      if (cb.emissiveBlendWhiteIntensity > 0.0f && intensity > cb.emissiveBlendWhiteIntensity)
+      {
+        // A see-through part takes its share of the strength only. A faint sheet of haze would else light up the sky.
+        const float share = saturate(surface.isEmissiveBlend ? emissiveBlendOverrideInfluence : opacity);
+        const float strength = mix(1.0f, min(intensity / cb.emissiveBlendWhiteIntensity, cb.emissiveBlendMostStrength), share);
+        emissiveRadiance *= strength;
+        cap *= strength;
+      }
     }
     const float peak = max(emissiveRadiance.r, max(emissiveRadiance.g, emissiveRadiance.b));
     if (peak > cap)
@@ -3595,7 +3606,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
     }
 
     emissiveRadiance = opaqueSurfaceMaterialCalcEmissiveRadiance(opaqueSurfaceMaterial, surface, surfaceInteraction,
-      emissiveColor, emissiveColorLoaded, emissiveBlendOverrideInfluence);
+      emissiveColor, emissiveColorLoaded, opacity, emissiveBlendOverrideInfluence);
     if (surfaceIsBackdropLayer(surface, surfaceInteraction))
     {
       opaqueSurfaceMaterialInteraction.albedo = vec3(0.0f);

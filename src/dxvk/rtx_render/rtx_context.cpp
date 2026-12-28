@@ -31,6 +31,7 @@
 #include "rtx_shader_manager.h"
 #include "dxvk_adapter.h"
 #include "rtx_context.h"
+#include "rtx_color_grade.h"
 #include "rtx_depth_check.h"
 #include "rtx_game_sky_decode.h"
 #include "rtx_session_log.h"
@@ -51,6 +52,7 @@
 #include "rtx_fork_light_bvh_pass.h"
 #include "rtx_fork_shadow_rays.h"
 #include "rtx_fork_d3d9_alpha.h"
+#include "rtx_fork_game_state.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_reflex.h"
 #include "rtx_xess.h"
@@ -84,7 +86,6 @@
 #include "imgui/dxvk_imgui.h"
 
 #include <ctime>
-#include <nvapi.h>
 
 #include <NvLowLatencyVk.h>
 #include <pclstats.h>
@@ -384,7 +385,7 @@ namespace dxvk {
     }
   }
 
-  VkExtent3D RtxContext::onInjectRtxFrameBegin(const VkExtent3D& upscaledExtent) {
+  void RtxContext::onInjectRtxFrameBegin(const VkExtent3D& downscaledExtent, const VkExtent3D& upscaledExtent) {
     auto logRenderPassRaytraceModeRayQuery = [=](const char* renderPassName, auto mode) {
       switch (mode) {
       case decltype(mode)::RayQuery:
@@ -437,15 +438,6 @@ namespace dxvk {
       m_resetHistory = true;
     }
 
-    // Calculate extents based on if DLSS is enabled or not
-    VkExtent3D downscaledExtent = setDownscaleExtent(upscaledExtent);
-
-    if (!getResourceManager().validateRaytracingOutput(downscaledExtent, upscaledExtent)) {
-      Logger::debug("Raytracing output resources were not available to use this frame, so we must re-create inline.");
-
-      resetScreenResolution(upscaledExtent);
-    }
-
     const RtCamera& mainCamera = getSceneManager().getCamera();
     // What restarted the temporal history this frame, for the log line below.
     std::string resetReasons = m_resetHistory ? "start, resolution or mode change; " : "";
@@ -459,7 +451,7 @@ namespace dxvk {
 
     // Call onFrameBegin callbacks for RtxPases
     // Note: this needs to be called after resetScreenResolution() call in a frame
-    // since an RtxPass may alias some of its resources with the ones created in createRaytracingOutput()
+    // since an RtxPass may alias some of its resources with the ones created in Resources::onResize()
     getResourceManager().onFrameBegin(this, getCommonObjects()->getTextureManager(), getSceneManager(), downscaledExtent,
                                       upscaledExtent, m_resetHistory, mainCamera.isCameraCut());
 
@@ -518,8 +510,6 @@ namespace dxvk {
         dlss.release();
       }
     }
-
-    return downscaledExtent;
   }
 
   void RtxContext::onInjectRtxFrameEnd(bool rayTracedThisFrame) {
@@ -531,6 +521,15 @@ namespace dxvk {
     }
 
     getSceneManager().onFrameEnd(this, rayTracedThisFrame);
+  }
+
+  void RtxContext::publishFramesToKeepStillObjects(bool raytracedThisFrame) {
+    // The game's own picture lacks every object that is not drawn in its frame.
+    const uint32_t frames = raytracedThisFrame ? RtxOptions::AntiCulling::Object::framesToKeepStillObjects() : 0;
+    if (frames != m_publishedFramesToKeep) {
+      m_publishedFramesToKeep = frames;
+      fork_game_state::GameStateStore::get().set("__world.framesToKeepStillObjects", std::to_string(frames));
+    }
   }
   
 #ifdef REMIX_DEVELOPMENT
@@ -734,6 +733,16 @@ namespace dxvk {
         takeScreenshot("orgImage", targetImage);
       }
 
+      // A resolution change submits the command list and waits for the graphics card.
+      // It runs before this frame's textures are tracked on that list, because the frame's descriptors refer to them.
+      const VkExtent3D downscaledExtent = setDownscaleExtent(targetImage->info().extent);
+
+      if (!getResourceManager().validateRaytracingOutput(downscaledExtent, targetImage->info().extent)) {
+        Logger::debug("Raytracing output resources were not available to use this frame, so we must re-create inline.");
+
+        resetScreenResolution(targetImage->info().extent);
+      }
+
       RtxParticleSystemManager& particles = m_device->getCommon()->metaParticleSystem();
       particles.submitDrawState(this);
 
@@ -806,7 +815,7 @@ namespace dxvk {
         m_preGatePoint = (preGatePoint && !preGateHeavyFrame(preGateBuildBase)) ? preGatePoint : 0u;
         preGateFlush(1);
 
-        VkExtent3D downscaledExtent = onInjectRtxFrameBegin(targetImage->info().extent);
+        onInjectRtxFrameBegin(downscaledExtent, targetImage->info().extent);
         RtxSessionLog::noteExtents(targetImage->info().extent, downscaledExtent);
         recordGpuStageTiming("FrameResourcePreparation");
         m_perfCpu.renderW = downscaledExtent.width;
@@ -1136,6 +1145,11 @@ namespace dxvk {
       ++m_untracedInjections;
     }
     onInjectRtxFrameEnd(raytracedThisFrame);
+    ColorGrade::publishGradingChoice();
+    // A 2D menu shows no scene, so it changes nothing.
+    if (isCameraValid) {
+      publishFramesToKeepStillObjects(raytracedThisFrame);
+    }
 
     // The settings sweep changes options here so this frame's option update applies them.
     m_common->metaSettingsSweep().onFrameEnd(*this, isCameraValid, raytracedThisFrame);
@@ -2306,6 +2320,10 @@ namespace dxvk {
     constants.emissiveBlendReferenceIntensity = HostCalibration::emissiveBlendsFollowExposure()
       ? RtxOptions::emissiveBlendOverrideEmissiveIntensity() * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale()
       : 0.0f;
+    constants.emissiveBlendWhiteIntensity = std::max(HostCalibration::emissiveBlendWhiteIntensity(), 0.0f) *
+      RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale();
+    constants.emissiveBlendMostStrength =
+      std::max(HostCalibration::emissiveBlendStrongDisplayLevel() / std::max(HostCalibration::emissiveBlendDisplayLevel(), 1e-4f), 1.0f);
     if (HostCalibration::exposureRelativeEmissiveBlends()) {
       const float exposure = PreExposure::trackedExposure();
       if (std::isfinite(exposure) && exposure > 0.0f) {
@@ -2367,12 +2385,15 @@ namespace dxvk {
     constants.isLastCompositeOutputValid = restirGI.isActive() && restirGI.getLastCompositeOutput().matchesWriteFrameIdx(frameIdx - 1);
     constants.isZUp = RtxOptions::zUp();
     constants.enableCullingSecondaryRays = RtxOptions::enableCullingInSecondaryRays();
+    constants.culledSheetShadowDistance = RtxOptions::culledSheetShadowDistance();
 
     constants.domeLightArgs = getSceneManager().getLightManager().getDomeLightArgs();
     constants.domeLightArgs.radiance = constants.domeLightArgs.radiance * PreExposure::get();  // pre-exposure
 
+    // The backdrop is an emitter that only the camera sees, so it takes the display level of seen emitters.
     constants.backdropColor = m_backdrop.xyz();
-    constants.backdropIntensity = m_backdrop.w * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale() * PreExposure::get();
+    constants.backdropIntensity = m_backdrop.w * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale() * PreExposure::get() *
+      constants.seenEmissiveScale;
 
     // Ray miss value handling
     constants.clearColorDepth = getSceneManager().getGlobals().clearColorDepth;
@@ -2543,9 +2564,6 @@ namespace dxvk {
     const bool isSERSupported = checkIsShaderExecutionReorderingSupported(*m_device);
     
     RtxOptions::enableShaderExecutionReordering = isSERSupported;
-
-    const VkPhysicalDeviceProperties& props = m_device->adapter()->deviceProperties();
-    const NV_GPU_ARCHITECTURE_ID archId = RtxOptions::getNvidiaArch();
 
     Logger::info(str::format("[RTX info] Shader Execution Reordering: ", isSERSupported ? "supported" : "not supported"));
 

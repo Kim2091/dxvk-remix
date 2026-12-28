@@ -289,6 +289,8 @@ namespace dxvk {
     // Returns false when the scene has no distant light.
     bool findSunDirection(Vector3& direction) const;
 
+    EventHandler m_resizeEvents;
+
     std::mutex m_pendingMutex;
     std::vector<PendingLens> m_pendingLenses;
     std::array<Slot, kMaxLenses> m_slots {};

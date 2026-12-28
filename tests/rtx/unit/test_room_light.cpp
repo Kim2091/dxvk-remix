@@ -78,6 +78,8 @@ namespace dxvk {
 
 int main() {
   try {
+    dxvk::RtxOptionLayer::initializeSystemLayers();
+    dxvk::RtxOptionImpl::setInitialized(true);
     dxvk::testReach();
     dxvk::testDirections();
     dxvk::testDefaults();

@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -49,6 +50,7 @@
 #include "../translator/instance_matcher.h"
 #include "../translator/lifetime.h"
 #include "../translator/material_translator.h"
+#include "../translator/place_history.h"
 #include "../translator/placed_copies.h"
 #include "../translator/sky_rules.h"
 #include "d3d9_camera.h"
@@ -516,6 +518,14 @@ namespace dxvk {
           return std::memcmp(&a, &b, sizeof(Matrix4)) == 0;
         }
 
+        // Whether an object with these bounds is at the same place under both matrices. Rounding only counts as standing still
+        // while still objects are kept, since an object that moves very slowly looks the same.
+        bool samePlace(const Matrix4& last, const Matrix4& now, const AxisAlignedBoundingBox& bounds) {
+          return sameMatrix(last, now) ||
+            (RtxOptions::AntiCulling::Object::framesToKeepStillObjects() > 0 && bounds.isValid() &&
+             translator::standsStill(last, now, bounds.minPos, bounds.maxPos));
+        }
+
         // The vertex layout of a geometry, which stays the same while its vertex data changes.
         XXH64_hash_t layoutKey(const RasterGeometry& geometry) {
           const uint32_t layout[4] = { uint32_t(geometry.topology), uint32_t(geometry.indexBuffer.indexType()),
@@ -588,6 +598,8 @@ namespace dxvk {
           uint32_t lights = 0;
           uint32_t decalParts = 0;      // the replacement's decal instances (InstanceFeedback::decalParts)
           bool skinned = false;         // Never kept unseen (LifetimePolicy), as the tracker does for skinned instances
+          bool solid = false;           // translator::UnseenObject::solid
+          bool refilled = false;        // the game rewrites its geometry (DrawCallState::dynamicSource)
           bool nonMainCamera = false;   // Never kept unseen either (the anti-culling frustum is the main camera's)
           // A 3D-skybox object, described as a Main-camera entry. skyTransforms are its latest sky-camera transforms,
           // reprojected at every flush.
@@ -606,8 +618,30 @@ namespace dxvk {
           bool hiddenUnseen = false;    // hidden in the frames it is not drawn, until the app thread's destroy arrives
         };
         fast_unordered_map<Object> objects;
+        // Why objects were collected although still objects are kept, for the log: how many, and the mesh and place of some.
+        struct DroppedObjects {
+          uint32_t count = 0;
+          std::string examples;
+        };
+        std::map<std::string, DroppedObjects> droppedObjects;
+        // How often one mesh was collected at one place without a new object in its stead. Several times is an object that
+        // blinks in the picture.
+        struct BlinkingObject {
+          uint32_t count = 0;
+          std::string name;
+          const char* reason = nullptr;
+        };
+        fast_unordered_map<BlinkingObject> blinkingObjects;
         // The objects the scene accepted this frame, for the pairing with the objects that went stale (endFrame).
         std::vector<uint64_t> createdThisFrame;
+        // The same objects by the mesh they draw, filled when an object that is kept asks for one (isDrawnAnew).
+        std::unordered_multimap<XXH64_hash_t, uint64_t> createdMeshes;
+        // Solid objects that were collected after a single draw, by the mesh they drew (resumeStill).
+        struct DrawnOnce {
+          Matrix4 place;
+          uint32_t frame = 0;  // of that draw
+        };
+        std::unordered_multimap<XXH64_hash_t, DrawnOnce> drawnOnce;
         // Objects whose scene entry has a merged pass (SceneInterface::setMergedPass).
         fast_unordered_set mergedPasses;
         // A draw of each fog state, which the backend makes a fog replacement material from (FrameInfo::fog).
@@ -694,6 +728,8 @@ namespace dxvk {
           uint64_t updated = 0;          // Objects described and built again in place
           uint64_t unchangedUpdates = 0; // Updates whose description matched the scene's, kept as they were
           uint64_t recreations = 0;      // new objects that took over the motion history of a stale object
+          uint64_t keptStill = 0;        // still objects the game did not draw this frame (framesToKeepStillObjects)
+          uint64_t drawnAnew = 0;        // kept objects replaced by a new object of the same mesh at the same place
           uint64_t hiddenUnseen = 0;     // stale objects hidden in the frame the game stopped drawing them
           uint64_t historyResets = 0;    // rebuilds of deforming geometry that lost its previous positions
           uint64_t historyJumps = 0;     // the resets for a draw that did not continue its geometry's last draw
@@ -941,6 +977,68 @@ namespace dxvk {
           }
         }
 
+        // The mesh hashes that a drawn object reports, and the graphs of its mesh replacement.
+        static void reportUse(frontend::SceneInterface& scene, uint64_t handle, const Object& object) {
+          scene.reportAssetUse(frontend::AssetUse::Mesh, object.assetHash);
+          if (object.legacyHash0 != 0) {
+            scene.reportAssetUse(frontend::AssetUse::Mesh, object.legacyHash0);
+          }
+          if (object.legacyHash1 != 0) {
+            scene.reportAssetUse(frontend::AssetUse::Mesh, object.legacyHash1);
+          }
+          if (object.replaced) {
+            scene.markDrawn(handle);
+          }
+        }
+
+        // Counts an object that rtx.antiCulling.object.framesToKeepStillObjects did not keep, with the places of the first ones.
+        // drawnAnew: isDrawnAnew found the object that takes its place.
+        void noteDropped(const Object& object, const char* reason, bool drawnAnew) {
+          DroppedObjects& dropped = droppedObjects[reason];
+          constexpr uint32_t kExamples = 6;
+          const bool example = dropped.count++ < kExamples;
+          const bool mayBlink = !drawnAnew && object.placed.mesh != 0 && object.placed.places == 0 && !object.skinned;
+          if (!example && !mayBlink) {
+            return;
+          }
+          const Vector3 place = (object.objectToWorld * object.vertexPlacement * Vector4(object.bounds.getCentroid(), 1.f)).xyz();
+          const int32_t rounded[3] = { int32_t(place.x), int32_t(place.y), int32_t(place.z) };
+          const auto name = [&] {
+            return str::format("0x", std::hex, object.placed.mesh, std::dec, " (", rounded[0], " ", rounded[1], " ", rounded[2], ")");
+          };
+          if (example) {
+            dropped.examples += (dropped.examples.empty() ? "" : ", ") + name();
+          }
+          if (mayBlink) {
+            BlinkingObject& blinking = blinkingObjects[XXH3_64bits_withSeed(rounded, sizeof(rounded), object.placed.mesh)];
+            if (blinking.count++ == 0) {
+              blinking.name = name();
+            }
+            blinking.reason = reason;
+          }
+        }
+
+        // The objects that were collected most often at one place, for the log.
+        std::string takeBlinkingObjects() {
+          constexpr uint32_t kOften = 4;
+          constexpr size_t kShown = 12;
+          std::vector<const BlinkingObject*> often;
+          for (const auto& [key, blinking] : blinkingObjects) {
+            if (blinking.count >= kOften) {
+              often.push_back(&blinking);
+            }
+          }
+          std::sort(often.begin(), often.end(), [](const BlinkingObject* a, const BlinkingObject* b) {
+            return a->count != b->count ? a->count > b->count : a->name < b->name;
+          });
+          std::string line = often.empty() ? std::string() : str::format(often.size(), ":");
+          for (size_t i = 0; i < std::min(often.size(), kShown); i++) {
+            line += str::format(i == 0 ? " " : ", ", often[i]->name, " ", often[i]->count, "x ", often[i]->reason);
+          }
+          blinkingObjects.clear();
+          return line;
+        }
+
         // Hides the object until it is drawn again.
         void hideUnseen(frontend::SceneInterface& scene, uint64_t handle, Object& object) {
           if (!object.hiddenUnseen) {
@@ -955,10 +1053,11 @@ namespace dxvk {
         // to be the same object under a new key, so it takes over the stale object's motion history. World-space captured
         // objects are compared by where their shader places them (translator::continuedDistanceSqr), and a change of the
         // vertex shader or a texture leaves the mesh and the place the same.
-        void retireStale(frontend::SceneInterface& scene, uint64_t handle, Object& object, uint32_t frame) {
+        // drawnAnew: isDrawnAnew found it.
+        void retireStale(frontend::SceneInterface& scene, uint64_t handle, Object& object, uint32_t frame, bool drawnAnew) {
           object.agedOut = true;
           hideUnseen(scene, handle, object);
-          if (object.frameLastSeen + 1 != frame) {
+          if (object.frameLastSeen + 1 != frame && !drawnAnew) {
             return;  // Not drawn in the last frame, so no draw of this frame continues it.
           }
           const Vector3 centre = (object.objectToWorld * Vector4(object.bounds.getCentroid(), 1.f)).xyz();
@@ -992,6 +1091,58 @@ namespace dxvk {
           if (best != 0 && scene.inheritHistory(best, handle)) {
             totals.recreations++;
             createdThisFrame.erase(std::find(createdThisFrame.begin(), createdThisFrame.end(), best));
+          }
+        }
+
+        // Whether a new object of this frame draws the mesh of an object that was not drawn, at the same place: the same
+        // object under a new key, as after a change of its shader. The new object is as old as the one it replaces, so it
+        // is kept like that one.
+        bool isDrawnAnew(const Object& object) {
+          if (object.placed.mesh == 0 || object.placed.places != 0 || createdThisFrame.empty()) {
+            return false;
+          }
+          if (createdMeshes.empty()) {
+            for (const uint64_t created : createdThisFrame) {
+              if (const auto found = objects.find(created); found != objects.end()) {
+                createdMeshes.emplace(found->second.placed.mesh, created);
+              }
+            }
+          }
+          const auto range = createdMeshes.equal_range(object.placed.mesh);
+          for (auto it = range.first; it != range.second; ++it) {
+            const auto found = objects.find(it->second);
+            if (found == objects.end() || found->second.releasing || found->second.skinned || found->second.placed.places != 0 ||
+                !samePlace(object.objectToWorld * object.vertexPlacement,
+                           found->second.objectToWorld * found->second.vertexPlacement, object.bounds)) {
+              continue;
+            }
+            found->second.frameCreated = std::min(found->second.frameCreated, object.frameCreated);
+            return true;
+          }
+          return false;
+        }
+
+        // A still object that the game draws only every few frames is collected after its first draw, since nothing tells it
+        // from an effect of one frame yet. Its next draw at the same place does, so the object is then as old as the first.
+        void rememberDrawnOnce(const Object& object) {
+          if (object.solid && !object.skinned && object.placed.mesh != 0 && object.placed.places == 0 &&
+              object.frameLastSeen <= object.frameCreated) {
+            drawnOnce.emplace(object.placed.mesh, DrawnOnce { object.objectToWorld * object.vertexPlacement, object.frameLastSeen });
+          }
+        }
+
+        void resumeStill(Object& object) {
+          if (object.skinned || object.placed.mesh == 0 || object.placed.places != 0 || drawnOnce.empty()) {
+            return;
+          }
+          const Matrix4 place = object.objectToWorld * object.vertexPlacement;
+          const auto range = drawnOnce.equal_range(object.placed.mesh);
+          for (auto it = range.first; it != range.second; ++it) {
+            if (samePlace(it->second.place, place, object.bounds)) {
+              object.frameCreated = std::min(object.frameCreated, it->second.frame);
+              drawnOnce.erase(it);
+              return;
+            }
           }
         }
 
@@ -1366,6 +1517,7 @@ namespace dxvk {
           } else {
             object.placed.centre = kept.vertexPlacement[3].xyz();
           }
+          object.placed.centre = kept.bonePlace.value_or(object.placed.centre);
           object.categories = kept.getCategoryFlags().raw();
           object.frameCreated = frame;
           object.frameLastSeen = frame;
@@ -1411,7 +1563,9 @@ namespace dxvk {
           desc.resolvedMaterial = std::make_shared<const MaterialData>(std::move(material));
           // Geometry that changes between descriptions (skinned, dynamic / user-pointer data, or an object updated in
           // place) is owned by the entry.
-          object.skinned = kept.getSkinningState().numBones > 0;
+          object.skinned = kept.getSkinningState().numBones > 0 || kept.posedByBones;
+          object.refilled = kept.dynamicSource;
+          object.solid = !kept.getMaterialData().blendMode.enableBlending && !object.refilled;
           object.placedByShader = placedByShader;
           object.nonMainCamera = kept.cameraType != translator::CameraClass::Main;
           object.skybox3d = skybox;
@@ -1454,11 +1608,12 @@ namespace dxvk {
               // The scene's copy stays hidden through the rebuild, so the flush still has to show it.
               object.hiddenUnseen = previous->second.hiddenUnseen;
               // An update that moves the object counts as a move, so it is not anti-culled mid-motion.
-              const bool samePlace = sameMatrix(previous->second.objectToWorld, object.objectToWorld) &&
-                                     sameMatrix(previous->second.vertexPlacement, object.vertexPlacement);
-              object.frameMoved = samePlace ? previous->second.frameMoved : frame;
+              const bool still = samePlace(previous->second.objectToWorld * previous->second.vertexPlacement,
+                                           object.objectToWorld * object.vertexPlacement, object.bounds);
+              object.frameMoved = still ? previous->second.frameMoved : frame;
               totals.updated++;
             } else {
+              resumeStill(object);
               totals.accepted++;
               totals.replacedAccepted += object.replaced ? 1 : 0;
               createdThisFrame.push_back(handle);
@@ -1966,8 +2121,10 @@ namespace dxvk {
             } else if (found != objects.end()) {
               // The lights of a mesh replacement follow the object.
               sceneInterface.setTransform(move.handle, move.objectToWorld);
+              if (!samePlace(found->second.objectToWorld, move.objectToWorld, found->second.bounds)) {
+                found->second.frameMoved = frame;
+              }
               found->second.objectToWorld = move.objectToWorld;
-              found->second.frameMoved = frame;
             }
           }
           // Decal order after this frame's builds (a rebuilt entry has taken its creation order meanwhile).
@@ -1995,17 +2152,7 @@ namespace dxvk {
               sceneInterface.setVisible(handle, true);
               object.hiddenUnseen = false;
             }
-            // The mesh hashes a per-frame draw reports.
-            sceneInterface.reportAssetUse(frontend::AssetUse::Mesh, object.assetHash);
-            if (object.legacyHash0 != 0) {
-              sceneInterface.reportAssetUse(frontend::AssetUse::Mesh, object.legacyHash0);
-            }
-            if (object.legacyHash1 != 0) {
-              sceneInterface.reportAssetUse(frontend::AssetUse::Mesh, object.legacyHash1);
-            }
-            if (object.replaced) {
-              sceneInterface.markDrawn(handle);
-            }
+            reportUse(sceneInterface, handle, object);
           }
           // An object drawn this frame without its merged pass is the first draw's alone again, as on the per-draw path.
           for (auto it = mergedPasses.begin(); it != mergedPasses.end();) {
@@ -2088,13 +2235,39 @@ namespace dxvk {
             unseen.objectToWorld = &object.objectToWorld;
             unseen.vertexPlacement = &object.vertexPlacement;
             unseen.severalPlaces = object.placed.places != 0;
-            if (!translator::LifetimePolicy::isStale(unseen, lifetime) || translator::LifetimePolicy::keepUnseen(unseen, lifetime)) {
+            unseen.solid = object.solid;
+            bool drawnAnew = false;
+            if (!translator::LifetimePolicy::isStale(unseen, lifetime)) {
               continue;
             }
+            if (translator::LifetimePolicy::keepUnseen(unseen, lifetime)) {
+              drawnAnew = isDrawnAnew(object);
+              if (!drawnAnew) {
+                // To the scene's other systems an object that is drawn only every few frames is there in all of them.
+                if (object.frameLastSeen + lifetime.framesToKeepStillObjects > frame) {
+                  reportUse(sceneInterface, handle, object);
+                  totals.keptStill++;
+                }
+                continue;
+              }
+              totals.drawnAnew++;
+            }
+            if (D3D9V2Options::log() && lifetime.framesToKeepStillObjects > 0) {
+              const char* reason = translator::LifetimePolicy::collectReason(unseen, lifetime);
+              noteDropped(object, reason != nullptr ? reason : drawnAnew ? "drawn anew" : object.refilled ? "refilled" :
+                                  !object.solid ? "see-through" : "not drawn for too long", drawnAnew);
+            }
+            if (lifetime.framesToKeepStillObjects > 0) {
+              rememberDrawnOnce(object);
+            }
             requestRelease(handle, object, ReleaseReason::Aged);
-            retireStale(sceneInterface, handle, object, frame);
+            retireStale(sceneInterface, handle, object, frame, drawnAnew);
+          }
+          for (auto it = drawnOnce.begin(); it != drawnOnce.end();) {
+            it = it->second.frame + lifetime.framesToKeepStillObjects <= frame ? drawnOnce.erase(it) : std::next(it);
           }
           createdThisFrame.clear();
+          createdMeshes.clear();
           const frontend::HistoryStats history = sceneInterface.takeHistoryStats();
           totals.historyResets += history.resets;
           totals.historyJumps += history.jumps;
@@ -2132,6 +2305,7 @@ namespace dxvk {
               " mods ", totals.resetsBy[uint32_t(ResetReason::Mods)], ")", " reprepares=", totals.reprepares,
               " lightsCreated=", totals.lightsCreated, " updated=", totals.updated,
               " unchangedUpdates=", totals.unchangedUpdates, " recreations=", totals.recreations,
+              " keptStill=", totals.keptStill, " drawnAnew=", totals.drawnAnew,
               " verified=", totals.verified, " verifyMismatches=", totals.verifyMismatches,
               " skippedCaptureUpdates=", totals.skippedCaptureUpdates, " (updated from kept vertices: no copy ",
               totals.skippedUpdated[uint32_t(SkipMismatch::NoObject)], " description ",
@@ -2151,6 +2325,17 @@ namespace dxvk {
               " | rejected:", reasons.empty() ? std::string(" none") : reasons,
               " | lights: game=", gameLights.game, " replaced=", gameLights.replaced, " entries=", gameLights.entries,
               " created=", gameLights.created, " collected=", gameLights.collected));
+            if (!droppedObjects.empty()) {
+              std::string line = str::format("[D3D9v2] objects not kept over ", logFrames, " frames (framesToKeepStillObjects):");
+              for (const auto& [reason, dropped] : droppedObjects) {
+                line += str::format(" | ", reason, " ", dropped.count, ": ", dropped.examples);
+              }
+              Logger::info(line);
+              droppedObjects.clear();
+              if (const std::string blinking = takeBlinkingObjects(); !blinking.empty()) {
+                Logger::info(str::format("[D3D9v2] objects that come and go at one place over ", logFrames, " frames: ", blinking));
+              }
+            }
             totals = Totals();
             rejectReasons.clear();
             logFrames = 0;
@@ -2312,9 +2497,13 @@ namespace dxvk {
         // Skinned lifecycle lines written in this log interval.
         static constexpr uint32_t kSkinEventLinesPerInterval = 40;
         uint32_t skinEventLines = 0;
-        // rtx.d3d9v2.log: the draws of an interval that found no object of an earlier frame, with the reason.
-        static constexpr uint32_t kNewObjectLinesPerInterval = 24;
-        uint32_t newObjectLines = 0;
+        // rtx.d3d9v2.log: the draws of an interval that found no object of an earlier frame, by shaders, texture and
+        // triangle count, with a recent example of each.
+        struct NewObjects {
+          uint32_t count = 0;
+          std::string example;
+        };
+        std::unordered_map<XXH64_hash_t, NewObjects> newObjects;
 
         // Why draws of objects the scene does not own were not handed over, per class. A draw counts once in every class
         // it is in (not exclusive). Collected only while rtx.d3d9v2.log is on.
@@ -2465,6 +2654,7 @@ namespace dxvk {
           XXH64_hash_t resetSignature = 0;  // translator::DrawInputs::resetSignature of the last draw (0 = coarse-keyed)
           // The last draw, kept for countChangedParts only while rtx.d3d9v2.log is on.
           std::unique_ptr<translator::DrawInputs> pLogged;
+          translator::MaterialIdentityParts loggedMaterialParts;
           // The last full preparation's record and derived state.
           translator::DrawInputs last;
           PreparedState prepared;
@@ -2619,7 +2809,7 @@ namespace dxvk {
           current.clear();
           totals = Totals();
           skinEventLines = 0;
-          newObjectLines = 0;
+          newObjects.clear();
           frames = 0;
         }
 
@@ -2724,10 +2914,47 @@ namespace dxvk {
             Logger::info(str::format("[D3D9v2] notEligible (per frame, a draw counts in each class it is in):", notEligibleLine));
           }
           logChangedParts(frames);
+          logNewObjects();
           totals = Totals();
           skinEventLines = 0;
-          newObjectLines = 0;
           frames = 0;
+        }
+
+        // Counts a draw that found no object of an earlier frame. The example is renewed each time the count has doubled.
+        void noteNewObject(const translator::DrawInputs& in, const PreparedState* prepared, XXH64_hash_t objectKey,
+                           const Vector3& position, const translator::InstanceMatcher::Query& match) {
+          const XXH64_hash_t texture = prepared != nullptr ? prepared->colorTextureHash : 0;
+          const uint64_t group[4] = { in.vsBytecode, in.psBytecode, texture, in.primitiveCount };
+          NewObjects& entry = newObjects[XXH3_64bits(group, sizeof(group))];
+          ++entry.count;
+          if ((entry.count & (entry.count - 1)) != 0) {
+            return;
+          }
+          const auto nearest = objects.find(match.nearestKey);
+          const std::string changes = nearest != objects.end() && nearest->second.pLogged != nullptr && prepared != nullptr
+            ? str::format(", material changes ", materialChanges(nearest->second.loggedMaterialParts, prepared->materialParts))
+            : std::string();
+          entry.example = str::format("vs 0x", std::hex, in.vsBytecode, " ps 0x", in.psBytecode, " texture 0x", texture, " key 0x", objectKey,
+                                      std::dec, in.usesCoarseKey() ? " (by content)" : "", " triangles ", in.primitiveCount, " at (",
+                                      position.x, ", ", position.y, ", ", position.z, "), reach ", match.reach, ": ", match.knownSlots,
+                                      " known, nearest ", match.nearestDistance, " away, drawn ", match.nearestAge, " frames ago",
+                                      match.nearestStill ? ", stood still" : "", changes);
+        }
+
+        // One line for each of the largest groups of new objects in the interval.
+        void logNewObjects() {
+          constexpr size_t kShown = 24;
+          std::vector<const NewObjects*> groups;
+          for (const auto& [key, entry] : newObjects) {
+            groups.push_back(&entry);
+          }
+          std::sort(groups.begin(), groups.end(), [](const NewObjects* a, const NewObjects* b) {
+            return a->count != b->count ? a->count > b->count : a->example < b->example;
+          });
+          for (size_t i = 0; i < std::min(groups.size(), kShown); ++i) {
+            Logger::info(str::format("[D3D9v2] newObject ", groups[i]->count, "x: ", groups[i]->example));
+          }
+          newObjects.clear();
         }
 
         void dropHandle(Object& object) {
@@ -2796,6 +3023,8 @@ namespace dxvk {
           query.material = in.material;
           query.uniqueDistanceSqr = RtxOptions::getUniqueObjectDistanceSqr();
           query.reach = in.reach;
+          query.restFrames = RtxOptions::AntiCulling::Object::framesToKeepStillObjects();
+          std::copy(std::begin(in.axes), std::end(in.axes), std::begin(query.axes));
           const float tight = skinPairBound(in.skinRadius, 0.f);
           query.otherMaterialDistanceSqr = tight * tight;
           query.staleDistanceSqr = (in.flags & translator::DrawInputs::kSkinned) ? tight * tight : RtxOptions::getUniqueObjectDistanceSqr();
@@ -2890,7 +3119,17 @@ namespace dxvk {
             add("textureOps", str::format(":0x", std::hex, a.textureOps, "->0x", b.textureOps));
           }
           if (a.lighting != b.lighting) {
-            add("lighting", str::format(":", a.lighting, "->", b.lighting));
+            add("lighting", str::format(":0x", std::hex, a.lighting, "->0x", b.lighting));
+          }
+          if (a.surfaceTextures != b.surfaceTextures) {
+            add("surfaceTextures", "");
+          }
+          if (a.transmission != b.transmission) {
+            add("transmission", "");
+          }
+          if (a.emission != b.emission) {
+            const auto text = [](const std::array<float, 4>& e) { return str::format("(", e[0], " ", e[1], " ", e[2], ")*", e[3]); };
+            add("emission", str::format(":", text(a.emission), "->", text(b.emission)));
           }
           return what.empty() ? std::string("none") : what;
         }
@@ -3420,17 +3659,12 @@ namespace dxvk {
           const bool early = pending.valid && pending.objectKey == objectKey;
           XXH64_hash_t key = pending.key;
           SlotQuery slotMatch = slotQuery(in);
+          slotMatch.mesh = keys.mesh;
           if (!early) {
-            slotMatch.explain = D3D9V2Options::log() && newObjectLines < kNewObjectLinesPerInterval;
+            slotMatch.explain = D3D9V2Options::log();
             key = lookupNearest(objectKey, skinned ? in.skinPosition : position, keys.signature, slotMatch);
             if (slotMatch.explain && !slotMatch.reused) {
-              ++newObjectLines;
-              Logger::info(str::format("[D3D9v2] newObject: vs 0x", std::hex, in.vsBytecode, " ps 0x", in.psBytecode, " texture 0x",
-                                       prepared != nullptr ? prepared->colorTextureHash : 0, " key 0x", objectKey, std::dec,
-                                       in.usesCoarseKey() ? " (by content)" : "", " triangles ", in.primitiveCount, " at (", position.x, ", ",
-                                       position.y, ", ", position.z, "), reach ", slotMatch.reach, ": ", slotMatch.knownSlots,
-                                       " known, nearest ", slotMatch.nearestDistance, " away, drawn ", slotMatch.nearestAge,
-                                       " frames ago", slotMatch.nearestStill ? ", stood still" : ""));
+              noteNewObject(in, prepared, objectKey, position, slotMatch);
             }
           }
           if (drawKey != 0) {
@@ -3500,6 +3734,9 @@ namespace dxvk {
               countChangedParts(*object.pLogged, in, object.change, prepared != nullptr ? &derived : nullptr, change.comparable);
             }
             object.pLogged = std::make_unique<translator::DrawInputs>(in);
+            if (prepared != nullptr) {
+              object.loggedMaterialParts = prepared->materialParts;
+            }
           }
           const translator::ChangeVerdict verdict =
             translator::ChangeTest::test(object.change, change, prepared != nullptr ? &derived : nullptr, reprepareEpoch);

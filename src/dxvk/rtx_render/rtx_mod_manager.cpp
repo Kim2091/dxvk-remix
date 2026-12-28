@@ -613,6 +613,8 @@ Mod::Mod(const Path& filePath)
 }
 
 Mod::~Mod() {
+  // A mod that goes away while it loads no longer counts as loading.
+  storeProgressState(ProgressState::Unloaded);
 }
 
 }

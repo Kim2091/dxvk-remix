@@ -542,6 +542,10 @@ hiddenUnseen=27 historyResets=351 (jumps 234) refitMotionMax=502.759 ...
 | `recreations` | New objects that took over a stale object's motion history | Near 0 |
 | `historyResets` (`jumps`) | Deforming geometry rebuilt without its previous positions. It can show as smears or noise. | Near 0 |
 
+When `newObject` is not near 0, the `[D3D9v2] newObject 1234x:` lines name the draws behind it: up to 24 groups of the same
+shaders, texture and triangle count, the largest first, with their count in the interval. Each line shows one draw and the
+nearest object the scene knew for it.
+
 `[Perf]` adds the result: `per frame BLAS built ... refit ...`. A BLAS refit updates a mesh's structure in place, and a
 build makes a new one.
 

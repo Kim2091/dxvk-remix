@@ -110,9 +110,9 @@ bool directIsDiffusionProfileSss(OpaqueSurfaceMaterialInteraction opaqueSurfaceM
 #endif
 
 #if INTEGRATE_DIRECT_LEAN_VISIBILITY
-#define DIRECT_NEE_VISIBILITY_MODE visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModeAccurateHitDistanceOptional
+#define DIRECT_NEE_VISIBILITY_MODE visibilityModeFromCameraSurface | visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModeAccurateHitDistanceOptional
 #else
-#define DIRECT_NEE_VISIBILITY_MODE visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModeAccurateHitDistanceOptional | visibilityModeEnableTranslucentMaterials | visibilityModeEnableSubsurfaceMaterials
+#define DIRECT_NEE_VISIBILITY_MODE visibilityModeFromCameraSurface | visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModeAccurateHitDistanceOptional | visibilityModeEnableTranslucentMaterials | visibilityModeEnableSubsurfaceMaterials
 #endif
 
 // Evaluates the lobes of the integration surface towards a light.
