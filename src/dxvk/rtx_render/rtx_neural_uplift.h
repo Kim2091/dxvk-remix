@@ -228,6 +228,8 @@ namespace dxvk {
   protected:
     bool isEnabled() const override;
     void onDeactivation() override;
+    // RtxContext::resetScreenResolution makes the feature again after every resolution change.
+    void releaseOnResize(const ResizeRelease&) override { release(); }
 
   private:
     // Creates or recreates the feature. The creation-time state is recorded before the attempt can fail,
