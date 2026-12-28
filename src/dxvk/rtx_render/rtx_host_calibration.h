@@ -50,7 +50,9 @@ namespace dxvk {
     RTX_OPTION("rtx.hostCalibration", bool, emissiveBlendsFadeInGamma, false,
                "With emissiveBlendsKeepShading: a see-through part of an effect that adds light is as faint as in a game that "
                "adds it to its finished, gamma encoded picture. Without it an effect with an opacity of 10 % looks about a "
-               "third as bright as a solid one, so the soft glow around a muzzle flash or a lamp turns into a bright disc.");
+               "third as bright as a solid one, so the soft glow around a muzzle flash or a lamp turns into a bright disc. "
+               "Layers of a view model that add light then reach emissiveBlendDisplayLevel too, instead of following "
+               "exposureRelativeViewModelEmissive.");
     RTX_OPTION("rtx.hostCalibration", bool, emissiveBlendsFollowExposure, false,
                "With emissiveBlendsKeepShading: blended emitters are also brightened to emissiveBlendDisplayLevel where the "
                "exposure is low, so a fire looks the same in daylight as at night, as a game draws it over its finished "
@@ -73,7 +75,8 @@ namespace dxvk {
                "so they look the same on screen in a dark room as in daylight, as a game draws them. Without it, auto "
                "exposure lifting a dark scene lifts these too, and a lit screen turns into a flat, clipped colour. Applies "
                "to every hit on a view model surface, so the light such a screen casts on the hands follows too. Its blended "
-               "layers (a lamp's glow, a muzzle flash) follow this instead of exposureRelativeEmissiveBlends.");
+               "layers (a lamp's glow, a muzzle flash) follow this instead of exposureRelativeEmissiveBlends, unless "
+               "emissiveBlendsFadeInGamma is on.");
     RTX_OPTION("rtx.hostCalibration", float, viewModelEmissiveReferenceExposure, 1.0f,
                "With exposureRelativeViewModelEmissive: the exposure (linear, rtx.tonemap.exposureBias included) at which "
                "view model surfaces glow at their authored level. Higher values make them brighter. Range 0.01 to 1024.");

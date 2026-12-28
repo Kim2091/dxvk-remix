@@ -31,7 +31,7 @@ Entry format:
 ## 2026-12-27
 
 ### Faint glows stay faint
-Games add glows to a finished, gamma encoded picture, where an opacity of 10 % is hardly visible. The renderer adds light, so the same opacity looked about a third as bright as a solid layer, and the soft glow around a muzzle flash turned into a bright disc. The opacity of such layers can now fade as it does in the game's picture.
+Games add glows to a finished, gamma encoded picture, where an opacity of 10 % is hardly visible. The renderer adds light, so the same opacity looked about a third as bright as a solid layer, and the soft glow around a muzzle flash turned into a bright disc. The opacity of such layers can now fade as it does in the game's picture. On view models these layers also followed the rule for lit screens, which has no upper limit; with the option on they stay at the level of other effects.
 - Options: added `rtx.hostCalibration.emissiveBlendsFadeInGamma` (default off).
 
 ### Distant ground shows the game's grain

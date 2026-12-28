@@ -1623,8 +1623,10 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
   // to it. An over-driven orange fireball stays orange instead of the tone mapper turning it white, and effects below
   // the cap keep their physical emission.
   // A blended layer on a view model follows the exposure through cb.viewModelEmissiveExposureScale (resolve.slangh) and
-  // has no cap, like the solid emitters it lies on.
-  const bool viewModelLayer = cb.viewModelEmissiveExposureScale > 0.0f && surface.isViewModel;
+  // has no cap, like the solid emitters it lies on. With emissiveBlendsFadeInGamma a layer that adds light, such as a muzzle
+  // flash, is held at the display level like any other effect.
+  const bool viewModelEmitter = cb.viewModelEmissiveExposureScale > 0.0f && surface.isViewModel;
+  const bool viewModelLayer = viewModelEmitter && !(cb.emissiveBlendFadePower > 0.0f && surface.isEmissiveBlend);
   if (cb.emissiveBlendExposureScale > 0.0f && surfaceIsBlendedEmitter(surface) && !viewModelLayer)
   {
     float cap = cb.emissiveBlendExposureScale * cb.preExposure;
@@ -1653,6 +1655,12 @@ vec3 opaqueSurfaceMaterialCalcEmissiveRadiance(
     if (peak > cap)
     {
       emissiveRadiance *= cap / peak;
+    }
+
+    if (viewModelEmitter)
+    {
+      // The caller multiplies the emission of every view model surface by this scale.
+      emissiveRadiance /= cb.viewModelEmissiveExposureScale;
     }
   }
 #ifdef RAY_TRACING_PRIMARY_RAY
