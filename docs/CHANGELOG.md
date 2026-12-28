@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Clouds and thick haze look the same before mountains as before the sky
+With `rtx.skyProvider.paletteAmount` set, low clouds in front of a mountain did not get the palette's cloud colour and limit, so peaks were pale cut-outs. They get both now, and thick haze over land goes over to the sky's colour at the same height. Nothing changes while the palette is off.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Skin light rays that hit nothing no longer look up a surface
 A subsurface ray that missed still read a surface and its material with an invalid number, and the result was thrown away. It ends right away now. The picture is meant to stay the same.
 - Options: none.
