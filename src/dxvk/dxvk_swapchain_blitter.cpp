@@ -107,9 +107,11 @@ namespace dxvk {
 
   void DxvkSwapchainBlitter::setHdr10Output(
           bool                enable,
-          float               whiteNits) {
+          float               whiteNits,
+          float               highlightPeak) {
     m_hdr10 = enable;
     m_whiteNits = whiteNits;
+    m_highlightPeak = highlightPeak;
   }
 
 
@@ -221,6 +223,7 @@ namespace dxvk {
 
     args.hdr10 = m_hdr10 ? 1u : 0u;
     args.whiteNits = m_whiteNits;
+    args.highlightPeak = m_highlightPeak;
 
     ctx->setPushConstantBank(DxvkPushConstantBank::RTX);
 

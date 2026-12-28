@@ -290,8 +290,10 @@ other surface) is mixed from that material (`SceneManager::trackReplacedPaint`).
 stay as they are:
 
 - **Colour:** the replacement's albedo takes the paint's place. The game's shader often reads its paints without sRGB, so
-  the linear texel is turned into a display value there before it is mixed. A replacement that is still loading already
-  counts, since a surface is not built again when its textures arrive. One whose file fails to load does not.
+  the linear texel is turned into a display value there before it is mixed. An albedo without an sRGB format holds display
+  values already and is mixed as it is. Under a paint the game reads as sRGB it is not used, and the log says so once. A
+  replacement that is still loading already counts, since a surface is not built again when its textures arrive. One whose
+  file fails to load does not.
 - **Blend height:** many games keep the height that decides where two paints meet in the paint's alpha
   (`a` in "The recipe"). The replacement's albedo has to carry it in its alpha too, or the borders move. Its opacity is not
   used for anything else on opaque ground.

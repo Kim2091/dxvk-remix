@@ -62,7 +62,7 @@ namespace dxvk {
       const RtSphereLight& a = m_sphereLight;
       const RtSphereLight& b = newLight.m_sphereLight;
       return a.getHash() == b.getHash() && same(a.getPosition(), b.getPosition()) && same(a.getRadiance(), b.getRadiance()) &&
-        same(a.getRadius(), b.getRadius()) && sameShaping(a.getShaping(), b.getShaping()) &&
+        same(a.getRadius(), b.getRadius()) && a.isDarkInside() == b.isDarkInside() && sameShaping(a.getShaping(), b.getShaping()) &&
         same(a.getVolumetricRadianceScale(), b.getVolumetricRadianceScale());
     }
     case RtLightType::Rect:

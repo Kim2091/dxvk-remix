@@ -347,8 +347,11 @@ namespace dxvk {
       return "the alpha is constant";
     }
     std::bitset<256> position;
+    std::bitset<256> bones;
     for (uint32_t index = 0; index < 16; ++index) {
       position.set(dxsoSemanticKey(DxsoUsage::Position, index));
+      bones.set(dxsoSemanticKey(DxsoUsage::BlendWeight, index));
+      bones.set(dxsoSemanticKey(DxsoUsage::BlendIndices, index));
     }
     const std::bitset<256> inputs = ps.colour.inputs | ps.alpha.inputs;
     for (uint32_t semantic = 0; semantic < inputs.size(); ++semantic) {
@@ -359,7 +362,9 @@ namespace dxvk {
       if (pOutput == nullptr) {
         return "a pixel shader input has no vertex shader output";
       }
-      if (pOutput->samplers || (pOutput->inputs & ~position).any()) {
+      // Bone weights and indices are part of the place of a vertex when the position reaches the same output.
+      const std::bitset<256> place = (pOutput->inputs & position).any() ? position | bones : position;
+      if (pOutput->samplers || (pOutput->inputs & ~place).any()) {
         return "a vertex input other than the position reaches the output";
       }
     }

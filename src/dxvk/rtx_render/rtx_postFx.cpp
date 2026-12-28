@@ -200,7 +200,13 @@ namespace dxvk {
 
   DxvkPostFx::DxvkPostFx(DxvkDevice* device)
   : m_vkd(device->vkd())
+  , m_resizeEvents([this](const ResizeRelease& release) {
+      if (release.targetExtent) {
+        releaseDofResources();
+      }
+    })
   {
+    device->getCommon()->getResources().addEventHandler(m_resizeEvents);
   }
 
   DxvkPostFx::~DxvkPostFx()

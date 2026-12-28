@@ -50,11 +50,6 @@
 #include "rtx_mod_manager.h"
 #include "rtx_software_omm.h"
 
-enum _NV_GPU_ARCHITECTURE_ID;
-typedef enum _NV_GPU_ARCHITECTURE_ID NV_GPU_ARCHITECTURE_ID;
-enum _NV_GPU_ARCH_IMPLEMENTATION_ID;
-typedef enum _NV_GPU_ARCH_IMPLEMENTATION_ID NV_GPU_ARCH_IMPLEMENTATION_ID;
-
 // RTX specific options
 
 namespace dxvk {
@@ -966,6 +961,10 @@ namespace dxvk {
         RTX_OPTION("rtx.antiCulling.object", bool, hashInstanceWithBoundingBoxHash, true, "Hash instances with bounding box hash for object duplication check.\n Disable this when the game using primitive culling which may cause flickering.");
         // TODO: This should be a threshold of memory size
         RTX_OPTION("rtx.antiCulling.object", uint32_t, numObjectsToKeep, 10000, "The maximum number of RayTracing instances to keep when Anti-Culling is enabled.");
+        RTX_OPTION("rtx.antiCulling.object", uint32_t, framesToKeepStillObjects, 0,
+                   "How many frames a solid object that stands still stays in the scene, counted from the frame the game last drew it in, also while it is in view.\n"
+                   "For games, mods and wrappers that save time by drawing objects that do not change only every few frames. Set it to at least the number of frames between two draws.\n"
+                   "An object the game removes disappears that many frames later. 0 removes it at once.");
         RTX_OPTION("rtx.antiCulling.object", float, fovScale, 1.0f, "Scale applied to the FOV of Anti-Culling Frustum for matching the culling frustum in the original game.");
         RTX_OPTION("rtx.antiCulling.object", float, farPlaneScale, 10.0f, "Scale applied to the far plane for Anti-Culling Frustum for matching the culling frustum in the original game.");
       };
@@ -1326,6 +1325,12 @@ namespace dxvk {
                "Turn it on when stains, posters or other see-through layers show from behind in places where the original game hides them.\n"
                "Needs triangle culling. Objects that the game draws two-sided keep both sides.");
     RTX_OPTION("rtx", bool, enableCullingInSecondaryRays, false, "Enable front/backface culling for opaque objects. Objects with alpha blend or alpha test are not culled.  Only applies in secondary rays, defaults to off.  Generally helps with light bleeding from objects that aren't watertight.");
+    RTX_OPTION_ARGS("rtx", float, culledSheetShadowDistance, 0.0f,
+                    "How near, in world units, a one-sided surface that the camera looks through from behind has to be in front of a "
+                    "surface to cast no shadow on it. Some games build a panel from two sheets that face each other, and from either side "
+                    "the far sheet shows through the back of the near one. With shadows from the near sheet the far one is black. Set it to "
+                    "a few times the gap between such sheets. 0 = these sheets cast shadows like any other surface.",
+                    args.minValue = 0.0f);
     RTX_OPTION("rtx", bool, enableEmissiveBlendModeTranslation, true, "Treat incoming semi/additive D3D blend modes as emissive.");
     RTX_OPTION("rtx", bool, enableEmissiveBlendEmissiveOverride, true, "Override typical material emissive information on draw calls with any emissive blending modes to emulate their original look more accurately.");
     RTX_OPTION_ARGS("rtx", float, emissiveBlendOverrideEmissiveIntensity, 0.2f, "The emissive intensity to use when the emissive blend override is enabled. Adjust this if particles for example look overly bright globally.",
@@ -2320,8 +2325,6 @@ namespace dxvk {
     static void updateUpscalerFromTaauPreset();
     static void updateUpscalerFromXeSSPreset();
     static void updatePresetFromUpscaler();
-    static NV_GPU_ARCHITECTURE_ID getNvidiaArch();
-    static NV_GPU_ARCH_IMPLEMENTATION_ID getNvidiaChipId();
     static void updateGraphicsPresets(DxvkDevice* device);
     static void updateLightingSetting();
     static void updatePathTracerPreset(PathTracerPreset preset);

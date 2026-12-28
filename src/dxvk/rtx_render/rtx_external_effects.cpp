@@ -1252,6 +1252,12 @@ namespace dxvk {
     }
   }
 
+  void RtxExternalEffects::releaseSizedTextures() {
+    for (Effect& effect : m_effects) {
+      releaseTextures(effect, TextureReleaseScope::Sized);
+    }
+  }
+
   bool RtxExternalEffects::ensureTextures(
     Rc<RtxContext> ctx,
     Effect& effect,

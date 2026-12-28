@@ -106,6 +106,194 @@ namespace {
     }
   }
 
+  // One draw of a mesh whose still copies the game draws only every few frames.
+  XXH64_hash_t matchResting(dxvk::translator::InstanceMatcher& matcher, uint32_t frame, const dxvk::Vector3& place, uint64_t shader = 1,
+                            uint64_t material = 7) {
+    using namespace dxvk;
+    translator::InstanceMatcher::Query query;
+    query.material = material;
+    query.uniqueDistanceSqr = 300.f * 300.f;
+    query.staleDistanceSqr = query.uniqueDistanceSqr;
+    query.reach = translator::startReach(place, Vector3(0.f, 0.f, 0.f));
+    query.restFrames = 10;
+    query.mesh = 99;
+    return matcher.match(shader, place, material, query, frame);
+  }
+
+  bool allDifferent(std::vector<XXH64_hash_t> keys) {
+    std::sort(keys.begin(), keys.end());
+    return std::adjacent_find(keys.begin(), keys.end()) == keys.end();
+  }
+
+  // The panels of a ceiling, each drawn in one of eight frames, while the camera turns: the light of other lamps gives them
+  // another vertex shader, which each gets at its own draw.
+  void testRestingCopiesChangeTheirShader() {
+    using namespace dxvk;
+    constexpr uint32_t kCount = 48;
+    std::vector<Vector3> panels;
+    for (uint32_t i = 0; i < kCount; ++i) {
+      panels.push_back(Vector3(4096.f + 46.f * (i % 8), 2048.f + 46.f * (i / 8), 6400.f));
+    }
+    translator::InstanceMatcher matcher;
+    uint32_t frame = 1;
+    for (; frame <= 10; ++frame) {
+      for (const Vector3& panel : panels) {
+        matchResting(matcher, frame, panel);
+      }
+      matcher.endFrame();
+    }
+    for (const uint64_t shader : { 1u, 2u, 3u, 1u }) {
+      std::vector<XXH64_hash_t> first(kCount);
+      for (uint32_t round = 0; round < 4; ++round) {
+        for (uint32_t turn = 0; turn < 8; ++turn, ++frame) {
+          for (uint32_t i = turn; i < kCount; i += 8) {
+            // The camera's rounding moves the place a little in each round.
+            const Vector3 place = panels[i] + Vector3(0.03f, -0.02f, 0.01f) * float(round % 3);
+            const XXH64_hash_t key = matchResting(matcher, frame, place, shader);
+            require(round == 0 || key == first[i], "A resting copy lost its object after a change of its shader.");
+            first[i] = key;
+          }
+          matcher.endFrame();
+        }
+      }
+      require(allDifferent(first), "Resting copies shared an object after a change of their shader.");
+    }
+  }
+
+  void testRestingCopyChangesItsMaterial() {
+    using namespace dxvk;
+    const Vector3 a(400.f, 0.f, 10.f);
+    const Vector3 b(404.f, 0.f, 10.f);
+    translator::InstanceMatcher matcher;
+    std::vector<XXH64_hash_t> known(2);
+    for (uint32_t frame = 1; frame < 4; ++frame) {
+      known = { matchResting(matcher, frame, a), matchResting(matcher, frame, b) };
+      matcher.endFrame();
+    }
+    require(matchResting(matcher, 8, b, 1, 8) == known[1], "A resting copy became a new object with its material.");
+    matcher.endFrame();
+    require(matchResting(matcher, 9, a) == known[0], "A resting copy lost its object to one with another material.");
+  }
+
+  // A moving object that is drawn in two passes, each with its own shader, keeps the object of each pass.
+  void testMovingPassesAmongRestingCopies() {
+    using namespace dxvk;
+    translator::InstanceMatcher matcher;
+    const Vector3 still(300.f, 0.f, 40.f);
+    Vector3 door(300.f, 0.f, 0.f);
+    std::vector<XXH64_hash_t> known;
+    for (uint32_t frame = 1; frame < 60; ++frame) {
+      door.x += frame > 5 ? 1.5f : 0.f;
+      const std::vector<XXH64_hash_t> now { matchResting(matcher, frame, door, 1), matchResting(matcher, frame, door, 2) };
+      if (frame < 5 || frame % 8 == 0) {
+        matchResting(matcher, frame, still, 1);
+      }
+      matcher.endFrame();
+      require(frame < 3 || now == known, "A pass of a moving object became a new object.");
+      known = now;
+    }
+  }
+
+  // One draw of a mesh whose copies have one pivot. angle turns the copy about it.
+  XXH64_hash_t matchTurned(dxvk::translator::InstanceMatcher& matcher, uint32_t frame, float angle, uint32_t restFrames = 10,
+                           XXH64_hash_t group = 1) {
+    using namespace dxvk;
+    const Vector3 pivot(804.f, 2828.f, 7004.f);
+    translator::InstanceMatcher::Query query;
+    query.material = 7;
+    query.uniqueDistanceSqr = 300.f * 300.f;
+    query.staleDistanceSqr = query.uniqueDistanceSqr;
+    query.reach = translator::startReach(pivot, pivot + Vector3(400.f, 0.f, 0.f));
+    query.restFrames = restFrames;
+    query.mesh = 3;
+    query.axes[0] = Vector3(std::cos(angle), std::sin(angle), 0.f);
+    query.axes[1] = Vector3(-std::sin(angle), std::cos(angle), 0.f);
+    query.axes[2] = Vector3(0.f, 0.f, 1.f);
+    return matcher.match(group, pivot, 5, query, frame);
+  }
+
+  // The four parts of a round railing are one mesh about one pivot, and each part is drawn in one of eight frames.
+  void testRestingCopiesAboutOnePivot() {
+    using namespace dxvk;
+    constexpr float kQuarter = 1.5707963f;
+    translator::InstanceMatcher matcher;
+    std::vector<XXH64_hash_t> known(4);
+    uint32_t frame = 1;
+    for (; frame <= 10; ++frame) {
+      for (uint32_t i = 0; i < 4; ++i) {
+        known[i] = matchTurned(matcher, frame, kQuarter * i);
+      }
+      matcher.endFrame();
+    }
+    require(allDifferent(known), "Copies about one pivot shared an object.");
+    for (; frame < 80; ++frame) {
+      for (uint32_t i = 0; i < 4; ++i) {
+        if (frame % 8 == 2 * i) {
+          require(matchTurned(matcher, frame, kQuarter * i + 1e-5f * (frame % 3)) == known[i],
+                  "A resting copy took the object of another one about its pivot.");
+        }
+      }
+      matcher.endFrame();
+    }
+    // A fifth copy that comes into view gets an object of its own.
+    const XXH64_hash_t added = matchTurned(matcher, frame, kQuarter * 0.5f);
+    require(std::find(known.begin(), known.end(), added) == known.end(), "A copy that came into view took a resting one's object.");
+  }
+
+  // The camera turns, and the game draws every copy with another shader, one copy after another in neighbouring frames.
+  void testCopiesAboutOnePivotUnderNewKeys() {
+    using namespace dxvk;
+    constexpr float kFull = 6.2831853f;
+    for (const uint32_t copies : { 4u, 8u }) {
+      translator::InstanceMatcher matcher;
+      std::vector<XXH64_hash_t> known(copies);
+      uint32_t frame = 1;
+      for (; frame <= 16; ++frame) {
+        for (uint32_t i = 0; i < copies; ++i) {
+          matchTurned(matcher, frame, kFull / copies * i, 10, 1);
+        }
+        matcher.endFrame();
+      }
+      const uint32_t settled = frame + 8;
+      for (; frame < 160; ++frame) {
+        const uint32_t i = frame % 8;
+        if (i < copies) {
+          const XXH64_hash_t now = matchTurned(matcher, frame, kFull / copies * i, 10, 2);
+          require(frame < settled || now == known[i], "A copy under a new key took the object of another one about its pivot.");
+          known[i] = now;
+        }
+        matcher.endFrame();
+      }
+      require(allDifferent(known), "Copies about one pivot shared an object under their new key.");
+    }
+  }
+
+  // Objects that turn about their pivot keep their object, from rest and at once.
+  void testTurningObjects() {
+    using namespace dxvk;
+    for (const float start : { 0.05f, 0.6f }) {
+      translator::InstanceMatcher matcher;
+      const bool fromRest = start < 0.1f;
+      uint32_t frame = 1;
+      XXH64_hash_t known = 0;
+      for (; fromRest && frame <= 20; ++frame) {
+        known = matchTurned(matcher, frame, 0.f);
+        matcher.endFrame();
+      }
+      frame += fromRest ? 7 : 0;
+      float angle = 0.f;
+      float step = start;
+      for (uint32_t i = 0; i < 40; ++i, ++frame) {
+        angle += step;
+        step = std::min(step * 1.5f, 0.6f);
+        const XXH64_hash_t now = matchTurned(matcher, frame, angle);
+        matcher.endFrame();
+        require(known == 0 || now == known, "An object that turns became a new object.");
+        known = now;
+      }
+    }
+  }
+
   void testBatchPlaces() {
     using namespace dxvk;
     using Places = std::vector<std::pair<uint32_t, Vector4>>;
@@ -167,6 +355,25 @@ namespace {
     require(translator::continuedDistanceSqr(last, now, true) < 0.f, "A batch of other trees took over the history.");
   }
 
+  void testStandsStill() {
+    using namespace dxvk;
+    const Vector3 minPos(-50.f, -10.f, 0.f);
+    const Vector3 maxPos(50.f, 10.f, 200.f);
+    Matrix4 place;
+    place[3] = Vector4(-70000.f, 20000.f, 8000.f, 1.f);
+    Matrix4 rounded = place;
+    rounded[3] = Vector4(-70000.3f, 20000.2f, 7999.9f, 1.f);
+    require(translator::standsStill(place, rounded, minPos, maxPos), "Rounding far from the origin counted as a move.");
+    Matrix4 moved = place;
+    moved[3] = Vector4(-70000.f, 20004.f, 8000.f, 1.f);
+    require(!translator::standsStill(place, moved, minPos, maxPos), "A move was taken for rounding.");
+    Matrix4 turned = place;
+    const float angle = 0.05f;
+    turned[0] = Vector4(std::cos(angle), std::sin(angle), 0.f, 0.f);
+    turned[1] = Vector4(-std::sin(angle), std::cos(angle), 0.f, 0.f);
+    require(!translator::standsStill(place, turned, minPos, maxPos), "A door that opens counted as still.");
+  }
+
   void testViewEye() {
     using namespace dxvk;
     const float c = std::cos(0.7f);
@@ -185,8 +392,15 @@ int main() {
     testCopiesKeepTheirObjects();
     testMovingCopyAmongStillOnes();
     testCopiesFarFromTheirOccurrence();
+    testRestingCopiesChangeTheirShader();
+    testRestingCopyChangesItsMaterial();
+    testMovingPassesAmongRestingCopies();
+    testRestingCopiesAboutOnePivot();
+    testCopiesAboutOnePivotUnderNewKeys();
+    testTurningObjects();
     testBatchPlaces();
     testContinuedPlace();
+    testStandsStill();
     testViewEye();
   } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;

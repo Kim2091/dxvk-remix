@@ -22,8 +22,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <optional>
+#include <vector>
 
 #include "../../test_utils.h"
 
@@ -34,6 +36,7 @@
 #include <pxr/usd/sdf/path.h>
 #include <pxr/usd/sdf/types.h>
 #include <pxr/base/gf/vec2f.h>
+#include <pxr/base/gf/vec3f.h>
 #include "../../../src/lssusd/usd_include_end.h"
 
 #include "rtx_render/rtx_frontend_interface.h"
@@ -102,6 +105,39 @@ namespace dxvk {
       require(isClose(sphere.getShaping().getConeSoftness(), expected.getShaping().getConeSoftness()), "The override changed the cone softness.");
     }
 
+    uint32_t gpuFlags(const RtSphereLight& light) {
+      std::vector<unsigned char> data(kLightGPUSize);
+      std::size_t offset = 0;
+      light.writeGPUData(data.data(), offset);
+      uint32_t flags;
+      std::memcpy(&flags, data.data() + kLightGPUSize - sizeof(flags), sizeof(flags));
+      return flags;
+    }
+
+    // Whether the inside of a sphere light is dark belongs to its radius, so a replacement keeps it unless it states a radius.
+    void testDarkInsideBelongsToTheRadius() {
+      RtSphereLight source(Vector3(10.0f, 20.0f, 30.0f), Vector3(1.0f), 5.0f, RtLightShaping(), 1.0f);
+      require((gpuFlags(source) & lightFlagDarkInside) == 0, "A light is dark inside by default.");
+      const uint32_t plainFlags = gpuFlags(source);
+      source.setDarkInside(true);
+      require(gpuFlags(source) == (plainFlags | lightFlagDarkInside), "The flag for a dark inside changes another flag.");
+
+      for (const bool statesRadius : { false, true }) {
+        auto stage = pxr::UsdStage::CreateInMemory("test_light_data_dark_inside.usda");
+        pxr::UsdPrim prim = stage->OverridePrim(pxr::SdfPath("/RootNode/lights/light_394110F447DD8B96"));
+        prim.CreateAttribute(pxr::TfToken("inputs:color"), pxr::SdfValueTypeNames->Color3f).Set(pxr::GfVec3f(1.0f, 0.5f, 0.25f));
+        if (statesRadius) {
+          prim.CreateAttribute(pxr::TfToken("inputs:radius"), pxr::SdfValueTypeNames->Float).Set(2.0f);
+        }
+        std::optional<LightData> replacement = LightData::tryCreate(prim, nullptr, /* isOverrideLight */ true, /* absoluteTransform */ false);
+        require(replacement.has_value(), "The light override was not created.");
+        replacement->merge(RtLight(source));
+        const RtLight light = replacement->toRtLight();
+        require(isClose(light.getSphereLight().getRadius(), statesRadius ? 2.0f : 5.0f), "The override has the wrong radius.");
+        require(light.getSphereLight().isDarkInside() == !statesRadius, "The dark inside does not follow the radius.");
+      }
+    }
+
     // A NaN in a light prim takes the attribute's default, and a value past the limit is clamped.
     void testInvalidValuesAreReplaced() {
       auto stage = pxr::UsdStage::CreateInMemory("test_light_data_nan.usda");
@@ -162,6 +198,7 @@ int main() {
 
     dxvk::testGoboOnlyOverrideKeepsSourceLight(pxr::SdfSpecifierOver);
     dxvk::testGoboOnlyOverrideKeepsSourceLight(pxr::SdfSpecifierDef);
+    dxvk::testDarkInsideBelongsToTheRadius();
     dxvk::testInvalidValuesAreReplaced();
     dxvk::testInvalidLightsAreRefused();
   } catch (const dxvk::DxvkError& error) {

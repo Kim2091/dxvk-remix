@@ -21,7 +21,8 @@ namespace dxvk {
             D3D9DeviceEx*             pDevice,
       const D3D9_COMMON_TEXTURE_DESC* pDesc,
             IUnknown*                 pContainer,
-            HANDLE*                   pSharedHandle);
+            HANDLE*                   pSharedHandle,
+            bool                      Lockable = false);
 
     D3D9Surface(
             D3D9DeviceEx*             pDevice,
