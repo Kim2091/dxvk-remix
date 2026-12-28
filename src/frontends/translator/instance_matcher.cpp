@@ -22,6 +22,7 @@
 #include "instance_matcher.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <limits>
 
@@ -57,12 +58,18 @@ namespace dxvk {
         const auto exact = m_exactSlots.find(exactKey);
         if (exact != m_exactSlots.end()) {
           const std::vector<uint32_t>& slots = exact->second;
-          if (occurrence < slots.size() && atPosition(slots[occurrence])) {
+          if (occurrence < slots.size() && atPosition(slots[occurrence]) && sameAxes(known[slots[occurrence]], query)) {
             chosen = slots[occurrence];
           } else {
             for (const uint32_t slot : slots) {
-              if (atPosition(slot)) {
+              if (!atPosition(slot) || otherCopy(known[slot], query, frame)) {
+                continue;
+              }
+              const bool same = sameAxes(known[slot], query);
+              if (chosen == ~0u || same) {
                 chosen = slot;
+              }
+              if (same) {
                 break;
               }
             }
@@ -79,7 +86,7 @@ namespace dxvk {
             const float maxDistanceSqr = std::min(query.uniqueDistanceSqr, query.maxDistanceSqr);
             float best = std::numeric_limits<float>::infinity();
             for (const uint32_t slot : sameContent->second) {
-              if (!claimable(slot) || !sameMaterialAs(slot)) {
+              if (!claimable(slot) || !sameMaterialAs(slot) || otherCopy(known[slot], query, frame)) {
                 continue;
               }
               const float distance = lengthSqr(known[slot].position - position);
@@ -100,8 +107,37 @@ namespace dxvk {
         }
       }
 
-      if (chosen != ~0u) {
-        // Found by position or content.
+      const bool rests = query.restFrames != 0 && std::isfinite(query.reach) && !query.positionUnknown;
+      bool standsHere = false;
+      if (chosen == ~0u && rests) {
+        const auto rank = [&](uint32_t slot) {
+          return (sameAxes(known[slot], query) ? 2 : 0) + (sameMaterialAs(slot) ? 1 : 0);
+        };
+        constexpr int kBestRank = 3;
+        int bestRank = -1;
+        const auto searchPlace = [&](uint32_t first, uint32_t last) {
+          for (uint32_t slot = first; slot < last && bestRank < kBestRank; ++slot) {
+            if (claimable(slot) && stoodAt(known[slot], position, query, frame) && rank(slot) > bestRank) {
+              bestRank = rank(slot);
+              chosen = slot;
+            }
+          }
+        };
+        // Games draw the copies of a mesh in nearly the same order in each frame, so the slot is mostly near the occurrence index.
+        const uint32_t first = std::min(index > kWindow ? index - kWindow : 0u, count);
+        const uint32_t last = std::min(count, index + kWindow + 1);
+        searchPlace(first, last);
+        searchPlace(0, first);
+        searchPlace(last, count);
+        if (chosen != ~0u) {
+          query.tier = Query::Tier::Place;
+        } else {
+          standsHere = standsUnderOtherKey(groupKey, position, query, frame);
+        }
+      }
+
+      if (chosen != ~0u || standsHere) {
+        // Found by position or content, or a new slot.
       } else if (query.positionUnknown) {
         uint32_t bestOffset = ~0u;
         const uint32_t first = index > kWindow ? index - kWindow : 0u;
@@ -141,7 +177,10 @@ namespace dxvk {
               query.shapeRejects++;
               continue;
             }
-            if (known[slot].still && distance > query.reach * query.reach) {
+            if ((known[slot].still || (rests && !recent)) && distance > query.reach * query.reach) {
+              continue;
+            }
+            if (otherCopy(known[slot], query, frame)) {
               continue;
             }
             const uint32_t offset = slot > index ? slot - index : index - slot;
@@ -180,6 +219,7 @@ namespace dxvk {
             query.nearestDistance = distance;
             query.nearestAge = frame - known[slot].lastFrame;
             query.nearestStill = known[slot].still;
+            query.nearestKey = slotKey(groupKey, slot);
           }
         }
         uint32_t& cursor = m_slotCursors[groupKey];
@@ -187,7 +227,14 @@ namespace dxvk {
           ++cursor;
         }
         chosen = cursor;
+        if (query.mesh != 0) {
+          std::vector<XXH64_hash_t>& groups = m_meshGroups[query.mesh];
+          if (std::find(groups.begin(), groups.end(), groupKey) == groups.end()) {
+            groups.push_back(groupKey);
+          }
+        }
       } else {
+        standsHere = rests && stoodAt(known[chosen], position, query, frame);
         query.reused = true;
         query.previousPosition = known[chosen].position;
         query.previousMaterial = known[chosen].material;
@@ -204,8 +251,12 @@ namespace dxvk {
           taken.velocity = Vector3(0.f);
           taken.still = taken.still && query.reused;
         }
+        taken.still |= standsHere;
         taken.position = position;
       }
+      taken.turning = query.reused && !sameAxes(taken, query);
+      taken.drawnTwice = query.reused;
+      std::copy(std::begin(query.axes), std::end(query.axes), std::begin(taken.axes));
       taken.signature = signature;
       if (query.material != 0 || !query.reused) {
         taken.material = query.material;
@@ -227,6 +278,69 @@ namespace dxvk {
         taken.exactKey = exactKey;
       }
       return slotKey(groupKey, chosen);
+    }
+
+    namespace {
+      // The largest difference between two sets of axes, as a share of the length of the second set's. Zero without axes.
+      float axesDifference(const Vector3 (&a)[3], const Vector3 (&b)[3]) {
+        float largest = 0.f;
+        for (uint32_t i = 0; i < 3; ++i) {
+          const float lengths = lengthSqr(b[i]);
+          if (lengthSqr(a[i]) == 0.f || !(lengths > 0.f)) {
+            return 0.f;
+          }
+          largest = std::max(largest, lengthSqr(a[i] - b[i]) / lengths);
+        }
+        return std::sqrt(largest);
+      }
+    }
+
+    bool InstanceMatcher::sameAxes(const PositionSlot& slot, const Query& query) {
+      constexpr float kRounding = 1e-3f;
+      return query.restFrames == 0 || axesDifference(slot.axes, query.axes) <= kRounding;
+    }
+
+    bool InstanceMatcher::otherCopy(const PositionSlot& slot, const Query& query, uint32_t frame) {
+      // In one frame, an object that starts to turn stays far below eleven degrees, and one that spins below forty.
+      // The parts of a round thing are mostly an eighth of a turn or more apart.
+      constexpr float kStartTurn = 0.2f;
+      constexpr float kFastTurn = 0.7f;
+      if (query.restFrames == 0) {
+        return false;
+      }
+      // The game draws an object that turns in every frame.
+      const bool mayTurn = slot.lastFrame + 1 == frame && (slot.turning || !slot.drawnTwice);
+      return axesDifference(slot.axes, query.axes) > (mayTurn ? kFastTurn : kStartTurn);
+    }
+
+    bool InstanceMatcher::stoodAt(const PositionSlot& slot, const Vector3& position, const Query& query, uint32_t frame) {
+      if (!slot.valid || frame - slot.lastFrame > query.restFrames) {
+        return false;
+      }
+      // A place worked out from the game's camera matrices is off by a few float steps of the larger of its distances from
+      // the origin and from the camera. The reach grows with the distance from the camera.
+      const float rounding = 2e-5f * length(position) + 1e-3f * query.reach;
+      return lengthSqr(slot.position - position) <= rounding * rounding && !otherCopy(slot, query, frame);
+    }
+
+    bool InstanceMatcher::standsUnderOtherKey(XXH64_hash_t groupKey, const Vector3& position, const Query& query, uint32_t frame) const {
+      const auto groups = m_meshGroups.find(query.mesh);
+      if (query.mesh == 0 || groups == m_meshGroups.end()) {
+        return false;
+      }
+      for (const XXH64_hash_t group : groups->second) {
+        const auto slots = m_slots.find(group);
+        if (group == groupKey || slots == m_slots.end()) {
+          continue;
+        }
+        for (const PositionSlot& slot : slots->second) {
+          // A slot drawn in this frame is another pass of the object, which keeps its own key.
+          if (slot.lastFrame != frame && stoodAt(slot, position, query, frame)) {
+            return true;
+          }
+        }
+      }
+      return false;
     }
 
     void InstanceMatcher::unlist(fast_unordered_map<std::vector<uint32_t>>& lists, XXH64_hash_t key,
@@ -273,6 +387,12 @@ namespace dxvk {
           anyValid |= slot.valid;
         }
         it = anyValid ? std::next(it) : m_slots.erase(it);
+      }
+      for (auto it = m_meshGroups.begin(); it != m_meshGroups.end();) {
+        std::vector<XXH64_hash_t>& groups = it->second;
+        groups.erase(std::remove_if(groups.begin(), groups.end(), [this](XXH64_hash_t group) { return m_slots.find(group) == m_slots.end(); }),
+                     groups.end());
+        it = groups.empty() ? m_meshGroups.erase(it) : std::next(it);
       }
     }
 

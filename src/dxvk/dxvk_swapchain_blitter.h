@@ -63,10 +63,13 @@ namespace dxvk {
      * ramp is not applied.
      * \param [in] enable Encode HDR10
      * \param [in] whiteNits Nits of back buffer 1.0 (the UI brightness)
+     * \param [in] highlightPeak The display's peak relative to back buffer 1.0.
+     *             Brighter highlights roll off towards it. 0 leaves them alone.
      */
     void setHdr10Output(
             bool                enable,
-            float               whiteNits);
+            float               whiteNits,
+            float               highlightPeak);
 
   private:
 
@@ -83,10 +86,12 @@ namespace dxvk {
       };
       uint32_t hdr10;
       float whiteNits;
+      float highlightPeak;
     };
 
     bool                m_hdr10 = false;
     float               m_whiteNits = 203.0f;
+    float               m_highlightPeak = 0.0f;
 
     Rc<DxvkDevice>      m_device;
 

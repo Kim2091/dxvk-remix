@@ -3823,7 +3823,7 @@ bool geometryResolverPassViewModelLayer(
       const vec3 emissiveColor = emissiveColorLoaded ? emissiveColorSample.xyz : vec3(opaqueSurfaceMaterial.emissiveColorConstant);
 
       emissiveRadiance = opaqueSurfaceMaterialCalcEmissiveRadiance(opaqueSurfaceMaterial, surface, surfaceInteraction,
-        emissiveColor, emissiveColorLoaded, emissiveBlendOverrideInfluence);
+        emissiveColor, emissiveColorLoaded, opacity, emissiveBlendOverrideInfluence);
 
       if (cb.viewModelEmissiveExposureScale > 0.0f)
       {

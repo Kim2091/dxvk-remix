@@ -177,6 +177,13 @@ namespace dxvk {
     RemixGui::DragFloat("Light on people from the viewer's side", &HostCalibration::viewerLightObject(), 0.01f, 0.0f, 8.0f, "%.2f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.viewerLight: people get a faint light from where you look, as in many "
                                   "games, so that faces are not too dark. A multiple of the picture's average light. 0 = off.");
+    RemixGui::DragFloat("Effect intensity of white", &HostCalibration::emissiveBlendWhiteIntensityObject(), 0.1f, 0.0f, 1024.0f, "%.1f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendWhiteIntensity: a blended glow with a higher intensity than "
+                                  "this is brighter than the level above, as strong neon signs are in a game's own picture. "
+                                  "Needs \"Effects keep their shading\". 0 = off.");
+    RemixGui::DragFloat("Strongest effect display level", &HostCalibration::emissiveBlendStrongDisplayLevelObject(), 0.01f, 0.0f, 16.0f, "%.2f");
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendStrongDisplayLevel: how bright the white of the strongest "
+                                  "blended glow gets. Needs the option above.");
     RemixGui::DragFloat("Seen glow display level", &HostCalibration::seenEmissiveDisplayLevelObject(), 0.001f, 0.0f, 16.0f, "%.4f");
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.seenEmissiveDisplayLevel: how bright solid glowing surfaces (lit "
                                   "signs, lamps, screens) look to the camera at most, at emissive intensity 1. The light "

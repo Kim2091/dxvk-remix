@@ -62,6 +62,15 @@ namespace dxvk {
                "picture. Without it an effect emits a fixed amount of light, which is lost beside the sun. An effect with the "
                "intensity of rtx.emissiveBlendOverrideEmissiveIntensity or more reaches the level, and a weaker one stays "
                "below it in proportion.");
+    RTX_OPTION("rtx.hostCalibration", float, emissiveBlendWhiteIntensity, 0.0f,
+               "With emissiveBlendsKeepShading: the material emissive intensity at which a blended emitter's white is at "
+               "emissiveBlendDisplayLevel. A stronger emitter is brighter by the ratio, up to emissiveBlendStrongDisplayLevel, and "
+               "keeps its colour. See-through parts gain less, so faint haze stays faint. Games draw neon signs with such "
+               "strengths. Without it a sign is only as bright as one of strength 1. Set it to "
+               "rtx.worldSpaceCapture.unlitColorIntensity where that is used. 0 = off.");
+    RTX_OPTION("rtx.hostCalibration", float, emissiveBlendStrongDisplayLevel, 4.0f,
+               "With emissiveBlendWhiteIntensity: the exposed level, before tone mapping, that the white of the strongest blended "
+               "emitters reaches. Not lower than emissiveBlendDisplayLevel.");
 
     RTX_OPTION("rtx.hostCalibration", bool, exposureRelativeViewModelEmissive, false,
                "View model surfaces that glow (a first-person weapon's lights, a wrist computer's screen and lamps) glow "
@@ -80,7 +89,8 @@ namespace dxvk {
                "directly seen emitters are dimmed by the same factor, so they keep their colours and their brightness "
                "relative to each other, and the light they cast on their surroundings stays the same. Use it when lit "
                "signs, lamps and screens burn out to white in dark scenes. With a game whose emitters have an intensity "
-               "of 64, 1/64 shows white at about display white. Blended effects follow emissiveBlendDisplayLevel, and view "
+               "of 64, 1/64 shows white at about display white. The colour of rtx.worldSpaceCapture.clearColorIntensity "
+               "behind the windows of a room is dimmed in the same way. Blended effects follow emissiveBlendDisplayLevel, and view "
                "models follow viewModelEmissiveReferenceExposure where those are on. Range 0 to 16. 0 = off.");
 
     RTX_OPTION("rtx.hostCalibration", float, viewerLight, 0.0f,

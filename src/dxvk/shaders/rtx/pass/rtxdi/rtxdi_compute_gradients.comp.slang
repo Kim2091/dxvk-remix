@@ -45,7 +45,7 @@ float getSurfaceIlluminance(
   rayMask |= (cb.enableDirectTranslucentShadows) ? OBJECT_MASK_TRANSLUCENT : 0;
   rayMask |= (cb.enableDirectAlphaBlendShadows) ? OBJECT_MASK_ALPHA_BLEND : 0;
 
-  VisibilityResult visibility = traceVisibilityRay<visibilityModeEnableTranslucentMaterials | visibilityModeEnableSubsurfaceMaterials>(minimalSurfaceInteraction,
+  VisibilityResult visibility = traceVisibilityRay<visibilityModeFromCameraSurface | visibilityModeEnableTranslucentMaterials | visibilityModeEnableSubsurfaceMaterials>(minimalSurfaceInteraction,
     lightSample.position, rayMask,
     sampledTransportPortalIndex, portalSpace, false,
     coneRadiusAtSurface, cb.screenSpacePixelSpreadHalfAngle, 

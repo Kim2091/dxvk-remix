@@ -136,5 +136,21 @@ namespace dxvk {
       return distance <= (std::max)(last.extent, now.extent) ? distance * distance : -1.f;
     }
 
+    // Whether a box is at the same place under both matrices, but for rounding. A place that is worked out from a
+    // game's camera matrices differs a little from frame to frame, the more the farther it is from the origin.
+    inline bool standsStill(const Matrix4& last, const Matrix4& now, const Vector3& minPos, const Vector3& maxPos) {
+      const Vector3 size = maxPos - minPos;
+      const Vector3 corners[4] = { minPos, minPos + Vector3(size.x, 0.f, 0.f), minPos + Vector3(0.f, size.y, 0.f),
+                                   minPos + Vector3(0.f, 0.f, size.z) };
+      for (const Vector3& corner : corners) {
+        const Vector3 before = (last * Vector4(corner, 1.f)).xyz();
+        const Vector3 after = (now * Vector4(corner, 1.f)).xyz();
+        if (!(length(after - before) <= 1e-3f * length(size) + 2e-5f * length(before))) {
+          return false;
+        }
+      }
+      return true;
+    }
+
   } // namespace translator
 } // namespace dxvk

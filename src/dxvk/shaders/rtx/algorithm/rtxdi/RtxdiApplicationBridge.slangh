@@ -902,7 +902,7 @@ bool RAB_TraceLightSampleVisibility(RAB_Surface surface, RAB_LightSample lightSa
 
   const bool isThinOpaqueSubsurface = isThinOpaqueSubsurfaceMaterial(surface.opaqueSurfaceMaterialInteraction);
 
-  const VisibilityResult visibility = traceVisibilityRay<visibilityModeEnableSubsurfaceMaterials>(
+  const VisibilityResult visibility = traceVisibilityRay<visibilityModeFromCameraSurface | visibilityModeEnableSubsurfaceMaterials>(
     surface.minimalSurfaceInteraction, samplePos,
     rayMask, visibilityExpectedRayPortalIndex, visibilityPortalSpace, false,
     0, 0, 1.0,
@@ -927,7 +927,7 @@ bool RAB_TraceGISampleVisibility(RAB_Surface surface, RAB_Surface neighborSurfac
 
     const float3 dstPosition = reservoir.getVisibilityPoint(neighborSurface.minimalSurfaceInteraction.position);
 
-    const VisibilityResult visibility = traceVisibilityRay<visibilityModeNone>(
+    const VisibilityResult visibility = traceVisibilityRay<visibilityModeFromCameraSurface>(
       neighborSurface.minimalSurfaceInteraction, dstPosition,
       rayMask, portalID, surface.portalSpace, false,
       0, 0, RAB_RESTIR_GI_VISIBILITY_SHORTENING,
