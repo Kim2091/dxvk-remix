@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### No lost graphics device when ray tracing starts with an empty scene
+On the first ray traced frame of a scene none of whose meshes were ready, there was no acceleration structure at all, and NVIDIA drivers lost the device on it. Empty ones are built now, and the log says so once.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Water and mirrors show the sky as bright as the sky itself
 With `rtx.skyProvider.displayLimit` set, the glow that thin clouds make of the sun counted as the sun's disk in reflections and stayed far above the limit, so a lake could turn white at sunset. Only the disks themselves stay above it now. Water and polished surfaces whose reflection the indirect pass traces follow the limit as well; surfaces with a roughness above 0.4 keep the sky's true light. Nothing changes while the limit and the other display settings of the sky are off.
 - Options: none.
