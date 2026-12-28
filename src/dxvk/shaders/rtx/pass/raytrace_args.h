@@ -743,6 +743,14 @@ struct RaytraceArgs {
   // rtx.hostCalibration.emissiveBlendsFollowExposure: with emissiveBlendsKeepShading, the emissive intensity from which
   // a blended emitter's white is at emissiveBlendExposureScale, whether that brightens or dims it. 0 = only dimmed.
   float emissiveBlendReferenceIntensity;
+  // rtx.hostCalibration.emissiveBlendWhiteIntensity: with emissiveBlendsKeepShading, a blended emitter above this
+  // intensity is brighter by the ratio, at most by emissiveBlendMostStrength. 0 = off.
+  float emissiveBlendWhiteIntensity;
+  float emissiveBlendMostStrength;
+
+  // rtx.culledSheetShadowDistance: a one-sided sheet that the camera looks through casts no shadow on a surface it sees at
+  // most this far behind the sheet (traceVisibilityRay). 0 = off.
+  float culledSheetShadowDistance;
 
   // Render position + this offset = position in cache space, which does not move when the render origin does
   // (render_origin.slangh). Zero until the host moves the origin.

@@ -441,6 +441,8 @@ namespace dxvk {
 
 int main() {
   try {
+    dxvk::RtxOptionLayer::initializeSystemLayers();
+    dxvk::RtxOptionImpl::setInitialized(true);
     dxvk::testSurfaceMaterialNeutral();
     dxvk::testSurfaceMaterialValues();
     dxvk::testSurfaceMaterialLook();

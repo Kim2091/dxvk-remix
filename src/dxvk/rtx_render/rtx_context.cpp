@@ -31,6 +31,7 @@
 #include "rtx_shader_manager.h"
 #include "dxvk_adapter.h"
 #include "rtx_context.h"
+#include "rtx_color_grade.h"
 #include "rtx_depth_check.h"
 #include "rtx_game_sky_decode.h"
 #include "rtx_session_log.h"
@@ -51,6 +52,7 @@
 #include "rtx_fork_light_bvh_pass.h"
 #include "rtx_fork_shadow_rays.h"
 #include "rtx_fork_d3d9_alpha.h"
+#include "rtx_fork_game_state.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_reflex.h"
 #include "rtx_xess.h"
@@ -519,6 +521,15 @@ namespace dxvk {
     }
 
     getSceneManager().onFrameEnd(this, rayTracedThisFrame);
+  }
+
+  void RtxContext::publishFramesToKeepStillObjects(bool raytracedThisFrame) {
+    // The game's own picture lacks every object that is not drawn in its frame.
+    const uint32_t frames = raytracedThisFrame ? RtxOptions::AntiCulling::Object::framesToKeepStillObjects() : 0;
+    if (frames != m_publishedFramesToKeep) {
+      m_publishedFramesToKeep = frames;
+      fork_game_state::GameStateStore::get().set("__world.framesToKeepStillObjects", std::to_string(frames));
+    }
   }
   
 #ifdef REMIX_DEVELOPMENT
@@ -1125,6 +1136,11 @@ namespace dxvk {
       ++m_untracedInjections;
     }
     onInjectRtxFrameEnd(raytracedThisFrame);
+    ColorGrade::publishGradingChoice();
+    // A 2D menu shows no scene, so it changes nothing.
+    if (isCameraValid) {
+      publishFramesToKeepStillObjects(raytracedThisFrame);
+    }
 
     // The settings sweep changes options here so this frame's option update applies them.
     m_common->metaSettingsSweep().onFrameEnd(*this, isCameraValid, raytracedThisFrame);
@@ -2295,6 +2311,10 @@ namespace dxvk {
     constants.emissiveBlendReferenceIntensity = HostCalibration::emissiveBlendsFollowExposure()
       ? RtxOptions::emissiveBlendOverrideEmissiveIntensity() * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale()
       : 0.0f;
+    constants.emissiveBlendWhiteIntensity = std::max(HostCalibration::emissiveBlendWhiteIntensity(), 0.0f) *
+      RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale();
+    constants.emissiveBlendMostStrength =
+      std::max(HostCalibration::emissiveBlendStrongDisplayLevel() / std::max(HostCalibration::emissiveBlendDisplayLevel(), 1e-4f), 1.0f);
     if (HostCalibration::exposureRelativeEmissiveBlends()) {
       const float exposure = PreExposure::trackedExposure();
       if (std::isfinite(exposure) && exposure > 0.0f) {
@@ -2356,12 +2376,15 @@ namespace dxvk {
     constants.isLastCompositeOutputValid = restirGI.isActive() && restirGI.getLastCompositeOutput().matchesWriteFrameIdx(frameIdx - 1);
     constants.isZUp = RtxOptions::zUp();
     constants.enableCullingSecondaryRays = RtxOptions::enableCullingInSecondaryRays();
+    constants.culledSheetShadowDistance = RtxOptions::culledSheetShadowDistance();
 
     constants.domeLightArgs = getSceneManager().getLightManager().getDomeLightArgs();
     constants.domeLightArgs.radiance = constants.domeLightArgs.radiance * PreExposure::get();  // pre-exposure
 
+    // The backdrop is an emitter that only the camera sees, so it takes the display level of seen emitters.
     constants.backdropColor = m_backdrop.xyz();
-    constants.backdropIntensity = m_backdrop.w * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale() * PreExposure::get();
+    constants.backdropIntensity = m_backdrop.w * RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale() * PreExposure::get() *
+      constants.seenEmissiveScale;
 
     // Ray miss value handling
     constants.clearColorDepth = getSceneManager().getGlobals().clearColorDepth;

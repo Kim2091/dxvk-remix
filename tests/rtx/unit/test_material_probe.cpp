@@ -2080,10 +2080,12 @@ namespace {
     require(!retries.lowCoverage(3, false, false, covered, 20), "emission retry: a hidden surface is zoomed in on");
     for (const uint64_t surface : { uint64_t(1), uint64_t(3) }) {
       require(retries.turn(surface, 21, box) == Turn::Wait, "emission retry: a surface without a reading is not passed over");
+      require(retries.passedOver(surface, 21) && !retries.passedOver(surface, 20 + EmissionRetries::kThinSurfaceFrames),
+              "emission retry: passedOver does not agree with turn");
       require(retries.turn(surface, 20 + EmissionRetries::kThinSurfaceFrames, box) == Turn::Normal,
               "emission retry: a surface is passed over for good");
     }
-    require(retries.turn(2, 21, box) == Turn::Normal, "emission retry: another surface is passed over");
+    require(retries.turn(2, 21, box) == Turn::Normal && !retries.passedOver(2, 21), "emission retry: another surface is passed over");
   }
 
   // The emission measurement of a named emission map (rtx.materialProbe.measureEmission).

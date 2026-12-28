@@ -823,6 +823,61 @@ namespace dxvk::capture_reuse {
     uint32_t m_taken = 0;
   };
 
+  // The captures of draws that the game leaves out for a few frames (rtx.antiCulling.object.framesToKeepStillObjects), by
+  // slot. A draw that comes back takes its own up again, so its vertices are not captured anew.
+  template<class Capture>
+  class RestingCaptures {
+  public:
+    struct Copy {
+      uint64_t entry = 0;
+      uint32_t lastFrame = 0; // the last frame that drew it
+      Capture capture;
+    };
+
+    void rest(uint64_t slot, Copy&& copy) {
+      m_slots[slot].push_back(std::move(copy));
+      ++m_count;
+    }
+
+    // Hands every copy of the slot to take, and forgets them.
+    template<class Take>
+    void wake(uint64_t slot, const Take& take) {
+      const auto found = m_slots.find(slot);
+      if (found == m_slots.end()) {
+        return;
+      }
+      m_count -= found->second.size();
+      for (Copy& copy : found->second) {
+        take(std::move(copy));
+      }
+      m_slots.erase(found);
+    }
+
+    // Forgets the copies that no draw took up for this many frames.
+    void endFrame(uint32_t frame, uint32_t framesKept) {
+      m_count = 0;
+      for (auto slot = m_slots.begin(); slot != m_slots.end();) {
+        std::vector<Copy>& copies = slot->second;
+        copies.erase(std::remove_if(copies.begin(), copies.end(), [&](const Copy& copy) { return frame - copy.lastFrame > framesKept; }), copies.end());
+        m_count += copies.size();
+        slot = copies.empty() ? m_slots.erase(slot) : std::next(slot);
+      }
+    }
+
+    void clear() {
+      m_slots.clear();
+      m_count = 0;
+    }
+
+    size_t size() const {
+      return m_count;
+    }
+
+  private:
+    fast_unordered_map<std::vector<Copy>> m_slots;
+    size_t m_count = 0;
+  };
+
   // Picks the kept captures that the self-check (rtx.worldSpaceCapture.reuseUnmovedCheckInterval) captures again, and
   // spreads them over frames (rtx.worldSpaceCapture.reuseUnmovedChecksPerFrame). A check that is due in a frame that
   // already ran its share waits for the next kept capture with room, in a later frame. At most kMaxOwed checks wait.

@@ -1462,7 +1462,7 @@ namespace dxvk {
       }
     }
 
-    // Fills addressSlice and addressFromConstants. Each component of a temporary is followed on its own, and only up to
+    // Fills addressSlice, addressInputs and addressFromConstants. Each component of a temporary is followed on its own, and only up to
     // the instruction that overwrites it: shaders reuse a register for an index that held a constant's value before.
     // The code is straight-line and without predicates, so every write takes place.
     void traceAddresses(DxsoVertexProgram& program) {
@@ -1522,13 +1522,14 @@ namespace dxvk {
         program.addressSlice[index] = true;
         for (uint32_t s = 0; s < sourceCount(ctx); ++s) {
           const DxsoRegister& src = ctx.src[s];
-          if (src.id.type != DxsoRegisterType::Temp || src.id.num >= needed.size()) {
-            continue;
-          }
+          uint32_t read = 0;
           for (uint32_t i = 0; i < 4; ++i) {
-            if ((written >> i) & 1u) {
-              needed[src.id.num] |= registerComponents(src, op, i);
-            }
+            read |= (written >> i) & 1u ? registerComponents(src, op, i) : 0u;
+          }
+          if (src.id.type == DxsoRegisterType::Temp && src.id.num < needed.size()) {
+            needed[src.id.num] |= read;
+          } else if (src.id.type == DxsoRegisterType::Input && src.id.num < DxsoVertexProgram::kInputs) {
+            program.addressInputs |= uint64_t(read) << (src.id.num * 4);
           }
         }
       }

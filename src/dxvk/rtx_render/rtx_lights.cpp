@@ -523,6 +523,7 @@ void RtSphereLight::writeGPUData(unsigned char* data, std::size_t& offset, bool 
   flags |= m_shaping.getEnabled() ? 1 << 0 : 0 << 0; // Shaping enabled flag at bit 0
   if (ignoreViewModel) flags |= 1 << 1; // ignoreViewModel flag at bit 1
   flags |= pGobo != nullptr ? pGobo->flags : 0; // Gobo flag and options at bits 3 to 9
+  flags |= m_darkInside ? lightFlagDarkInside : 0;
   writeGPUHelper(data, offset, flags);
 
   assert(offset - oldOffset == kLightGPUSize);
