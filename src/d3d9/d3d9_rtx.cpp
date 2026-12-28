@@ -7077,10 +7077,11 @@ namespace dxvk {
       return false;
     }
 
-    if (triggerRtxInjection && WorldSpaceCapture::gameScreenEffects() && m_offscreenSceneTarget == nullptr) {
+    if (triggerRtxInjection && WorldSpaceCapture::gameScreenEffects() &&
+        (m_offscreenSceneTarget == nullptr || m_scenePicture.awaitsObject())) {
       const D3D9CommonTexture* pTarget = d3d9State().renderTargets[kRenderTargetIndex]->GetCommonTexture();
-      if (!pTarget->Desc()->IsBackBuffer && m_scenePicture.interfaceBeforeScene(pTarget->remixResourceId)) {
-        ONCE(Logger::info("[ScenePicture] the game draws interface into a texture before its scene, which does not end the scene"));
+      if (!pTarget->Desc()->IsBackBuffer && m_scenePicture.interfaceForObject(pTarget->remixResourceId)) {
+        ONCE(Logger::info("[ScenePicture] the game draws interface into a texture for an object that follows, which does not end the scene"));
         flags = PrepareDrawFlag::PreserveDrawCallAndItsState;
         return false;
       }

@@ -170,9 +170,10 @@ namespace {
     require(!picture.isEarlyPass(kPass), "the option off ends that at once");
   }
 
-  // One frame of a game that blurs its live scene before it takes the picture for behind the object. The blur starts with
-  // a pass that reads the scene and ends with one that covers it, and the pass that takes the picture reads it again.
-  bool playBlurredObjectFrame(ScenePicture& picture) {
+  // One frame of a game that takes the picture for behind an object, draws the interface for the object's screen into a
+  // texture, brings the picture back and draws the object. With blur, it blurs its scene before it takes the picture: that
+  // starts with a pass that reads the scene and ends with one that covers it.
+  bool playObjectWithScreenFrame(ScenePicture& picture, bool blur) {
     constexpr uint64_t kBlurPass = kPass + 1;
     picture.sceneDrawn(kScene);
     bool injected = false;
@@ -187,9 +188,16 @@ namespace {
         injected = true;
       }
     };
-    read(kBlurPass);
-    picture.covered(kScene);
+    if (blur) {
+      read(kBlurPass);
+      picture.covered(kScene);
+    }
     read(kPass);
+    if (!injected) {
+      require(picture.interfaceForObject(kOther), "interface for the object's screen does not end the scene");
+      require(picture.holdsInterface(kOther), "and the texture holds interface");
+      require(!picture.interfaceForObject(kScene), "interface over the scene itself still ends it");
+    }
     picture.cleared(kScene);
     picture.covered(kScene);
     if (picture.overSavedPicture()) {
@@ -200,20 +208,21 @@ namespace {
     const bool inScene = !injected && picture.objectsInScene();
     if (!injected) {
       picture.sceneDrawn(kScene);
-      require(!picture.isEarlyPass(kPass), "with the object drawn, a pass that reads the scene brings the image in");
+      require(!picture.interfaceForObject(kOther), "interface after the object ends the scene");
+      require(!picture.isEarlyPass(kPass + 2), "with the object drawn, a pass that reads the scene brings the image in");
     }
     picture.endFrame();
     return inScene;
   }
 
-  void testObjectOverBlurredPicture() {
+  void testObjectWithScreen(bool blur) {
     ScenePicture picture;
     picture.followLivePictures(true);
     playFrame(picture);
-    require(!playBlurredObjectFrame(picture), "one frame can be a menu that opens");
-    require(!playBlurredObjectFrame(picture), "the second frame in a row shows a live picture");
+    require(!playObjectWithScreenFrame(picture, blur), "one frame can be a menu that opens");
+    require(!playObjectWithScreenFrame(picture, blur), "the second frame in a row shows a live picture");
     for (uint32_t frame = 0; frame < 6; ++frame) {
-      require(playBlurredObjectFrame(picture), "from then on the object is in the scene in every frame");
+      require(playObjectWithScreenFrame(picture, blur), "from then on the object is in the scene in every frame");
     }
   }
 
@@ -351,26 +360,26 @@ namespace {
     ScenePicture picture;
     playFrame(picture);
     for (uint32_t frame = 0; frame < 3; ++frame) {
-      require(picture.interfaceBeforeScene(kOther), "interface before the scene does not end it");
+      require(picture.interfaceForObject(kOther), "interface before the scene does not end it");
       require(picture.interfaceCopied(kOther, kSaved), "a copy of interface is interface");
       require(picture.interfaceCopied(kSaved, kScreen), "and so is a copy of that");
       require(picture.holdsInterface(kOther) && picture.holdsInterface(kSaved), "both textures hold interface");
       require(!picture.holdsInterface(kScene), "the picture of the scene does not");
       require(!picture.overSavedPicture(), "it is no saved picture of the scene");
       picture.sceneDrawn(kScene);
-      require(!picture.interfaceBeforeScene(kOther), "interface after the scene ends it, whatever its target");
+      require(!picture.interfaceForObject(kOther), "interface after the scene ends it, whatever its target");
       require(!picture.interfaceCopied(kScene, kSaved), "a copy of the scene is no interface");
       picture.injected(0);
       picture.endFrame();
     }
     require(!picture.interfaceCopied(kOther, kSaved), "each frame starts without interface");
 
-    require(!picture.interfaceBeforeScene(kScene), "what goes into the known picture of the scene still ends it");
-    picture.interfaceBeforeScene(kOther);
+    require(!picture.interfaceForObject(kScene), "what goes into the known picture of the scene still ends it");
+    picture.interfaceForObject(kOther);
     picture.interfaceCopied(kOther, kSaved);
     picture.covered(kScene);
     require(picture.overSavedPicture(), "a menu that then shows a saved picture is still told");
-    require(!picture.interfaceBeforeScene(kOther), "and nothing before a scene is looked for over it");
+    require(!picture.interfaceForObject(kOther), "and nothing before a scene is looked for over it");
   }
 }
 
@@ -381,7 +390,8 @@ int main() {
     testMenuStays();
     testEarlyPass();
     testObjectOverLivePicture();
-    testObjectOverBlurredPicture();
+    testObjectWithScreen(false);
+    testObjectWithScreen(true);
     testObjectParts();
     testPictureWithoutObject();
     testOffsetPicture();

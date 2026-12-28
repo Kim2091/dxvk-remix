@@ -57,7 +57,9 @@ namespace dxvk {
     }
 
     bool isEarlyPass(uint64_t pass) const {
-      return m_earlyPasses.count(pass) != 0 || isLivePass(pass) || (pass != 0 && awaitsObject());
+      // Between the live picture's return and the object, every pass that reads the scene works on the picture behind the
+      // object, as one that copies it again after a blur.
+      return m_earlyPasses.count(pass) != 0 || isLivePass(pass) || (pass != 0 && m_broughtBack && awaitsObject());
     }
 
     // The game draws a pass that brings no image in, since the scene goes on after it.
@@ -73,6 +75,11 @@ namespace dxvk {
     // The game brought a picture of this frame's scene back, and the objects it draws over that belong to the scene.
     bool objectsInScene() const {
       return m_broughtBack;
+    }
+
+    // The game took the live picture of its scene, and the object over it is still to come.
+    bool awaitsObject() const {
+      return m_livePassDrawn && !m_objectDrawn;
     }
 
     // A part of such an object goes into the scene's picture. part names its mesh and texture.
@@ -98,9 +105,10 @@ namespace dxvk {
     }
 
     // The interface is drawn into a texture of the screen's size, such as the screen of a device the player holds.
-    // Returns true when no scene has been drawn yet in this frame, so that it ends none.
-    bool interfaceBeforeScene(uint64_t target) {
-      if (m_sceneDrawn || m_over != 0 || target == m_lastInjected) {
+    // Returns true when no scene has been drawn yet in this frame, or when the object with that screen is still to come
+    // over the live picture. It ends no scene then.
+    bool interfaceForObject(uint64_t target) {
+      if ((m_sceneDrawn && !awaitsObject()) || m_over != 0 || target == m_scene || target == m_lastInjected) {
         return false;
       }
       m_interfaces.insert(target);
@@ -280,12 +288,6 @@ namespace dxvk {
     // The pass that makes the picture behind an object that the game draws over its live scene.
     bool isLivePass(uint64_t pass) const {
       return m_followLive && pass != 0 && pass == m_livePass && m_liveFrames >= kLiveFrames;
-    }
-
-    // The live picture is back and the object over it is still to come. Until then every pass that reads the scene works
-    // on the picture behind the object, as one that copies it again after a blur.
-    bool awaitsObject() const {
-      return m_broughtBack && !m_objectDrawn;
     }
 
     uint64_t m_scene = 0;
