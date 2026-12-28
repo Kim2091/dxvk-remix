@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-27
 
+### No more pale squares in the haze of closed rooms and caves
+In a closed place one sky ray in thousands finds a crack between two walls or rocks. With the bright day outside, that one spot of the v3 haze became a pale square for half a second. Air that sees less than 15 % of the sky now fades to seeing none. Air under trees, in doorways and by windows sees more than that and keeps its light. It is preset-independent, because it corrects the picture.
+- Options: added `rtx.atmosphere.hazeSkyVisibilityPinholes` (0.15, 0 = every ray counts as before).
+- Commits: the commit that adds this entry.
+
 ### No lost graphics device when ray tracing starts with an empty scene
 On the first ray traced frame of a scene none of whose meshes were ready, there was no acceleration structure at all, and NVIDIA drivers lost the device on it. Empty ones are built now, and the log says so once.
 - Options: none.
