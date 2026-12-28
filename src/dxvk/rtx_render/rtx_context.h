@@ -351,6 +351,8 @@ namespace dxvk {
 
     VkExtent3D onInjectRtxFrameBegin(const VkExtent3D& upscaleExtent);
     void onInjectRtxFrameEnd(bool raytracedThisFrame);
+    // Tells the game how long the picture shows a still object it does not draw (__world.framesToKeepStillObjects).
+    void publishFramesToKeepStillObjects(bool raytracedThisFrame);
 
     void dispatchVolumetrics(const Resources::RaytracingOutput& rtOutput);
     void dispatchIntegrate(const Resources::RaytracingOutput& rtOutput);
@@ -502,6 +504,7 @@ namespace dxvk {
     InternalUpscaler m_previousUpscaler = InternalUpscaler::None;
 
     uint32_t m_frameLastInjected = kInvalidFrameIndex;
+    uint32_t m_publishedFramesToKeep = ~0u;  // None yet. The value store outlives the context.
     bool m_captureStateForRTX = true;
 
     Rc<DxvkImage> m_skyProbeImage;

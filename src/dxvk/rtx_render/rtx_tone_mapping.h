@@ -78,6 +78,8 @@ namespace dxvk {
     // present blit encodes PQ with 1.0 = hdrUiNits.
     static float hdrUiNitsClamped();
     static float hdrSceneToBackBufferScale();
+    // hdrPeakNits relative to UI white. A game's own effects can brighten the tone mapped image past it.
+    static float hdrPeakToUiWhite();
     // rtx.tonemap.exposureBias plus the game's own exposure biases (__sky.exposureBias and
     // __sky.originalExposureBias, docs/RemixSkyAPI.md) while rtx.weather.gameSky is on: what the tonemappers and
     // pre-exposure apply.

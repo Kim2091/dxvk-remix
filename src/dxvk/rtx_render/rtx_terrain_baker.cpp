@@ -790,10 +790,16 @@ namespace dxvk {
       mix(info.materialKey);
     }
     const DxvkOmAttachmentBlend& blend = dxvkCtxState.gp.state.omBlend[0];
-    const uint32_t states[9] = { blend.blendEnable(), uint32_t(blend.srcColorBlendFactor()), uint32_t(blend.dstColorBlendFactor()),
-                                 uint32_t(blend.colorBlendOp()), uint32_t(blend.srcAlphaBlendFactor()),
-                                 uint32_t(blend.dstAlphaBlendFactor()), uint32_t(blend.alphaBlendOp()), blend.colorWriteMask(),
-                                 uint32_t(MaterialProbe::groundDebugOutput()) };
+    // Without a blend, the factors are those an earlier draw set.
+    uint32_t states[9] = { blend.blendEnable(), 0, 0, 0, 0, 0, 0, blend.colorWriteMask(), uint32_t(MaterialProbe::groundDebugOutput()) };
+    if (blend.blendEnable()) {
+      states[1] = uint32_t(blend.srcColorBlendFactor());
+      states[2] = uint32_t(blend.dstColorBlendFactor());
+      states[3] = uint32_t(blend.colorBlendOp());
+      states[4] = uint32_t(blend.srcAlphaBlendFactor());
+      states[5] = uint32_t(blend.dstAlphaBlendFactor());
+      states[6] = uint32_t(blend.alphaBlendOp());
+    }
     mix(states);
     const uint32_t ground[2] = { info.groundRatio ? 1u : 0u, info.groundSrgb ? 1u : 0u };
     mix(ground);

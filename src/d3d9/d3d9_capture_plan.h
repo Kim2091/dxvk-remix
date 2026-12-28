@@ -339,6 +339,8 @@ namespace dxvk::capture_plan {
     // Registers the hashes leave out: the ignored constants, and those the shader does not declare, which keep the values of
     // other draws. A shader without a constant table declares nothing, and then every register counts.
     DxsoConstantMask unhashed = {};
+    // Of these, the registers the shader does not declare.
+    DxsoConstantMask undeclared = {};
     // Registers that hold the shader's own literals.
     DxsoConstantMask literals = {};
 
@@ -352,6 +354,8 @@ namespace dxvk::capture_plan {
     bool namesNoMatrix = false;
     // The largest float array of more than four registers, such as bones.
     const Constant* pLargestArray = nullptr;
+    // The largest array, when the position reads it and the shader takes blend indices, so it holds a mesh's bones.
+    const Constant* pBones = nullptr;
 
     // The outputs the shader writes, one bit per usage index below 32.
     uint32_t texcoordOutputs = 0;
@@ -383,6 +387,24 @@ namespace dxvk::capture_plan {
 
   inline bool writesOutput(uint32_t outputs, uint32_t usageIndex) {
     return usageIndex < 32 && ((outputs >> usageIndex) & 1u) != 0;
+  }
+
+  // The float registers a constant table does not declare, which keep the values of other draws. Empty for a table that
+  // declares none. A traced matrix is not a declaration: a shader whose table was stripped declares nothing, so every
+  // register it may read, such as its bones, counts.
+  inline DxsoConstantMask undeclaredRegisters(const ConstantTable& ctab) {
+    DxsoConstantMask registers = {};
+    bool declaresFloats = false;
+    for (const Constant& constant : ctab) {
+      if (constant.registerSet == kFloatRegisterSet && !constant.traced) {
+        declaresFloats = true;
+        addRegisters(registers, constant.registerIndex, constant.registerCount);
+      }
+    }
+    for (uint64_t& word : registers) {
+      word = declaresFloats ? ~word : 0;
+    }
+    return registers;
   }
 
   inline VertexPlan buildVertexPlan(const VertexShaderView& shader, const Names& names) {
@@ -435,18 +457,9 @@ namespace dxvk::capture_plan {
         addRegisters(plan.unhashed, pConstant->registerIndex, pConstant->registerCount);
       }
     }
-    // A traced matrix is not a declaration: a shader whose table was stripped declares nothing, so every register it may
-    // read, such as its bones, is hashed.
-    DxsoConstantMask declared = {};
-    bool declaresFloats = false;
-    for (const Constant& constant : ctab) {
-      if (constant.registerSet == kFloatRegisterSet && !constant.traced) {
-        declaresFloats = true;
-        addRegisters(declared, constant.registerIndex, constant.registerCount);
-      }
-    }
-    for (size_t i = 0; i < declared.size() && declaresFloats; ++i) {
-      plan.unhashed[i] |= ~declared[i];
+    plan.undeclared = undeclaredRegisters(ctab);
+    for (size_t i = 0; i < plan.undeclared.size(); ++i) {
+      plan.unhashed[i] |= plan.undeclared[i];
     }
     for (const DxsoDefinedConstant& literal : shader.literals) {
       addRegisters(plan.literals, literal.uboIdx, 1);
@@ -486,6 +499,10 @@ namespace dxvk::capture_plan {
       const DxsoSemantic& semantic = shader.inputs.elems[i].semantic;
       plan.readsNormal |= semantic.usage == DxsoUsage::Normal && semantic.usageIndex == 0;
       plan.readsFrame |= semantic.usage == DxsoUsage::Normal || semantic.usage == DxsoUsage::Tangent || semantic.usage == DxsoUsage::Binormal;
+      if (semantic.usage == DxsoUsage::BlendIndices && plan.pLargestArray != nullptr && plan.pLargestArray->registerIndex < kFloatRegisters &&
+          hasRegister(plan.position, plan.pLargestArray->registerIndex)) {
+        plan.pBones = plan.pLargestArray;
+      }
     }
     return plan;
   }
@@ -502,6 +519,8 @@ namespace dxvk::capture_plan {
     uint32_t cutSamplers = 0;
     uint32_t leafSamplers = 0;
     uint32_t colouredCutSamplers = 0;
+    // The registers the shader does not declare, as in VertexPlan.
+    DxsoConstantMask undeclared = {};
   };
 
   inline PixelPlan buildPixelPlan(const ConstantTable& ctab, const DxsoInputReach& reach, const Names& names) {
@@ -514,6 +533,7 @@ namespace dxvk::capture_plan {
     plan.cutSamplers = dxsoCutSamplers(reach);
     plan.leafSamplers = dxsoLeafSamplers(reach);
     plan.colouredCutSamplers = dxsoColouredCutSamplers(reach);
+    plan.undeclared = undeclaredRegisters(ctab);
     return plan;
   }
 

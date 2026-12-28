@@ -32,7 +32,8 @@ replacement under that name is only used for the mesh with that texture.
   linear albedo. A channel is at most 1, so a variant brighter than the mesh the replacement was made for is not
   brightened.
 - `SceneManager::applyReplacementColor` puts the factor into the instance's texture factor, where the color variation
-  of replacement plants goes as well. Parts of the replacement without a material of their own keep the look of the
+  of replacement plants goes as well. It leaves the tint out when the game's draw does not use its vertex colors. Some
+  games never fill the colors of a mesh that has none, so the mean of such a mesh can be black. Parts of the replacement without a material of their own keep the look of the
   game's draw and are not tinted.
 
 Objects of the Remix API have no mean vertex color, so their replacements are not tinted.

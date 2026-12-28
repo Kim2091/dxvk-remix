@@ -66,6 +66,19 @@ With more than one generated frame, a failed swap chain image (resizing the wind
 - Options: none.
 - Commits: the commit that adds this entry.
 
+### Shorter stalls when many new objects come into view
+World-space capture reads from the game's shaders which way each new mesh's normal map bends. When a move of the camera brought hundreds of new meshes, all of them were read in one frame. A frame now spends about 2 ms on it. The other meshes take the last answer of the same shaders and are read in the following frames. Shaders that have no answer yet get up to about 8 ms per frame, and their further meshes are drawn without the normal map for those few frames. In one route these first answers alone took 295 ms of a 440 ms frame. The registers that the vertices of a new mesh reach through an index, as grass and skinned meshes have, are now worked out once per distinct index instead of once per vertex, and with the same limit per frame. Both are preset-independent, because every mesh still gets its own answer.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### Shorter stalls when a game first draws with a new shader
+World-space capture works out how a pixel shader uses its vertex colours at the shader's first draw, on the thread the game waits for. It evaluated the whole shader anew for each of thousands of samples, also for inputs the colour never reads. Those inputs are now ruled out first, and samples share one prepared evaluation. The answers are the same. It is preset-independent, because it is a pure performance fix.
+- Measured on a laptop processor over the 1007 shaders of one D3D9 game, with 4466 equal answers before and after: the longest vertex colour analysis went from 9.7 to 3.0 ms, the longest search for a weighted tint from 13.9 to 7.0 ms, and all of them together from 3.7 to 1.5 s.
+
+### Weather changes no longer cost 15 to 22 ms per frame in the sky
+While one weather blended into the next, every small move of the cloud layer threw all cloud shadow map levels away, and any cloud field that changed baked the multiscattering table again, whole and on every frame. The levels are now kept and baked again in turn, the table is spread over eight frames, and its key holds only what its bake reads. A sudden cut to another weather is still baked in one frame. It is preset-independent, because it is a pure performance fix.
+- Measured: RTX 5080 Laptop in its quiet mode, 1920x1200 with DLSS Quality, a D3D9 game with a large mod list, sky work per frame during blends of about ten seconds (sum of the stages' medians): 15.0 to 22.6 ms before, 3.0 to 4.8 ms after; calm weather unchanged at 1.5 to 3.2 ms. A fast blend still bakes the table whole now and then, which costs 6 to 7 ms in that frame.
+- Commits: 6f49d222f28, e47af0a6073 (sky library 456d38c, 1fb78e7).
+
 ## 2026-12-26
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
@@ -220,6 +233,120 @@ It named the denoisers only. DLSS, RTXDI, SHaRC, NRC, RTX Character Rendering, R
 - Options: none.
 - Commits: the commit that adds this entry.
 
+### Ground shows replacement textures without an sRGB mark
+A replacement material whose albedo is stored without an sRGB format, as old meshes with strong vertex colours need it, was skipped without a message where the ground mixes it with other textures, so the land kept the game's own textures. Such an albedo is now mixed as it is. Where the game reads the paint as sRGB, the log names the texture.
+- Commits: 6d022499b6c.
+- Docs: [ShaderLayers.md](../documentation/ShaderLayers.md)
+
+### Panels built from two facing sheets are no longer black
+Some games build a door panel or a sign from two one-sided sheets that face each other, so that each side shows the far sheet through the back of the near one. The camera ray culled the near sheet, but its shadow kept all light from the far one, which was then pure black. When a shadow ray is blocked close to a surface that the camera sees, the runtime now looks whether a sheet lies between that surface and the camera, and leaves its shadow out.
+- Options: added `rtx.culledSheetShadowDistance` (0, off).
+- Commits: c2cfbb23569, 7936337cb1b.
+- Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
+### A program can widen a lamp that stands inside a solid object
+Lamps of old games cast no shadows, so many stand inside the model they belong to and light nothing when ray traced. A program that knows which ones can now give such a point light a radius of its own through the `Falloff` field of its D3DLIGHT9. Its total strength stays the same. It lights nothing within the radius, since the samples of a point inside a sphere light come from behind that point and would light the outer walls of the housing.
+- Options: added `rtx.lightConversionPointLightRadiusFromFalloff` (default off).
+- Commits: a1a8490d23f, 2168bb9b016.
+- Docs: [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
+### Strong neon signs are as bright as the game shows them
+Games multiply the colour of a neon tube by a strength of 4 to 12. The cap for blended glow divided that strength out again, so such a sign had only about a fifth of its brightness. A blended glow above a set intensity is now brighter by the ratio, up to a level of its own, and keeps its colour. It is preset-independent, because it costs nothing. See-through parts gain only their share, so faint haze stays faint.
+- Options: added `rtx.hostCalibration.emissiveBlendWhiteIntensity` (0, off) and `rtx.hostCalibration.emissiveBlendStrongDisplayLevel` (4).
+- Commits: 78de6d6020b, b182faa1e75, 26b1c6a48f3, 947d172a8c2.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md)
+
+### People are no longer measured as ground at every step
+With `rtx.materialProbe.bakeGround`, a mesh whose shader mixes several textures is measured to tell whether it is ground. A person's skin does, so every step and pose was read back and measured anew. A shape that faced down as well as up at three places in a row is now known to be a closed object and is not measured at its next places. Only surfaces that lie like ground get the height grid they are compared by, and filling that grid no longer recomputes its limits for every cell.
+- Measured: before the change, in a hall with 15 people, this work took 4.3 ms of the 17 ms frame on the command thread, which is the thread that limits the frame there. After it, none of 2,019 stack samples shows the work, and the thread takes 15.3 ms a frame instead of 17 to 20 (laptop in quiet mode).
+- Commits: a6725b0a199.
+- Docs: [ShaderMaterialProbe.md](../documentation/ShaderMaterialProbe.md), "Moving meshes"
+
+### The game's own color grading can be switched off in the graphics settings
+Some games tint their finished picture for every place and weather, and with `rtx.worldSpaceCapture.gameScreenEffects` that works on the ray traced image. **Game's Color Grading** in the graphics settings switches off only those colors. Blur, fades and the effects of injuries stay. The game's plugin or wrapper does the work, so the switch shows only when it says that it can (`__grade.canLeaveOut`, `__grade.leaveOut`). It is a matter of taste, so the graphics presets leave it alone.
+- Options: added `rtx.tonemap.gameColorGrading` (on, as before).
+- Commits: bb5dabbb1c9.
+- Docs: [RemixGradeAPI.md](../documentation/RemixGradeAPI.md)
+
+### Ground keeps its layers above distant land seen before
+The ground bake left out a surface that lay above any other candidate, also one that was too steep for the bake. Games draw distant land as coarse blocks whose sides reach far down, so ground the player came to after seeing it from afar counted as stacked above such a block. It then showed only its first texture, such as gravel in place of a cracked road. Only surfaces the bake can hold count as below now.
+- Options: none.
+- Commits: 3b49ab2e4.
+- Docs: [ShaderMaterialProbe.md](../documentation/ShaderMaterialProbe.md)
+
+### Still objects need not be drawn in every frame
+A mod or a wrapper that controls what the engine draws can now draw objects that stand still only every few frames. The scene keeps them in between, also in view, so neither the game nor Remix spends time on draws that change nothing. Captured vertices last as long as the objects, so nothing is captured anew when an object is drawn again. The runtime tells the game while its picture is not path traced and everything has to be drawn (`__world.framesToKeepStillObjects`). The option saves time without a change of the picture, so the graphics presets leave it alone.
+- Options: added `rtx.antiCulling.object.framesToKeepStillObjects` (0, off).
+- Commits: 94f3e55e716.
+- Docs: [AntiCullingSystem.md](../documentation/AntiCullingSystem.md), [RemixWorldAPI.md](../documentation/RemixWorldAPI.md)
+
+### An object keeps its identity when the draws before it change
+A draw was told apart from others also by render states that have no effect on it, such as the reference of an alpha test that is off or the factors of a blend that is off. An application leaves these as an earlier draw set them, so an object got a new identity, and lost its history, whenever another draw came before it. The same states made the baked ground count as changed, and it was painted again in almost every frame. Only states with an effect count now.
+- Commits: 131b7dc5a64.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_unchanged_draw.cpp`.
+
+### HDR output through the game's own screen effects
+With `rtx.worldSpaceCapture.gameScreenEffects` the ray traced image passes through render targets of the game. Their 8-bit formats cut off everything brighter than the white of a page, so an HDR screen showed highlights of ordinary range. While HDR output is on, render targets of the screen's size now hold a 16-bit float image. The game still sees its own format, and what it reads back or uploads is converted. In one test scene at night the brightest lamps went from 460 to 2,130 nits.
+
+The game's colour grading can also brighten the image past the display's peak, to which it was tone mapped. Highlights above half of `rtx.tonemap.hdrPeakNits` now roll off towards it as the last step, on the screen and in screenshots, only with `gameScreenEffects` on.
+- Commits: dfcb7db8a18.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### Skinned characters stay the same objects from frame to frame
+A skinned mesh captured in world space took its place from the first constant that holds a world place, also when its shader does not read that constant. What the draw before had left there decided it, so a character could be a new object in every frame: built again, without motion vectors and without its denoised history. Its place is now that of its first bone, and constants a shader does not read are no longer looked at.
+- Options: none.
+- Commits: 1b186d0f495.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_shader_matrix.cpp`, `test_capture_plan.cpp`.
+
+### Characters that share a model all keep their textures
+In a room lit by many lamps, a game can draw the light of its characters first and multiply their textures over it afterwards. The passes of all characters with the same mesh, such as hands, counted as passes over one surface, so only the first character got the texture and the mesh was missing from the others. The first bones now tell the characters apart.
+- Options: none.
+- Commits: c6e8816f466.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md), "Normal samplers and repeated lighting passes"
+
+### Skinned characters no longer wear a sheet of the game's fog
+With `rtx.worldSpaceCapture.skipDistanceFog`, the fog pass of a skinned mesh was not recognized as fog, because the bone weights of its vertices reach its output. The path tracer showed it as a see-through layer in the fog's color over the character. Bone weights and indices now count as part of the position.
+- Options: none.
+- Commits: d82656dd60f.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_cutout.cpp`.
+
+### Fog and reflection passes over people are left out before they are prepared
+With `rtx.worldSpaceCapture.skipUnchangedDraws`, a pass that ends before ray tracing is left out once it is known how it ends. That did not cover distance fog, untextured passes that multiply the picture and untextured passes over a textured mesh, nor any pass of a skinned mesh. These are now left out as well.
+- Options: none.
+- Commits: cad06c9f55b.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_unchanged_draw.cpp`.
+
+### Signs and windows with a measured glow are prepared only when they change
+With `rtx.worldSpaceCapture.skipUnchangedDraws`, a draw whose emission map the material probe measures was prepared in full in every frame, also long after its glow was known. It is now left out like any other unchanged draw. The `[UnchangedDraws]` report names draws without a color texture, draws whose opacity is measured and draws whose glow is measured apart from each other.
+- Options: none.
+- Commits: 61b42e5572f, 9fbffe4cab7.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+- Tests: `test_material_probe.cpp`.
+
+### Unchanged draws stay cheap after an option changes
+`rtx.worldSpaceCapture.skipUnchangedDraws` dropped all its records with every change of an option. A game that draws the objects out of view in turns, two frames in a row out of several, then never got new ones, and every such draw was prepared in full and captured again. The records now stay and are refreshed when their draw comes again.
+- Commits: e42a1e5cd9c.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### The background colour of rooms keeps its brightness in the dark
+The colour that `rtx.worldSpaceCapture.clearColorIntensity` shows past the windows of a room is now limited by `rtx.hostCalibration.seenEmissiveDisplayLevel`, as glowing surfaces are. Before, auto exposure lifted it in a dark room, and a nearly black background turned into a bright blue.
+- Commits: c2a21a04ae1.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### Dark unlit surfaces stay dark
+With `rtx.worldSpaceCapture.unlitTextures`, an unlit surface whose colour comes from its texture or its vertex colours took the strength of that colour as light without the display's gamma, unlike the other glowing surfaces. A plate behind a window that shows the dark blue of the night was about eight times too bright. White and stronger colours look the same as before.
+- Commits: bfc49342aa3.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
+### Bulbs with soft edges glow by their material colour
+With `rtx.worldSpaceCapture.materialGlowIntensity` above 0, a surface drawn with an ordinary alpha blend now also glows in the material state's emissive colour, in the measure of its opacity. Before, every blended draw stayed dark, for example a sign whose bulbs are cut out with soft edges.
+- Commits: decdcce1340.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### World-space capture: more draws find their place
 Instanced draws were left as raster and are now ray traced, each instance with vertices of its own. Vertices that a shader hides, such as terrain cut off at the edge of a region, are left out instead of stretching triangles across the scene. Camera-relative draws (`rtx.worldSpaceCapture.relativeClipMatrices`) use the camera of their own draw and stay exact far from the world's origin. The camera can also come from the view and projection transforms (`SetTransform`) that a game or its proxy sets, and weapons and hands with a field of view of their own are placed as view models.
 - Options: added `rtx.worldSpaceCapture.fixedFunctionCamera` and `rtx.worldSpaceCapture.unprojectedCapture` (0).
@@ -367,7 +494,7 @@ All meshes of a mod are read at the start, also those that never come into the p
 - Commits: the commit that adds this entry.
 
 ### Mesh replacements follow the colours of the game's variants
-A game can draw one mesh in several colours that differ only in the vertices. One replacement for all of them now takes the colour of each variant. A replacement can also use its own vertex colours, and plants can differ a little from place to place.
+A game can draw one mesh in several colours that differ only in the vertices. One replacement for all of them now takes the colour of each variant. A replacement can also use its own vertex colours, and plants can differ a little from place to place. A mesh whose vertex colours the game does not use is never tinted, since the game may not even have filled them.
 - Options: added `rtx.replacementMeshVertexColor` and `rtx.replacementFoliageColorVariation` (0).
 - Commits: 1954ee1e7e7, 3ece05e3ce4.
 - Docs: [MeshReplacementTints.md](../documentation/MeshReplacementTints.md)
@@ -377,6 +504,10 @@ A game can draw one mesh in several colours that differ only in the vertices. On
 The air in front of the see-through layers of a pixel (smoke, mist, beams, glass) went by the nearest of them. A thin veil of mist at the camera gave clouds on a mountain kilometers behind it the air of a few meters: they shone white through thick fog, with the outline of the mist cut into them. The distance now goes by what each layer shows and by the density of the fog. A single layer keeps its own distance. It holds with the NUMOS sky (`rtx.skyMode = 1`), and pixels with mirrored or refracted surfaces are as before.
 - Tests: `test_layer_distance`.
 - Commits: the commit that adds this entry.
+
+### Replacements come back at once when they are switched on in play
+`rtx.enableReplacementAssets`, `rtx.enableReplacementMeshes` and `rtx.enableReplacementMaterials` now have every captured draw translated again. Before, an object that was already described kept the game's own mesh until something else about it changed.
+- Commits: ae6c0923bcd.
 
 ### Light through leaves
 A cut-out surface can pass a share of the light that falls on it to its other side, in the colour of the leaf including its vertex colours. Leaves no longer select the slow kernels for layered materials or for shadows through glass.

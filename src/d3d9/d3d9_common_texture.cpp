@@ -87,7 +87,8 @@ namespace dxvk {
           D3D9DeviceEx*             pDevice,
     const D3D9_COMMON_TEXTURE_DESC* pDesc,
           D3DRESOURCETYPE           ResourceType,
-          HANDLE*                   pSharedHandle)
+          HANDLE*                   pSharedHandle,
+          bool                      Lockable)
     : m_device(pDevice), m_desc(*pDesc), m_type(ResourceType) {
     if (m_desc.Format == D3D9Format::Unknown)
       m_desc.Format = (m_desc.Usage & D3DUSAGE_DEPTHSTENCIL)
@@ -109,6 +110,15 @@ namespace dxvk {
     }
 
     m_mapping = pDevice->LookupFormat(m_desc.Format);
+
+    // The game still sees its own format, whose swizzle holds for the float image too.
+    m_highRangeImage = !Lockable && pSharedHandle == nullptr && ResourceType != D3DRTYPE_CUBETEXTURE &&
+                       ResourceType != D3DRTYPE_VOLUMETEXTURE && pDevice->WantsHighRangeImage(m_desc);
+    if (m_highRangeImage) {
+      const VkComponentMapping swizzle = m_mapping.Swizzle;
+      m_mapping = pDevice->LookupFormat(D3D9Format::A16B16G16R16F);
+      m_mapping.Swizzle = swizzle;
+    }
 
     m_mapMode        = DetermineMapMode();
     m_shadow         = DetermineShadowState();

@@ -259,6 +259,15 @@ struct RtSphereLight {
     return m_radius;
   }
 
+  // Whether points inside the sphere get no light.
+  bool isDarkInside() const {
+    return m_darkInside;
+  }
+
+  void setDarkInside(bool darkInside) {
+    m_darkInside = darkInside;
+  }
+
   const RtLightShaping& getShaping() const {
     return m_shaping;
   }
@@ -282,6 +291,7 @@ private:
   float m_radius;
   RtLightShaping m_shaping;
   float m_volumetricRadianceScale;
+  bool m_darkInside = false;
 
   XXH64_hash_t m_cachedHash;
 };

@@ -945,6 +945,11 @@ namespace dxvk {
       return Turn::Normal;
     }
 
+    bool EmissionRetries::passedOver(uint64_t surface, uint32_t frame) const {
+      const auto found = m_thin.find(surface);
+      return found != m_thin.end() && frame - found->second < kThinSurfaceFrames;
+    }
+
     void EmissionRetries::measured(uint64_t surface) {
       m_zoom.erase(surface);
       m_thin.erase(surface);
