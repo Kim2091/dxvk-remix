@@ -12223,11 +12223,16 @@ namespace dxvk {
         if (m_directionBudget.frame != m_d3d9FrameIndex) {
           m_directionBudget = { m_d3d9FrameIndex, 0.0 };
         }
-        // A mesh waits for a later frame only when something can stand in for its answer until then.
-        m_worldSpaceDraw.normalFrameProvisional = keep && m_directionBudget.ms >= kNormalDirectionBudgetMs &&
-          (rewritten ? pRewritten->pace.isDue() : pair != m_pairDirections.end());
+        // Shaders without any answer yet get more time, since their meshes wait without a normal map.
+        const bool hasStandIn = rewritten || pair != m_pairDirections.end();
+        m_worldSpaceDraw.normalFrameProvisional = keep && (!rewritten || pRewritten->pace.isDue()) &&
+          m_directionBudget.ms >= (hasStandIn ? kNormalDirectionBudgetMs : kNewNormalDirectionBudgetMs);
         if (m_worldSpaceDraw.normalFrameProvisional) {
-          frame = rewritten ? pRewritten->frame : pair->second;
+          if (hasStandIn) {
+            frame = rewritten ? pRewritten->frame : pair->second;
+          } else {
+            frame.direction = BumpDirection::NoNormal;
+          }
         } else {
           measured = pRewritten == nullptr || pRewritten->pace.due();
           if (measured) {

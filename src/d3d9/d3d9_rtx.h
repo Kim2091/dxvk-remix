@@ -1651,6 +1651,8 @@ namespace dxvk {
     fast_unordered_map<DxsoBumpFrame> m_pairDirections;
     // The time this frame spent on measuring. Past the budget, further meshes wait for a later frame.
     static constexpr double kNormalDirectionBudgetMs = 2.0;
+    // The same limit for shaders that have no measured direction yet.
+    static constexpr double kNewNormalDirectionBudgetMs = 8.0;
     struct DirectionBudget {
       uint32_t frame = 0;
       double ms = 0.0;
