@@ -1011,6 +1011,23 @@ bool InstanceTint::compare(const RemixApiT& me, const RemixApiT& other) const {
   return compareVals(me, other, bodySize, revision, tint);
 }
 
+// The flat struct of 1.22.
+using MaterialInfoCover = Expected<remixapi_MaterialInfoCoverEXT>;
+void MaterialInfoCover::init() {
+  sType = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT;
+  pNext = nullptr;
+  bodySize = uint32_t(sizeof(remixapi_MaterialInfoCoverEXT) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize));
+  revision = 1;
+  populateVals(flags, roughness, albedo, normal, detailNormal, noise, threshold, noiseAmount, edge, textureScale, detailScale, vertexAlphaShift);
+  populateArray(tint);
+  populateArray(up);
+  populateArray(axisU);
+  populateArray(axisV);
+}
+bool MaterialInfoCover::compare(const RemixApiT& me, const RemixApiT& other) const {
+  return compareVals(me, other, bodySize, revision, flags, roughness, albedo, normal, detailNormal, noise, tint, threshold,
+                     up, noiseAmount, axisU, edge, axisV, textureScale, detailScale, vertexAlphaShift);
+}
 
 MaterialInfo mat;
 MaterialInfoOpaque matOpaque;
@@ -1039,5 +1056,6 @@ InstanceDescInfo instDesc;
 InstanceUpdate instUpdate;
 MaterialInfoMapping matMapping;
 InstanceTint instTint;
+MaterialInfoCover matCover;
 
 }

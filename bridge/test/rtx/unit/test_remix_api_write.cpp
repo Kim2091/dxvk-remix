@@ -100,6 +100,7 @@ int main(int argc, char * argv[]) {
   INIT_SERIALIZE_WRITE(InstanceUpdate, instUpdate, file);
   writeOutFlat(expected::matMapping, file);
   writeOutFlat(expected::instTint, file);
+  writeOutFlat(expected::matCover, file);
 
   file.close();
   return 0;

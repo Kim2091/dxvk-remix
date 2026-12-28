@@ -113,7 +113,9 @@ namespace dxvk {
       // the existing behavior.
       const auto radiusScale = std::max(std::max(m_xScale, m_yScale), m_zScale);
 
-      return RtLight(RtSphereLight(m_position, calculateRadiance(), m_Radius * radiusScale, getLightShaping(m_zAxis), m_VolumetricRadianceScale, m_cachedHash));
+      RtSphereLight sphere(m_position, calculateRadiance(), m_Radius * radiusScale, getLightShaping(m_zAxis), m_VolumetricRadianceScale, m_cachedHash);
+      sphere.setDarkInside(m_darkInside);
+      return RtLight(sphere);
     }
     case LightType::Rect:
     {
@@ -226,6 +228,7 @@ namespace dxvk {
       const RtSphereLight& sphere = light.getSphereLight();
       output.m_position = sphere.getPosition();
       output.m_Radius = sphere.getRadius();
+      output.m_darkInside = sphere.isDarkInside();
       readShaping(sphere.getShaping());
       break;
     }
@@ -285,6 +288,10 @@ namespace dxvk {
 
   void LightData::merge(const LightData& input) {
     LIST_LIGHT_CONSTANTS(WRITE_PARAMETER_MERGE);
+
+    if (!m_dirty.test(DirtyFlags::k_Radius)) {
+      m_darkInside = input.m_darkInside;
+    }
 
     if (!m_dirty.test(DirtyFlags::k_Transform)) {
       m_position = input.m_position;
@@ -709,6 +716,11 @@ namespace dxvk {
 
     output.m_position = originalPosition;
     output.m_Radius = LightManager::lightConversionSphereLightFixedRadius() * RtxOptions::sceneScale();
+    if (LightManager::lightConversionPointLightRadiusFromFalloff() && light.type == frontend::FixedFunctionLight::Type::Point &&
+        std::isfinite(light.falloff) && light.falloff > output.m_Radius) {
+      output.m_Radius = light.falloff;
+      output.m_darkInside = true;
+    }
     output.m_Intensity = LightUtils::calculateIntensity(light, output.m_Radius);
     output.m_Color = Vector3(light.diffuse.x, light.diffuse.y, light.diffuse.z) / originalBrightness;
 

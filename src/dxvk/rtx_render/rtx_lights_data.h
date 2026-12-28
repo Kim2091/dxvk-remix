@@ -194,6 +194,8 @@ namespace dxvk {
     Vector3 m_yAxis = Vector3(0.f, 1.f, 0.f);
     Vector3 m_zAxis = Vector3(0.f, 0.f, 1.f);
     float m_xScale = 1.f, m_yScale = 1.f, m_zScale = 1.f;
+    // Whether a sphere light gives no light to points inside it. Belongs to the radius.
+    bool m_darkInside = false;
     // Gobo parameters, see documentation/LightGobos.md.
     // Note: A field of view of zero means twice the shaping cone angle.
     RtLightGobo m_gobo;

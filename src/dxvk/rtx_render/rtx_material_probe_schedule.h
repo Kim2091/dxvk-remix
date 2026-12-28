@@ -549,6 +549,8 @@ namespace dxvk {
         Wait,    // pass it over
       };
       Turn turn(uint64_t surface, uint32_t frame, ZoomBoxes::Box& box);
+      // Whether turn() passes the surface over in this frame.
+      bool passedOver(uint64_t surface, uint32_t frame) const;
       void measured(uint64_t surface);
       // A reading that covered too few texels. Returns true when the surface is measured again zoomed in on box.
       bool lowCoverage(uint64_t surface, bool coveredAny, bool zoomed, const ZoomBoxes::Box& box, uint32_t frame);

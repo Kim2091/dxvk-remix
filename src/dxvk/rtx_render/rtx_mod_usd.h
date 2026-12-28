@@ -44,6 +44,7 @@ namespace dxvk {
     void unload() override;
     bool checkForChanges(const Rc<DxvkContext>& context) override;
     bool applyPendingRebuild(const Rc<DxvkContext>& context, AssetChanges& changes) override;
+    void requestMesh(XXH64_hash_t hash, const std::shared_ptr<const ReplacementBucket>& bucket) override;
     void onDestroy() override;
 
     static const ModTypeInfo& getTypeInfo();
@@ -59,6 +60,18 @@ namespace dxvk {
                "When reloadOnChanged is True, also triggers a reload when a USD file this mod actually depends on changes "
                "(sublayers, references, payloads - anything composed into the mod's stage), not just mod.usda itself. "
                "Useful when textures or mesh data live in separate USD files that mod.usda references.");
+
+    RTX_OPTION("rtx.usd", bool, loadMeshesOnDemand, false,
+               "Reads a replacement mesh when the game first draws the mesh it replaces, instead of reading all meshes of a mod at the start. "
+               "A big mod then starts faster and holds only the meshes that were drawn in system memory. "
+               "A mesh is left out of the picture while it is read, which mostly takes a few frames. "
+               "Where Remix places the replacements of meshes a D3D9 game draws in many copies at once (rtx.worldSpaceCapture.replaceTableCopies and placeMeshReplacements), all meshes are read in the background right after the start instead. "
+               "Takes effect when a mod is loaded. Has no effect when rtx.initializer.asyncAssetLoading is off, where all meshes are read at the start.");
+
+    RTX_OPTION_ARGS("rtx.usd", float, loadMeshesOnDemandTimeLimit, 5.0f,
+                    "How long a mesh may be left out of the picture while its replacement is read, in seconds. After that the game's own mesh is shown until the replacement is there. "
+                    "0 shows the game's own mesh right away. Only used when rtx.usd.loadMeshesOnDemand is on.",
+                    args.minValue = 0.0f);
 
   private:
     friend struct UsdModTypeInfo;

@@ -209,7 +209,8 @@ namespace dxvk {
 
     materialData.alphaTestEnabled = pDevice->IsAlphaTestEnabled();
     materialData.alphaTestCompareOp = materialData.alphaTestEnabled ? DecodeCompareOp(D3DCMPFUNC(d3d9State.renderStates[D3DRS_ALPHAFUNC])) : VK_COMPARE_OP_ALWAYS;
-    materialData.alphaTestReferenceValue = d3d9State.renderStates[D3DRS_ALPHAREF] & 0xFF; // Note: Only bottom 8 bits should be used as per the standard.
+    // Without the alpha test, the reference is the one an earlier draw set.
+    materialData.alphaTestReferenceValue = materialData.alphaTestEnabled ? d3d9State.renderStates[D3DRS_ALPHAREF] & 0xFF : 0; // Note: Only bottom 8 bits should be used as per the standard.
 
     materialData.diffuseColorSource = convertColorSource(diffuseSource);
     materialData.specularColorSource = convertColorSource(specularSource);
@@ -258,6 +259,12 @@ namespace dxvk {
     m.colorDstFactor = NormalizeFactor(m.colorDstFactor);
     m.alphaSrcFactor = NormalizeFactor(m.alphaSrcFactor);
     m.alphaDstFactor = NormalizeFactor(m.alphaDstFactor);
+    if (!m.enableBlending) {
+      // The factors are those of an earlier draw, and the material's identity must not follow them.
+      m.colorSrcFactor = m.alphaSrcFactor = VK_BLEND_FACTOR_ONE;
+      m.colorDstFactor = m.alphaDstFactor = VK_BLEND_FACTOR_ZERO;
+      m.colorBlendOp = m.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
 
     materialData.fixedFunctionMaterial = toFixedFunctionMaterial(d3d9State.material);
 

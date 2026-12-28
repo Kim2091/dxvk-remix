@@ -56,6 +56,9 @@ namespace dxvk {
     // Releases the device's buffers and images, because the singleton outlives every device.
     void onDestroyDevice(DxvkDevice* device);
 
+    // Releases the images that are made for the output resolution. The next dispatch makes them again.
+    void releaseSizedTextures();
+
     std::vector<RtxExternalEffectInfo> effectInfos() const;
     bool hasEffect(const std::string& id) const;
     // Logs once that enabled effects are skipped because rtx.postfx.enable is off.

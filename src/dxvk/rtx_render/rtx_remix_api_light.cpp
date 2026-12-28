@@ -34,14 +34,18 @@ namespace dxvk {
     static_assert(sizeof(remixapi_LightInfoIndirectEXT) - offsetof(remixapi_LightInfoIndirectEXT, bodySize) == 16,
                   "The body of a flat struct is the same on x86 and x64");
 
-    const remixapi_LightInfoIndirectEXT* findIndirect(const void* pNext) {
+    static_assert(sizeof(remixapi_LightInfoFalloffEXT) - offsetof(remixapi_LightInfoFalloffEXT, bodySize) == 16,
+                  "The body of a flat struct is the same on x86 and x64");
+
+    // Returns the flat struct T with this sType in the chain, or nullptr when there is none that revision 1 can read.
+    template<class T> const T* findFlat(const void* pNext, const remixapi_StructType sType) {
       struct Header { remixapi_StructType sType; void* pNext; };
       uint32_t walked = 0;
       for (const Header* h = static_cast<const Header*>(pNext); h != nullptr && walked < remixapi_discovery::kMaxChainLength;
            h = static_cast<const Header*>(h->pNext), ++walked) {
-        if (h->sType == REMIXAPI_STRUCT_TYPE_LIGHT_INFO_INDIRECT_EXT) {
-          const auto* ext = reinterpret_cast<const remixapi_LightInfoIndirectEXT*>(h);
-          constexpr uint32_t kBody = uint32_t(sizeof(remixapi_LightInfoIndirectEXT) - offsetof(remixapi_LightInfoIndirectEXT, bodySize));
+        if (h->sType == sType) {
+          const auto* ext = reinterpret_cast<const T*>(h);
+          constexpr uint32_t kBody = uint32_t(sizeof(T) - offsetof(T, bodySize));
           return ext->bodySize >= kBody && ext->revision >= 1 ? ext : nullptr;
         }
         if (h->sType == REMIXAPI_STRUCT_TYPE_NONE) {
@@ -49,6 +53,22 @@ namespace dxvk {
         }
       }
       return nullptr;
+    }
+
+    const remixapi_LightInfoIndirectEXT* findIndirect(const void* pNext) {
+      return findFlat<remixapi_LightInfoIndirectEXT>(pNext, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_INDIRECT_EXT);
+    }
+
+    const remixapi_LightInfoFalloffEXT* findFalloff(const void* pNext) {
+      return findFlat<remixapi_LightInfoFalloffEXT>(pNext, REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT);
+    }
+
+    bool applyFalloff(RtLight& light, const remixapi_LightInfoFalloffEXT& src) {
+      if (!std::isfinite(src.nearLightLimit) || src.nearLightLimit < 0.0f || !std::isfinite(src.reach) || src.reach < 0.0f) {
+        return false;
+      }
+      light.setFalloff(src.nearLightLimit, src.reach);
+      return true;
     }
 
     bool applyIndirect(RtLight& light, const remixapi_LightInfoIndirectEXT& src) {

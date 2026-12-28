@@ -284,6 +284,9 @@ namespace dxvk {
           if (const auto& terrain = item.second->getOpaqueMaterialData().getLayers().terrainLayers; terrain != nullptr) {
             TerrainLayersMaterialData(*terrain).forEachTexture(noteTexture);
           }
+          if (const auto& cover = item.second->getOpaqueMaterialData().getLayers().cover; cover != nullptr) {
+            MaterialCoverData(*cover).forEachTexture(noteTexture);
+          }
         }
       });
 

@@ -31,6 +31,25 @@ void main(uint threadIndex : SV_DispatchThreadID)
   RasterParticle p = SourceParticles[emitter.slice.x + local];
   const float dt = particleArgs.time.x;
   p.positionAge.w += dt;
+
+  if (wrapsAround(emitter))
+  {
+    if (local >= emitter.misc.z)
+    {
+      return;
+    }
+    p.velocityLifetime.xyz = emitter.velocity.xyz * wrappedPace(uint(p.data.z));
+    const vec3 inside = cameraVolumeLocal(emitter, p.positionAge.xyz + p.velocityLifetime.xyz * dt);
+    const vec3 laps = round(inside / (2.0f * emitter.extent.xyz));
+    p.positionAge.xyz = cameraVolumeCentre(emitter) + emitterLocalToWorldDirection(emitter, inside - laps * 2.0f * emitter.extent.xyz);
+    updateWrappedParticle(emitter, p, any(laps != vec3(0.0f)));
+
+    uint wrappedSlot;
+    InterlockedAdd(TargetCounts[emitter.misc.y], 1, wrappedSlot);
+    TargetParticles[emitter.slice.x + wrappedSlot] = p;
+    return;
+  }
+
   if (p.positionAge.w >= p.velocityLifetime.w)
   {
     return;

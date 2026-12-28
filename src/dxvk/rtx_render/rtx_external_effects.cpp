@@ -48,6 +48,7 @@ namespace dxvk {
     // Binding 17 is kept free so that a new scene binding never moves the parameter buffer.
     constexpr uint32_t kDistortionVolumesBinding = 17;
     constexpr uint32_t kParameterDataBinding = 18;
+    constexpr uint32_t kAirShadowBinding = 19;
     // A declared texture with index i is a sampled image at kUserTextureReadBinding + i
     // and a storage image at kUserTextureWriteBinding + i.
     // The shared index lets one '-D' define identify the texture in both roles.
@@ -79,6 +80,7 @@ namespace dxvk {
       ExternalEffectInputFocusState = 1 << 10,
       ExternalEffectInputProjectedDepth = 1 << 11,
       ExternalEffectInputDistortionVolumes = 1 << 12,
+      ExternalEffectInputAirShadow = 1 << 13,
     };
 
     // Per-dispatch push constants. Parameters live in their own uniform buffer.
@@ -509,6 +511,7 @@ namespace dxvk {
       { kProjectedDepthBinding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_VIEW_TYPE_2D },
       { kDistortionVolumesBinding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_IMAGE_VIEW_TYPE_MAX_ENUM, VK_ACCESS_SHADER_READ_BIT },
       { kParameterDataBinding, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER },
+      { kAirShadowBinding, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_VIEW_TYPE_3D },
     };
 
     bool listed(const std::vector<uint32_t>& list, uint32_t value) {
@@ -1247,6 +1250,12 @@ namespace dxvk {
     } else if (scope == TextureReleaseScope::Sized) {
       // The vector stays, because the file textures in it are indexed like the manifest.
       effect.textureExtent = {};
+    }
+  }
+
+  void RtxExternalEffects::releaseSizedTextures() {
+    for (Effect& effect : m_effects) {
+      releaseTextures(effect, TextureReleaseScope::Sized);
     }
   }
 
@@ -2202,7 +2211,10 @@ namespace dxvk {
       VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST,
       VK_SAMPLER_ADDRESS_MODE_REPEAT);
 
+    const Rc<DxvkImageView> airShadow = ctx->getCommonObjects()->metaAirShadow().view();
+
     uint32_t availableInputs = 0;
+    availableInputs |= airShadow != nullptr ? ExternalEffectInputAirShadow : 0;
     availableInputs |= rtOutput.m_primaryLinearViewZ.isValid() ? ExternalEffectInputLinearDepth : 0;
     availableInputs |= rtOutput.m_primaryScreenSpaceMotionVector.isValid() ? ExternalEffectInputMotion : 0;
     availableInputs |= rtOutput.m_primaryWorldShadingNormal.isValid() ? ExternalEffectInputWorldNormal : 0;
@@ -2356,6 +2368,7 @@ namespace dxvk {
     ctx->bindResourceBuffer(
       kParameterDataBinding,
       DxvkBufferSlice(m_parameterBuffer, 0, m_parameterBuffer->info().size));
+    ctx->bindResourceView(kAirShadowBinding, airShadow, nullptr);
 
     for (size_t passIndex = 0; passIndex < effect->passes.size(); passIndex++) {
       const RtxExternalEffectPass& pass = effect->manifest.passes[passIndex];

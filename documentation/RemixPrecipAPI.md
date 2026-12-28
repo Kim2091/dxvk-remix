@@ -30,8 +30,18 @@ thread.
 | `__precip.wind` | `x y z` | `0 0 0` | wind velocity in render-space axes, in metres per second. It is added to the fall velocity. |
 | `__precip.timeScale` | `>= 0` | `1` | simulation speed: 0 while the game is paused, the game's slow-motion factor otherwise. |
 | `__precip.amount` | `rain snow` | absent | two amounts (0..1) that replace the weather presets', for a game without preset bindings. |
+| `__precip.snow` | `density width fall box` | absent | the game's own snowfall, instead of the snow amount: flakes per cubic metre, their width in metres, metres per second down, the edge in metres of the cube around the camera they fall in. A density of 0 is no snow. |
+| `__precip.snowSwirl` | `min max degrees` | `0 0 0` | the flakes go round ellipses: smallest and largest radius in metres, degrees per second. |
+| `__precip.snowPicture` | `hash columns rows` | absent | the flakes' picture: a texture's hash (hexadecimal) and how many parts it has. Each flake shows one part. Without it, or until it is loaded, flakes have a drawn shape. |
 
 `rtx.rasterParticles.rain` and `.snow` add to the amounts, for testing and for games without weather.
+
+## A game's own snowfall
+
+`__precip.snow` is for a game whose weathers describe their snow. The numbers hold for the moment they are given: a game
+blends them itself while its weather changes, and `__precip.scale` still multiplies the density. The snow amounts of the
+weather presets then only count for other systems. The picture must be a texture the runtime knows by that hash, for
+example one made with `CreateTexture`.
 
 ## Interiors with open sky
 
