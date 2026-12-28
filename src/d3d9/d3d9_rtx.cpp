@@ -4110,16 +4110,32 @@ namespace dxvk {
     m_layerDraw = LayerDraw();
     // The recipes read the replay that the automatic camera makes. Weights need only a captured draw.
     const bool weights = captureWeightSelector() != 0;
-    if (!WorldSpaceCapture::shaderLayers() || (!WorldSpaceCapture::autoDetect() && !weights) || !m_worldSpaceDraw.active || m_worldSpaceDraw.water ||
-        !m_parent->UseProgrammablePS() || d3d9State().pixelShader == nullptr || d3d9State().vertexShader == nullptr) {
+    const bool detailOnly = !WorldSpaceCapture::autoDetect() && !weights;
+    if (!WorldSpaceCapture::shaderLayers() || (detailOnly && !WorldSpaceCapture::layersFromDetailTextures()) || !m_worldSpaceDraw.active ||
+        m_worldSpaceDraw.water || !m_parent->UseProgrammablePS() || d3d9State().pixelShader == nullptr || d3d9State().vertexShader == nullptr) {
       return;
+    }
+    if (detailOnly) {
+      const auto& depth = d3d9State().renderStates;
+      if (depth[D3DRS_ALPHABLENDENABLE] || !depth[D3DRS_ZENABLE] || !depth[D3DRS_ZWRITEENABLE]) {
+        return;
+      }
     }
     const auto start = std::chrono::steady_clock::now();
     const Direct3DState9& state = d3d9State();
     const D3D9CommonShader* pPixelShader = state.pixelShader->GetCommonShader();
     const XXH64_hash_t pixelHash = pPixelShader->GetBytecodeHash();
     LayerShader& shader = analysedPixelShader(*pPixelShader);
+    if (detailOnly) {
+      if (!shader.readsDetail.has_value()) {
+        shader.readsDetail = dxsoLayerReadsDetail(shader.shader);
+      }
+      if (!*shader.readsDetail) {
+        return;
+      }
+    }
     m_layerDraw.active = true;
+    m_layerDraw.detailOnly = detailOnly;
     m_layerDraw.hiddenByCategory = m_activeDrawCallState.categories.test(InstanceCategories::Hidden);
     m_layerDraw.pShader = &shader;
     m_layerDraw.pixelHash = pixelHash;
@@ -4219,11 +4235,17 @@ namespace dxvk {
     if (m_layerRetryFrame != m_d3d9FrameIndex) {
       m_layerRetryFrame = m_d3d9FrameIndex;
       m_layerRetries = {};
+      m_detailRecipes = 0;
     }
     const uint32_t learned = family.keys.learned ? 1u : 0u;
     const bool retry = pRecipe != nullptr && !pRecipe->recipe.valid && pRecipe->recipe.step >= 3 && pRecipe->tries < kLayerRecipeTries &&
                        m_layerRetries[learned] < (learned ? kLayerRetriesPerFrame : 1u);
 
+    if (pRecipe == nullptr && detailOnly && ++m_detailRecipes > kDetailRecipesPerFrame) {
+      // A later frame works it out. Until then the draw keeps its material.
+      m_layerRecipeCount = m_layerRecipeCount - familySize + family.recipes.size();
+      return;
+    }
     if (pRecipe == nullptr) {
       constexpr size_t kMaxRecipes = 1 << 14;
       if (m_layerRecipeCount >= kMaxRecipes) {
@@ -4748,6 +4770,11 @@ namespace dxvk {
       state.keepsBakedGround = false;
     };
     const DxsoLayerRecipe* pRecipe = m_layerDraw.pRecipe;
+    const bool paintWithDetail = WorldSpaceCapture::layersFromDetailTextures() && pRecipe != nullptr && !m_worldSpaceDraw.vertexColor.color &&
+                                 dxsoLayerIsPaintWithDetail(m_layerDraw.pShader->shader, *pRecipe);
+    if (m_layerDraw.detailOnly && !paintWithDetail) {
+      return;
+    }
     // Layers have no place for a tint from the vertices, which the material of one texture applies.
     const bool tintedAlone = WorldSpaceCapture::layersFromVertexWeights() && m_worldSpaceDraw.vertexColor.color && pRecipe != nullptr &&
                              pRecipe->layerCount == 1 && pRecipe->detail < 0;
@@ -4811,8 +4838,9 @@ namespace dxvk {
         }
       }
     } else {
-      // One paint: with a detail whose gain follows the normal it gates itself on walls; otherwise only on ground.
-      layered = (pRecipe->detail >= 0 && pRecipe->detailForm.gainInput >= 0) || ground;
+      // One paint: with a detail whose gain follows the normal it gates itself on walls. With another detail only on ground,
+      // unless rtx.worldSpaceCapture.layersFromDetailTextures asks for it everywhere.
+      layered = (pRecipe->detail >= 0 && pRecipe->detailForm.gainInput >= 0) || ground || paintWithDetail;
     }
     if (!layered) {
       ++m_layerCensus.colourOnly;

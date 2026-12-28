@@ -682,6 +682,10 @@ namespace dxvk {
                  "textures with those textures, instead of baking it into a texture of limited sharpness. The ground also shows the "
                  "game's normal maps, and each texture can have a replacement material of its own. Turn it on for games whose "
                  "terrain looks blurry near the camera.");
+      RTX_OPTION("rtx.worldSpaceCapture", bool, layersFromDetailTextures, false,
+                 "With rtx.worldSpaceCapture.shaderLayers, also shades opaque surfaces that multiply one colour texture by a detail "
+                 "texture that repeats more often, such as the grain that games lay over distant ground. Turn it on for games whose "
+                 "distant land looks smooth and blurry although the game shows it with grain.");
     };
 
     // Material census (rtx_fork_material_census.h) and core material record checks (rtx_fork_core_material.h).

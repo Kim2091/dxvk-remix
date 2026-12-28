@@ -251,6 +251,29 @@ namespace {
     require(((r.lights >> 3) & 1) && ((r.lights >> 5) & 1), "Imposter: the occlusion or shadow texture is not light: " + describe(r));
   }
 
+  // Distant ground that shows its own picture alone is one paint with grain. While it fades from the coarser picture, the
+  // constants weigh two paints and there is no recipe.
+  void testDistantGround() {
+    const DxsoLayerShader shader = analyze(layer_shaders::kDistantGround.data(), layer_shaders::kDistantGround.size());
+    require(shader.valid, "Distant ground: not followed: " + shader.reason);
+    require(dxsoLayerReadsDetail(shader), "Distant ground: its grain is not seen");
+    const DxsoLayerRecipe r = dxsoLayerRecipe(shader, makeDraw(layer_shaders::distantGroundConstants(1.f)));
+    require(r.valid && r.layerCount == 1 && r.paints[0] == 0 && r.mask < 0, "Distant ground: paint: " + describe(r));
+    const DxsoLayerDetail& f = r.detailForm;
+    require(r.detail == 2 && r.detailChannel[0] == 0 && r.detailChannel[1] == 0 && r.detailChannel[2] == 0 && f.gainInput < 0 &&
+            closeTo(f.scale, 0.75f) && closeTo(f.offset, 0.625f) && f.fromGraph, "Distant ground: grain: " + describe(r));
+    require(dxsoLayerIsPaintWithDetail(shader, r), "Distant ground: not a paint with a detail texture");
+    require(dxsoLayerMapInputs(shader, r) == 1u, "Distant ground: its maps are not fitted from v0");
+    const DxsoLayerRecipe fading = dxsoLayerRecipe(shader, makeDraw(layer_shaders::distantGroundConstants(0.5f)));
+    require(!fading.valid, "Distant ground: a fade by constants gives " + describe(fading));
+
+    // A surface whose multiplier repeats as often as its paint has no detail texture, nor has a scrolling one.
+    const DxsoLayerShader scrolling = analyze(layer_shaders::kScrolling.data(), layer_shaders::kScrolling.size());
+    require(!dxsoLayerReadsDetail(scrolling), "Distant ground: a scrolling multiplier is taken for grain");
+    const DxsoLayerShader road = analyze(layer_shaders::kRoadNormal.data(), layer_shaders::kRoadNormal.size());
+    require(!dxsoLayerReadsDetail(road), "Distant ground: a road is taken for ground with grain");
+  }
+
   // Shaders that must not give a recipe of two or more paints.
   void testNegatives() {
     struct Case { const uint32_t* code; size_t count; ConstantTable (*constants)(); const char* what; };
@@ -1046,6 +1069,19 @@ namespace {
     // A warped coordinate has no affine map and is rejected.
     const DxsoLayerHitMap warped = dxsoLayerHitCoordinate(vertex, pixel.math, 2);
     require(warped.basis == DxsoLayerHitMap::Basis::None, "hit maps: s2 is warped and has no map");
+
+    // The pixel shader scales and moves the coordinate it is given, with numbers of its own. A constant register moves s1's.
+    const DxsoLayerShader distant = analyze(layer_shaders::kDistantGround.data(), layer_shaders::kDistantGround.size());
+    const DxsoLayerHitMap picture = dxsoLayerHitCoordinate(vertex, distant.math, 0);
+    require(picture.basis == DxsoLayerHitMap::Basis::Texcoord, "hit maps: a scaled read has no map: " + picture.reason);
+    requireRow(picture.rows[0], { 0.96875f, 0.f, 0.f, 0.015625f }, "hit maps: scaled u");
+    requireRow(picture.rows[1], { 0.f, 0.96875f, 0.f, 0.015625f }, "hit maps: scaled v");
+    const DxsoLayerHitMap grain = dxsoLayerHitCoordinate(vertex, distant.math, 2);
+    require(grain.basis == DxsoLayerHitMap::Basis::Texcoord, "hit maps: the grain has no map: " + grain.reason);
+    requireRow(grain.rows[0], { 1.5f, 0.f, 0.f, 0.f }, "hit maps: grain u");
+    requireRow(grain.rows[1], { 0.f, 1.5f, 0.f, 0.f }, "hit maps: grain v");
+    require(dxsoLayerHitCoordinate(vertex, distant.math, 1).basis == DxsoLayerHitMap::Basis::None,
+            "hit maps: a coordinate that a constant moves has a map");
 
     // The mesh normal's y, through a placement of scale 2, is the world normal's y.
     const DxsoLayerHitMap gain = dxsoLayerHitGain(vertex, pixel.math, 3 * 4 + 1);
@@ -1977,7 +2013,7 @@ int main(int argc, char** argv) {
     return shaderCensus(argv[2]);
   }
   int failures = 0;
-  for (void (*test)() : { testLitTerrain, testUnlitTerrain, testLotPaint, testLotBase, testRoad, testRoadNormal, testImposter, testNegatives, testFalsePositives, testHitMaps, testStateKey, testKeys, testShaderLayersRecord, testWeightedPaints, testWeightedRecord, testHitMirror, testGroups }) {
+  for (void (*test)() : { testLitTerrain, testUnlitTerrain, testLotPaint, testLotBase, testRoad, testRoadNormal, testImposter, testDistantGround, testNegatives, testFalsePositives, testHitMaps, testStateKey, testKeys, testShaderLayersRecord, testWeightedPaints, testWeightedRecord, testHitMirror, testGroups }) {
     try {
       test();
     } catch (const std::exception& e) {

@@ -30,6 +30,11 @@ Entry format:
 
 ## 2026-12-27
 
+### Distant ground shows the game's grain
+Games draw distant land as one picture per block and multiply it by a small repeating grain texture. World-space capture showed the picture alone, so the land looked smooth and blurry. The shader layers now also handle one texture times a detail texture that repeats more often, without the automatic camera. They follow coordinates that the pixel shader scales itself, and leave out a texture that the draw's constants hide. It is preset-independent, because it shows what the game shows.
+- Options: added `rtx.worldSpaceCapture.layersFromDetailTextures` (default off).
+- Docs: [ShaderLayers.md](../documentation/ShaderLayers.md)
+
 ### Shorter stalls when many new objects come into view
 World-space capture reads from the game's shaders which way each new mesh's normal map bends. When a move of the camera brought hundreds of new meshes, all of them were read in one frame. A frame now spends about 2 ms on it. The other meshes take the last answer of the same shaders and are read in the following frames. Shaders that have no answer yet get up to about 8 ms per frame, and their further meshes are drawn without the normal map for those few frames. In one route these first answers alone took 295 ms of a 440 ms frame. The registers that the vertices of a new mesh reach through an index, as grass and skinned meshes have, are now worked out once per distinct index instead of once per vertex, and with the same limit per frame. Both are preset-independent, because every mesh still gets its own answer.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

@@ -296,6 +296,7 @@ namespace dxvk {
               RemixGui::Checkbox("Lay Painted Ground Layers on the Surface Below", &D3D9Rtx::WorldSpaceCapture::paintedLayersAsDecalsObject());
               RemixGui::Checkbox("Shade Surfaces Mixed From Several Textures With the Game's Own Textures", &RtxOptions::ShaderLayers::shaderLayersObject());
               RemixGui::Checkbox("Also Shade Ground Mixed by Vertex Weights With the Game's Own Textures", &RtxOptions::ShaderLayers::layersFromVertexWeightsObject());
+              RemixGui::Checkbox("Also Shade Surfaces With a Detail Texture With the Game's Own Textures", &RtxOptions::ShaderLayers::layersFromDetailTexturesObject());
               RemixGui::Checkbox("Log Which Shaders Give a Layer Recipe", &D3D9Rtx::WorldSpaceCapture::logShaderLayersObject());
               RemixGui::Checkbox("Check Reused Layer Recipes Against Each Draw (slow)", &D3D9Rtx::WorldSpaceCapture::checkShaderLayerKeysObject());
               RemixGui::Checkbox("Check What Is Remembered of Each Shader Against Each Draw (slow)", &D3D9Rtx::WorldSpaceCapture::checkCapturePlansObject());

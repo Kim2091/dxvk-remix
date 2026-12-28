@@ -769,6 +769,112 @@ namespace dxvk {
       return nullptr;
     }
 
+    // A value as an affine map of the components of one input register, with numbers that are fixed in the shader.
+    struct InputMap {
+      // The register, or -1 for a fixed number.
+      int reg = -1;
+      std::array<double, 4> factors = {};
+      double offset = 0.0;
+    };
+
+    bool inputMap(const DxsoShaderMath& math, uint32_t root, InputMap& map, uint32_t depth = 0) {
+      if (!root || root >= math.nodes.size() || depth > 16) {
+        return false;
+      }
+      const DxsoMathNode& n = math.nodes[root];
+      map = InputMap();
+      if (n.op == Op::Literal) {
+        map.offset = n.value;
+        return true;
+      }
+      if (n.op == Op::Input) {
+        map.reg = int(n.reg);
+        map.factors[n.component & 3] = 1.0;
+        return true;
+      }
+      InputMap a, b;
+      if ((n.op != Op::Neg && n.op != Op::Add && n.op != Op::Mul) || !inputMap(math, n.args[0], a, depth + 1)) {
+        return false;
+      }
+      double scaleA = -1.0, scaleB = 0.0;
+      if (n.op != Op::Neg) {
+        if (!inputMap(math, n.args[1], b, depth + 1)) {
+          return false;
+        }
+        if (n.op == Op::Add) {
+          if (a.reg >= 0 && b.reg >= 0 && a.reg != b.reg) {
+            return false;
+          }
+          scaleA = scaleB = 1.0;
+        } else {
+          if (a.reg >= 0 && b.reg >= 0) {
+            return false;
+          }
+          if (a.reg < 0) {
+            std::swap(a, b);
+          }
+          scaleA = b.offset;
+          b = InputMap();
+        }
+      }
+      map.reg = a.reg >= 0 ? a.reg : b.reg;
+      for (uint32_t c = 0; c < 4; ++c) {
+        map.factors[c] = scaleA * a.factors[c] + scaleB * b.factors[c];
+      }
+      map.offset = scaleA * a.offset + scaleB * b.offset;
+      return true;
+    }
+
+    // How a pixel shader makes a texture read's coordinate from two components of one input register.
+    struct CoordinateRead {
+      uint32_t reg = 0;
+      std::array<uint32_t, 2> components = {};
+      std::array<InputMap, 2> axes;
+    };
+
+    // Returns false when the coordinate is not such a map, as one that a constant register moves.
+    bool coordinateRead(const DxsoShaderMath& math, uint32_t sampler, CoordinateRead& result) {
+      const DxsoMathNode* read = textureRead(math, sampler);
+      if (read == nullptr || !inputMap(math, read->args[0], result.axes[0]) || !inputMap(math, read->args[1], result.axes[1]) ||
+          result.axes[0].reg < 0 || result.axes[0].reg >= 16 || result.axes[1].reg != result.axes[0].reg) {
+        return false;
+      }
+      result.reg = uint32_t(result.axes[0].reg);
+      uint32_t count = 0;
+      for (const InputMap& axis : result.axes) {
+        for (uint32_t c = 0; c < 4; ++c) {
+          if (axis.factors[c] == 0.0 || (count > 0 && result.components[0] == c) || (count > 1 && result.components[1] == c)) {
+            continue;
+          }
+          if (count == 2) {
+            return false;
+          }
+          result.components[count++] = c;
+        }
+      }
+      if (count == 1) {
+        result.components[1] = result.components[0];
+      }
+      return count > 0;
+    }
+
+    // Whether a texture repeats clearly more often than another one that is read with the same interpolant.
+    bool repeatsMoreOften(const DxsoShaderMath& math, uint32_t sampler, uint32_t than) {
+      constexpr double kFiner = 1.25;
+      CoordinateRead own, other;
+      if (!coordinateRead(math, sampler, own) || !coordinateRead(math, than, other) || own.reg != other.reg) {
+        return false;
+      }
+      const auto size = [](const InputMap& axis) {
+        double sum = 0.0;
+        for (const double f : axis.factors) {
+          sum += f * f;
+        }
+        return std::sqrt(sum);
+      };
+      return size(own.axes[0]) > kFiner * size(other.axes[0]) && size(own.axes[1]) > kFiner * size(other.axes[1]);
+    }
+
     // Whether a node reads a constant register, as a coordinate moved by a scrolling offset does.
     bool readsConstant(const DxsoShaderMath& math, uint32_t root, uint32_t depth = 0) {
       if (!root || root >= math.nodes.size() || depth > 64) {
@@ -1331,7 +1437,7 @@ namespace dxvk {
         }
       }
     }
-    const std::vector<uint32_t> paints = bits(probe.paints);
+    std::vector<uint32_t> paints = bits(probe.paints);
     // Returns 1 for weights, 0 for a point outside the shader's domain, -1 for weights that differ between lanes.
     const auto weights = [&](const Config& c, const Environment& e, std::array<float, 4>& w) {
       for (uint32_t i = 0; i < paints.size(); ++i) {
@@ -1364,6 +1470,21 @@ namespace dxvk {
     }
     if (samples.size() < 600) {
       return reject(4, "the shader cannot be evaluated at enough points");
+    }
+
+    // A paint that the draw's constants hide altogether is not part of its mix, such as the coarser picture that distant
+    // ground fades out of.
+    for (uint32_t i = 0; i < paints.size() && paints.size() > 1;) {
+      if (std::any_of(samples.begin(), samples.end(), [i](const Sample& s) { return std::fabs(s.weights[i]) > 1e-6f; })) {
+        ++i;
+        continue;
+      }
+      probe.paints &= ~(1u << paints[i]);
+      recipe.unused |= 1u << paints[i];
+      paints.erase(paints.begin() + i);
+      for (Sample& s : samples) {
+        std::copy(s.weights.begin() + i + 1, s.weights.end(), s.weights.begin() + i);
+      }
     }
 
     // The absolute size of the shares: from the coverage in alpha, from a coverage that never changes, or from an unlit
@@ -2201,38 +2322,65 @@ namespace dxvk {
       result.reason = "the pixel shader's read is not found";
       return result;
     }
-    const DxsoMathNode& u = pixelMath.nodes[read->args[0]];
-    const DxsoMathNode& v = pixelMath.nodes[read->args[1]];
-    if (u.op != Op::Input || v.op != Op::Input || u.reg != v.reg || u.reg >= 16) {
+    CoordinateRead coordinate;
+    if (!coordinateRead(pixelMath, sampler, coordinate)) {
       result.reason = "the pixel shader computes the coordinate";
       return result;
     }
-    const int output = vertexOutputOf(*vertex.pMath, pixelMath, u.reg);
+    const int output = vertexOutputOf(*vertex.pMath, pixelMath, coordinate.reg);
     if (output < 0) {
       result.reason = "no vertex shader output has the coordinate's semantic";
       return result;
     }
     const auto& o = vertex.pMath->outputs[output];
-    return fitHitValues(vertex, { o[u.component], o[v.component] });
+    const std::array<uint32_t, 2>& from = coordinate.components;
+    result = fitHitValues(vertex, { o[from[0]], o[from[1]] });
+    if (result.basis == DxsoLayerHitMap::Basis::None) {
+      return result;
+    }
+    // The interpolant's map, followed by what the pixel shader does with it.
+    const auto fitted = result.rows;
+    for (uint32_t row = 0; row < 2; ++row) {
+      const InputMap& axis = coordinate.axes[row];
+      const double first = axis.factors[from[0]];
+      const double second = from[1] != from[0] ? axis.factors[from[1]] : 0.0;
+      for (uint32_t c = 0; c < 4; ++c) {
+        result.rows[row][c] = float(first * fitted[0][c] + second * fitted[1][c] + (c == 3 ? axis.offset : 0.0));
+      }
+    }
+    roundHitMap(result);
+    return result;
+  }
+
+  bool dxsoLayerReadsDetail(const DxsoLayerShader& shader) {
+    const uint32_t plain = shader.valid ? shader.read & shader.twoD & ~shader.structuralLights & ~shader.cut : 0u;
+    for (const uint32_t paint : bits(plain & shader.paintCandidates)) {
+      for (const uint32_t other : bits(plain & ~(1u << paint))) {
+        if (repeatsMoreOften(shader.math, other, paint)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool dxsoLayerIsPaintWithDetail(const DxsoLayerShader& shader, const DxsoLayerRecipe& recipe) {
+    return recipe.valid && recipe.layerCount == 1 && recipe.mask < 0 && recipe.detail >= 0 &&
+           repeatsMoreOften(shader.math, uint32_t(recipe.detail), recipe.paints[0]);
   }
 
   bool dxsoLayerSecondCoordinate(DxsoLayerVertex& vertex, const DxsoShaderMath& pixelMath, uint32_t sampler) {
-    const DxsoMathNode* read = vertex.pMath != nullptr ? textureRead(pixelMath, sampler) : nullptr;
-    if (read == nullptr) {
+    CoordinateRead coordinate;
+    if (vertex.pMath == nullptr || !coordinateRead(pixelMath, sampler, coordinate)) {
       return false;
     }
-    const DxsoMathNode& u = pixelMath.nodes[read->args[0]];
-    const DxsoMathNode& v = pixelMath.nodes[read->args[1]];
-    if (u.op != Op::Input || v.op != Op::Input || u.reg != v.reg || u.reg >= 16) {
-      return false;
-    }
-    const int output = vertexOutputOf(*vertex.pMath, pixelMath, u.reg);
+    const int output = vertexOutputOf(*vertex.pMath, pixelMath, coordinate.reg);
     if (output < 0 || DxsoUsage(vertex.pMath->outputSemantics[output] >> 4) != DxsoUsage::Texcoord) {
       return false;
     }
     vertex.secondSemantic = vertex.pMath->outputSemantics[output];
-    vertex.secondU = u.component;
-    vertex.secondV = v.component;
+    vertex.secondU = coordinate.components[0];
+    vertex.secondV = coordinate.components[1];
     return true;
   }
 
@@ -2580,6 +2728,11 @@ namespace dxvk {
     const auto coordinate = [&](int sampler) {
       const DxsoMathNode* read = sampler >= 0 ? textureRead(shader.math, uint32_t(sampler)) : nullptr;
       if (read == nullptr) {
+        return;
+      }
+      CoordinateRead made;
+      if (coordinateRead(shader.math, uint32_t(sampler), made)) {
+        inputs |= 1u << made.reg;
         return;
       }
       for (const uint32_t arg : { read->args[0], read->args[1] }) {

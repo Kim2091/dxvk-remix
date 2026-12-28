@@ -79,7 +79,7 @@ namespace layer_shaders {
     static void addInstruction(std::vector<uint32_t>& code, std::string op, std::istringstream& words) {
       static const std::map<std::string, uint32_t> opcodes = {
         { "mov", 1 }, { "add", 2 }, { "mad", 4 }, { "mul", 5 }, { "rcp", 6 }, { "rsq", 7 }, { "dp3", 8 }, { "dp4", 9 }, { "max", 11 },
-        { "lrp", 18 }, { "pow", 32 }, { "nrm", 36 }, { "texkill", 65 }, { "texld", 66 },
+        { "lrp", 18 }, { "pow", 32 }, { "nrm", 36 }, { "texkill", 65 }, { "texld", 66 }, { "cmp", 88 },
       };
       const size_t underscore = op.find('_');
       const std::string suffix = underscore == std::string::npos ? "" : op.substr(underscore + 1);
@@ -540,6 +540,47 @@ namespace layer_shaders {
     mul r0.xyz, r0, r3
     mov oC0, r0
   )");
+
+  // Distant ground: its own picture s0 and the coarser one s1 it fades from by c5.w, times grain s2, under a sun through the
+  // normal map s3. The pixel shader scales every coordinate itself, and constants move the coarser picture's.
+  inline const std::vector<uint32_t> kDistantGround = Assembler::assemble(R"(
+    def c10, 0.96875, 0.015625, 1.5, 0.5
+    def c11, 0.75, 0.625, -1, 2
+    def c12, -0.5, 0, 0, 1
+    dcl_texcoord v0
+    dcl_texcoord1 v1
+    dcl_texcoord2 v2
+    dcl_2d s0
+    dcl_2d s1
+    dcl_2d s2
+    dcl_2d s3
+    mov r5, c5
+    mad r1.xy, v0, c10.x, c10.y
+    texld r0, r1, s0
+    mad r1.xy, r1, c10.w, r5
+    texld r1, r1, s1
+    mul r2.xy, v0, c10.z
+    texld r2, r2, s2
+    texld r3, v0, s3
+    lrp r1.xyz, c5.w, r0, r1
+    add r5.w, r5.w, c11.z
+    cmp r0.xyz, r5.w, r0, r1
+    mad r2.w, r2.x, c11.x, c11.y
+    mul r0.xyz, r0, r2.w
+    add r3.xyz, r3, c12.x
+    add r3.xyz, r3, r3
+    dp3_sat r3.w, r3, v1
+    mov r4.xyz, c1
+    mad r4.xyz, r3.w, c0, r4
+    mul r3.xyz, r0, r4
+    mad r0.xyz, r4, -r0, v2
+    mad r0.xyz, v2.w, r0, r3
+    mov r0.w, c12.w
+    mov oC0, r0
+  )");
+  inline Constants distantGroundConstants(float own) {
+    return { { 0u, { 0.4f, 0.4f, 0.35f, 0.f } }, { 1u, { 0.1f, 0.1f, 0.12f, 0.f } }, { 5u, { 0.25f, 0.5f, 0.f, own } } };
+  }
 
   // A paint times a texture read at the vertex coordinate plus a constant offset, as a scrolling multiplier is.
   inline const std::vector<uint32_t> kScrolling = Assembler::assemble(R"(

@@ -452,6 +452,7 @@ namespace dxvk {
       // rtx.worldSpaceCapture.shaderLayers. The renderer reads it too, before a D3D9 device exists.
       static bool shaderLayers() { return RtxOptions::ShaderLayers::shaderLayers(); }
       static bool layersFromVertexWeights() { return shaderLayers() && RtxOptions::ShaderLayers::layersFromVertexWeights(); }
+      static bool layersFromDetailTextures() { return shaderLayers() && RtxOptions::ShaderLayers::layersFromDetailTextures(); }
       RTX_OPTION("rtx.worldSpaceCapture", bool, logShaderLayers, false,
                  "Logs every pixel shader rtx.worldSpaceCapture.shaderLayers reads once, with its mix or the reason it has none, "
                  "and every 300 frames a count of the draws by the way they are shown.");
@@ -1900,6 +1901,8 @@ namespace dxvk {
     struct LayerShader {
       DxsoLayerShader shader;
       bool logged = false;
+      // See dxsoLayerReadsDetail. Worked out when rtx.worldSpaceCapture.layersFromDetailTextures first asks for it.
+      std::optional<bool> readsDetail;
       // The mix by vertex weights (weightedPaints), and the recipe of its first paint alone, whose coordinate all paints share.
       std::optional<DxsoWeightedPaints> weighted;
       LayerRecipe firstPaint;
@@ -1919,6 +1922,9 @@ namespace dxvk {
     // Failed recipes worked out again in one frame, for families without and with a valid recipe: at most one and
     // kLayerRetriesPerFrame.
     static constexpr uint32_t kLayerRetriesPerFrame = 4;
+    // New recipes worked out in one frame for rtx.worldSpaceCapture.layersFromDetailTextures.
+    static constexpr uint32_t kDetailRecipesPerFrame = 2;
+    uint32_t m_detailRecipes = 0;
     uint32_t m_layerRetryFrame = 0;
     std::array<uint32_t, 2> m_layerRetries = {};
     // The recipes of one pixel shader under one state, by the values of the constants they depend on ("Cache keys").
@@ -1964,6 +1970,8 @@ namespace dxvk {
       // Why describeShaderLayers gave no description, and the sampler it is about, or -1.
       const char* refusal = "";
       int refusedSampler = -1;
+      // Only one paint with a detail texture gets layers (rtx.worldSpaceCapture.layersFromDetailTextures).
+      bool detailOnly = false;
       // The draw was hidden before the ground rules, by its texture's category.
       bool hiddenByCategory = false;
     };

@@ -5,7 +5,7 @@ mask, by the textures' own alpha, or by a detail texture. The world-space captur
 ground bake, which renders the mix into a texture of limited resolution. With `rtx.worldSpaceCapture.shaderLayers`, the
 D3D9 frontend instead reads the mix as a recipe and gives the material the game's own textures, and the path tracer
 mixes them at every hit at full resolution. This page describes how that works. The options are in `RtxOptions.md`
-(`rtx.worldSpaceCapture.shaderLayers`, `layersFromVertexWeights`, `logShaderLayers`, `checkShaderLayerKeys`,
+(`rtx.worldSpaceCapture.shaderLayers`, `layersFromVertexWeights`, `layersFromDetailTextures`, `logShaderLayers`, `checkShaderLayerKeys`,
 `orderCoplanarSurfaces`).
 
 The pieces:
@@ -30,6 +30,10 @@ lighting and fog are not part of the albedo: the path tracer lights the surface.
 The derivation and its proof against the shader at many points are described in the comments of
 `dxso_layer_recipe.h`. A shader that fails any step gets no recipe, and its draws are handled as before.
 
+A paint that the draw's constants hide altogether is left out of the mix. Distant ground is an example: it fades from the
+coarser picture of a larger block to its own, and after the fade only its own counts. During the fade the constants weigh
+two pictures, which is not a mix the layers describe, so the draw has no recipe for that time.
+
 ## Coordinates
 
 The path tracer knows four things at a hit that the game's coordinates can be built from: the captured texture
@@ -41,6 +45,9 @@ and fits the coordinate each texture read takes as an affine map of one of them:
 - then a map over the captured position;
 - then a map over the second captured texture coordinate, on a draw that has one;
 - a value that follows none of them, such as a detail gain, may be fitted over the normal.
+
+The pixel shader may scale, move or swap the interpolant's components with numbers that are fixed in the shader
+(`coordinateRead`). These are applied to the fitted map. A coordinate that a constant register moves has no map.
 
 A fit must reproduce the shader's value within 2e-4 of its largest size, or the draw gets no layers. Each texture keeps
 its map. At most four distinct maps fit in a record. The fitted numbers are rounded, the coefficients to 20 significant
@@ -167,13 +174,18 @@ picture as a whole, which is its tone curve and not the colour of its ground.
   lies like ground (`upFacing`, the bounds read back for the ground bake). Until that read-back arrives, the draw is
   shown with its colour texture only.
 - An opaque draw with one paint is layered when its detail's gain follows the normal (it fades itself on walls) or when
-  it is ground.
+  it is ground. With `layersFromDetailTextures` it is also layered when its detail texture repeats at least 1.25 times as
+  often as the paint, both read with the same interpolant (`dxsoLayerIsPaintWithDetail`), and no vertex colour tints it.
 - An opaque ground draw whose shader reads one texture alone, which is also the material's colour texture, gets no
   layers. It leaves the bake and is shown with that texture, as the game shows it up to its tone curve.
 - A layered draw leaves the ground bake: its Terrain category and ground share are removed. A mix that the bake hid as
   a repeated pass is shown again.
 
 Draws that get no recipe, no maps or no route stay as they were, including in the bake.
+
+Without `rtx.worldSpaceCapture.autoDetect`, recipes are worked out only for `layersFromDetailTextures`, and only this one
+route is taken. A quick look at the shader (`dxsoLayerReadsDetail`) leaves out those that read no such detail texture. At
+most two new recipes are worked out in a frame, and a draw that waits for one keeps its material until then.
 
 Once some ground has left the bake, a blended pass over a mesh of its own stays out of it as well, such as a stain or a
 painted line (`decideGroundDraw`). The bake holds no ground below it there, so it would show a black sheet.

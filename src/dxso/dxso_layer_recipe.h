@@ -107,6 +107,13 @@ namespace dxvk {
   // Derives the recipe of one draw of an analysed shader: the shape, the inputs, the shares, the detail and the proof.
   DxsoLayerRecipe dxsoLayerRecipe(const DxsoLayerShader& shader, const DxsoLayerDraw& draw);
 
+  // Whether a shader reads a texture that repeats more often than one of its paints, with the same interpolant, as grain over
+  // distant ground does. A quick test of the shader alone, before a recipe is worked out.
+  bool dxsoLayerReadsDetail(const DxsoLayerShader& shader);
+
+  // Whether a recipe is one paint times a detail texture that repeats more often than it.
+  bool dxsoLayerIsPaintWithDetail(const DxsoLayerShader& shader, const DxsoLayerRecipe& recipe);
+
   // The proof of step 9: compares the recipe with the shader at points that put every share below, inside and above
   // 0 to 1, alone and in pairs, and at random points. Returns an empty string when every point agrees within 1/1024.
   // Sets coverageInAlpha, when given, to whether the shader's alpha output is the recipe's coverage at every point.

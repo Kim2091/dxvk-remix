@@ -173,7 +173,7 @@ The answers are kept until the game closes. Turn `logCensus` off for play.
 
 Games paint their ground by mixing textures, in one shader or in several passes over each other. A plain capture shows only one of them. There are two ways:
 
-- **Mix at every ray hit.** `shaderLayers = True` (**restart** when you turn it on in the menu). It is sharp at any distance. For ground that keeps its weights in the vertices, add `layersFromVertexWeights = True`. The other kinds of ground need `autoDetect = True`. In our measurements outdoors it cost 1 to 4 percent of the frame. Check it with the debug view **Shader Layers: Layer Count**. How it works: [ShaderLayers.md](ShaderLayers.md).
+- **Mix at every ray hit.** `shaderLayers = True` (**restart** when you turn it on in the menu). It is sharp at any distance. For ground that keeps its weights in the vertices, add `layersFromVertexWeights = True`. For distant land that multiplies its picture by a grain texture, add `layersFromDetailTextures = True`. The other kinds of ground need `autoDetect = True`. In our measurements outdoors it cost 1 to 4 percent of the frame. Check it with the debug view **Shader Layers: Layer Count**. How it works: [ShaderLayers.md](ShaderLayers.md).
 - **Bake it into a texture around the camera.** `rtx.materialProbe.bakeGround = True`, with `rtx.terrainBaker.enableBaking` on (the default). It works for more kinds of ground, but the ground is softer. Add `rtx.materialProbe.groundVertexWeights = True` for weights in the vertices. `rtx.materialProbe.groundFromShaderLayers = True` and `rtx.materialProbe.groundBeforeAnswer = True` show the ground before it was measured. The `[TerrainBaker] ground` lines say what bakes.
 
 You can turn on both. Ground that the first way understands then leaves the bake.
@@ -549,6 +549,7 @@ Each mesh is in the capture once, under the hash its replacement is found by, wi
 | Objects lag while you turn | Placed with an older camera | `fixedFunctionCamera`, `relativeClipMatrices` |
 | Surfaces show a normal map, a mask or stripes | The first texture is not the colour | `autoDetectMaterials` if `autoDetect` is off, then `rtx.materialProbe.enable` |
 | Ground in red, green and blue | Vertex colours hold texture weights | `captureVertexColor = False` |
+| Distant land is smooth and blurry | The grain the game lays over it is not read | `shaderLayers` with `layersFromDetailTextures` |
 | Ground with one texture, or straight borders | The mix is not read | `shaderLayers` with `layersFromVertexWeights`, or bake the ground |
 | Walls with solid windows and doors | A mask cuts them | `opacitySamplers`, restart |
 | Bricks look pressed in instead of raised | Normal maps point the other way | `normalMapsFollowShader` |
@@ -602,6 +603,7 @@ rtx.cutoutTransmission = 1
 # --- Ground: mixed at every ray hit ---
 rtx.worldSpaceCapture.shaderLayers = True
 rtx.worldSpaceCapture.layersFromVertexWeights = True
+rtx.worldSpaceCapture.layersFromDetailTextures = True
 
 # --- What is not a surface of its own ---
 rtx.worldSpaceCapture.autoCategories = True
