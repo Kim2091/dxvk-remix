@@ -91,6 +91,7 @@ namespace dxvk {
     virtual bool isEnabled() const override;
     virtual bool onActivation(Rc<DxvkContext>& ctx) override;
     virtual void onDeactivation() override;
+    virtual void releaseOnResize(const ResizeRelease& release) override;
 
   private:
     float calcUpscaleFactor() const;

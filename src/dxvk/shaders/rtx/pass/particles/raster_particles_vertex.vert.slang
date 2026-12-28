@@ -16,6 +16,7 @@ RasterParticleVertex main(uint vertexIndex : SV_VertexID)
   output.viewDistance = 0.0f;
   output.shape = uvec2(0, 0);
   output.softScale = 0.0f;
+  output.picture = vec4(0.0f);
 
   const uint index = vertexIndex / 6;
   const uint e = findEmitterByOffset(index);
@@ -32,15 +33,25 @@ RasterParticleVertex main(uint vertexIndex : SV_VertexID)
 
   const RasterParticle p = Particles[index];
   const float t = saturate(p.positionAge.w / max(p.velocityLifetime.w, 1.0e-6f));
-  const float size = lerp(emitter.size.x, emitter.size.y, t) * p.data.x;
+  float size = lerp(emitter.size.x, emitter.size.y, t) * p.data.x;
   const vec4 c = lerp(emitter.colorStart, emitter.colorEnd, t);
   const vec3 radiance = c.rgb * unpackParticleLight(p.light) + emitter.emission.rgb;
   float alpha = c.a;
+  vec3 centre = p.positionAge.xyz;
+  if (wrapsAround(emitter))
+  {
+    alpha *= p.data.y * wrappedFaceFade(emitter, centre);
+    if (alpha <= 0.0f)
+    {
+      return output;
+    }
+    centre += wrappedSwirl(emitter, uint(p.data.z));
+    size *= wrappedSizeScale(emitter, uint(p.data.z));
+  }
 
   const vec2 corners[6] = { vec2(-1, -1), vec2(1, -1), vec2(1, 1), vec2(-1, -1), vec2(1, 1), vec2(-1, 1) };
   const vec2 q = corners[vertexIndex % 6];
 
-  vec3 centre = p.positionAge.xyz;
   vec3 right = vec3(0.0f);
   vec3 up = vec3(0.0f);
   uint facing = emitter.kind.y;
@@ -67,6 +78,17 @@ RasterParticleVertex main(uint vertexIndex : SV_VertexID)
   {
     right = particleArgs.cameraRight.xyz * (size * 0.5f);
     up = particleArgs.cameraUp.xyz * (size * 0.5f);
+    if ((emitter.kind.z & RASTER_PARTICLES_FLAG_FLAKE) != 0)
+    {
+      // Turns up to twice a second either way, and shows itself more or less from the side.
+      const uint h = rasterParticleHash(uint(p.data.z));
+      const float phase = float(h & 0xffffu) * (6.28318531f / 65536.0f);
+      const float turn = phase + (float(h >> 16) / 32768.0f - 1.0f) * 6.28318531f * p.positionAge.w;
+      const float tilt = 1.0f + 0.25f * sin(3.0f * p.positionAge.w + phase);
+      const vec3 r = right * cos(turn) + up * sin(turn);
+      up = (up * cos(turn) - right * sin(turn)) * tilt;
+      right = r;
+    }
   }
   else if (facing == RASTER_PARTICLES_FACING_HORIZONTAL)
   {
@@ -104,7 +126,15 @@ RasterParticleVertex main(uint vertexIndex : SV_VertexID)
   output.viewDistance = length(world - particleArgs.cameraPosition.xyz);
   output.color = vec4(radiance, alpha);
   output.corner = q;
-  output.shape = uvec2(facing, emitter.kind.z);
+  output.shape = uvec2(facing | (uint(p.data.z) << 8), emitter.kind.z);
   output.softScale = emitter.size.w > 0.0f ? 1.0f / emitter.size.w : 0.0f;
+  if ((emitter.kind.z & RASTER_PARTICLES_FLAG_PICTURE) != 0)
+  {
+    // One of the picture's parts, by the particle's seed.
+    const uvec2 parts = max(uvec2(emitter.misc.w & 0xffu, (emitter.misc.w >> 8) & 0xffu), uvec2(1));
+    const uint part = (rasterParticleHash(uint(p.data.z) + 7u) >> 8) % (parts.x * parts.y);
+    const vec2 partSize = 1.0f / vec2(parts);
+    output.picture = vec4(vec2(part % parts.x, part / parts.x) * partSize, partSize);
+  }
   return output;
 }

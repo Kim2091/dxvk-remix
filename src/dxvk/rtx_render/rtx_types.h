@@ -372,6 +372,9 @@ struct RaytraceGeometry {
 
   XXH64_hash_t lastBoneHash = 0;
 
+  // RasterGeometry::contentSerial of the vertices in historyBuffer[0].
+  uint64_t contentSerial = 0;
+
   uint32_t vertexCount = 0;
   uint32_t indexCount = 0;
   VkCullModeFlags cullMode = VkCullModeFlags(0);

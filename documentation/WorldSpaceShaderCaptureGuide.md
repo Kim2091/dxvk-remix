@@ -235,6 +235,8 @@ You can choose another value because it looks better. Then every option in metre
 | `rtx.autoExposure.halo.compensationNightEv`, `rtx.autoExposure.halo.compensationDayEv` | Where that starts and ends. We use 10 and 14: rooms and nights get all of it, a sunny day nothing. |
 | `rtx.atmosphere.nightGainStops` | Brightens the moon, the stars and the night sky together. The default 0 is a real night. We use 5. In the menu it is **Night Brightness** (Alt+X → Graphics). |
 
+More options help when the exposure goes wrong in one kind of view: `rtx.autoExposure.halo.holdMaxStops = 2` against a white picture after looking up while a night turned into a day, `rtx.autoExposure.halo.excludeGlowBeforeSky` and `rtx.autoExposure.halo.excludeGlowBeforeSurfaces` for effects that darken the picture around them, and `rtx.autoExposure.halo.excludeHaze` for misty views that come out too dark. `rtx.autoExposure.halo.pixelFloor` can be lowered when dusk and dawn stay too dark.
+
 With the game's own sky we use 8 for `rtx.autoExposure.halo.maxEv` and leave the other options of this table at their defaults.
 
 **Check it:** wait ten seconds in each place, then compare the average brightness of the same part of both pictures. Do it for noon, night, a bright room and a dark room before you change anything again. A value that fits one place only is wrong.
@@ -256,6 +258,7 @@ Find out how your game lights its world:
 - When the game or your proxy sends every lit lamp in every frame, set `rtx.suppressLightKeeping = True`. Otherwise Remix keeps lamps that were switched off, and a muzzle flash can stay for good. Leave it off with `rtx.lampLights.enable`.
 - `d3d9.maxEnabledLights` in `dxvk.conf` raises the limit of 8 lights at a time.
 - If lamp light is speckled in rooms where the sun cannot reach, set `rtx.di.distantLightVisibility = True`.
+- Lamps without shadows can stand inside solid things: in their own housing, in a barrel, in a block of the ceiling. Ray traced, such a lamp lights nothing. A proxy that sends the lamps can look at the shapes around each one and write how far out its light has to begin into the `Falloff` field of the light. With `rtx.lightConversionPointLightRadiusFromFalloff = True` the light gets this radius and keeps its strength. It lights nothing within the radius, so the housing itself stays as dark as before.
 
 **Check it:** stand in a room, look where the light comes from, and compare with the original. Then switch a lamp off in the game: its light has to go.
 
@@ -281,8 +284,9 @@ You see that it works in the debug view **Emissive Radiance**: what should glow 
 
 | Option | What it does | You see that it works |
 |---|---|---|
-| `rtx.hostCalibration.exposureRelativeEmissiveBlends`, `rtx.hostCalibration.emissiveBlendsFollowExposure` | Ties glowing effects to the exposure | Fire is as bright on the screen in a cellar as at noon |
+| `rtx.hostCalibration.exposureRelativeEmissiveBlends`, `rtx.hostCalibration.emissiveBlendsKeepShading`, `rtx.hostCalibration.emissiveBlendsFollowExposure` | Ties glowing effects to the exposure | Fire is as bright on the screen in a cellar as at noon |
 | `rtx.hostCalibration.emissiveBlendDisplayLevel` | How bright they are on the screen | Compare a fire with the original |
+| `rtx.hostCalibration.emissiveBlendWhiteIntensity`, `rtx.hostCalibration.emissiveBlendStrongDisplayLevel` | Lets strong neon tubes and running lights be as bright as in the game. Use the value of `unlitColorIntensity` for the first. The second is the level of the strongest. | Neon on a roof at night is not a faint line, and orange neon is orange |
 | `rtx.wboitAdditiveBlending` | Adds the light of an effect instead of covering what is behind it | Rain and dust are not dark against the sky |
 | `rtx.particles.skyLitGameParticles` | Lets the sky light dust and smoke | Smoke is not black in the shade |
 | `brightenedLayers` | Adds the colour a shader gives such a layer | Raindrops are visible |
@@ -340,7 +344,7 @@ Hands and weapon have a field of view of their own, so they do not fit the scene
 | `objectsOverLivePicture = True` | Ray traces an object held in front of the live scene, such as a device in the hand | The device has the light of the room |
 | `offscreenScene = True` | For games that draw cutscenes into a picture of another size | Cutscenes are ray traced |
 
-`gameScreenEffects` needs a game that draws its scene into a render target and then copies it to the screen. Turn off the game's own HDR or tone mapping, because the picture is already mapped. Turn off `rtx.bloom.enable` when you use the game's glow. A game that starts every frame with a full-screen copy of the last one is not ray traced with this option. If the original picture comes back, turn it off.
+`gameScreenEffects` needs a game that draws its scene into a render target and then copies it to the screen. Turn off the game's own HDR or tone mapping, because the picture is already mapped. Turn off `rtx.bloom.enable` when you use the game's glow. With HDR output the picture stays HDR through these effects, as long as their shaders do not limit the colours themselves. Highlights that the effects brighten roll off to `rtx.tonemap.hdrPeakNits`, so set it to the peak of your display. Switch HDR on in Windows before you start the game. A game that starts every frame with a full-screen copy of the last one is not ray traced with this option. If the original picture comes back, turn it off.
 
 If the interface is missing, tag its textures as UI (see [Texture categories](../wiki/modders/texture-categories.md)).
 
@@ -556,6 +560,8 @@ Each mesh is in the capture once, under the hash its replacement is found by, wi
 | Night and cellars as bright as day | The exposure rises without limit | `rtx.autoExposure.halo.meanFloorEv`, `rtx.autoExposure.halo.maxEv` |
 | Nights are nearly black | The exposure cannot rise far enough | With the new sky: `rtx.autoExposure.halo.maxEv = 16`, then `rtx.atmosphere.nightGainStops`. With the game's own sky: `rtx.autoExposure.halo.maxEv` at about 8. |
 | A lamp keeps shining after it was switched off | Remix keeps old lights | `rtx.suppressLightKeeping` |
+| A room is dark although its lamps are sent | They stand inside solid things | `rtx.lightConversionPointLightRadiusFromFalloff`, with a proxy (step 6) |
+| A panel, a sign or a door is pure black | Two one-sided sheets face each other, and the near one shadows the far one | `rtx.culledSheetShadowDistance`, a few times the gap |
 | Signs are pure white | Their glow is above what the screen can show | `rtx.hostCalibration.seenEmissiveDisplayLevel` |
 | Signs, screens and bulbs are dark | Remix does not know that they glow | Step 7 |
 | Smoke black in the shade, rain dark in front of the sky | Effects are lit and blended like solid paint | `rtx.particles.skyLitGameParticles`, `rtx.wboitAdditiveBlending` |
@@ -615,6 +621,7 @@ rtx.worldSpaceCapture.unlitTextures = True
 rtx.worldSpaceCapture.unlitBrightLayers = True
 # Effects keep their brightness on the screen by day and by night.
 rtx.hostCalibration.exposureRelativeEmissiveBlends = True
+rtx.hostCalibration.emissiveBlendsKeepShading = True
 rtx.hostCalibration.emissiveBlendsFollowExposure = True
 rtx.hostCalibration.seenEmissiveDisplayLevel = 0.0625
 rtx.wboitAdditiveBlending = True
@@ -662,7 +669,8 @@ rtx.hostCalibration.lightsEv = -3
 rtx.suppressLightKeeping = True
 rtx.worldSpaceCapture.emissiveSamplers = GlowMap
 rtx.worldSpaceCapture.emissiveColorConstants = GlowColor
-# These three follow lightsEv.
+# These four follow lightsEv.
+rtx.hostCalibration.emissiveBlendWhiteIntensity = 64
 rtx.worldSpaceCapture.unlitColorIntensity = 64
 rtx.worldSpaceCapture.emissiveIntensity = 64
 rtx.worldSpaceCapture.materialGlowIntensity = 64

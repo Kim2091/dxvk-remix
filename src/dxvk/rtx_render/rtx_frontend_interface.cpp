@@ -330,6 +330,7 @@ namespace dxvk {
         return query;
       }
       query.found = true;
+      query.loading = bucket->isUnread();
       query.version = uint64_t(reinterpret_cast<uintptr_t>(bucket.get()));
       bool hasOwnMaterial = false;
       for (const AssetReplacement& replacement : bucket->replacements) {

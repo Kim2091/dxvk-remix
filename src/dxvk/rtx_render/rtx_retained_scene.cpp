@@ -457,9 +457,11 @@ namespace dxvk {
     // The resolver's mesh replacement for the description's asset keys. A replacement it cannot expand leaves an
     // existing entry as it was.
     std::unique_ptr<Entry::Expansion> expansion;
+    std::shared_ptr<const ReplacementBucket> bucket;
     if (state.frontendResolved && state.assetKeys.has_value()) {
       uint32_t matchedKey = 0;
-      if (const std::shared_ptr<const ReplacementBucket> bucket = m_scene.findMeshReplacements(*state.assetKeys, &matchedKey)) {
+      bucket = m_scene.findMeshReplacements(*state.assetKeys, &matchedKey);
+      if (bucket != nullptr) {
         expansion = std::make_unique<Entry::Expansion>();
         if (const char* reason = expandReplacement(state, *bucket, *expansion, result.bounds, result.lightBounds)) {
           result.kind = frontend::InstanceFeedback::Kind::Rejected;
@@ -486,12 +488,35 @@ namespace dxvk {
         }
       }
       adoptExpansion(ctx, entry, std::move(expansion), result);
+      if (bucket != nullptr && bucket->isUnread()) {
+        m_unreadExpansions.emplace_back(handle, std::move(bucket));
+      }
     } else {
       result.kind = frontend::InstanceFeedback::Kind::Rejected;
       result.reason = entry.legacyReason;
       result.replaced = false;
     }
     m_feedback.push_back(result);
+  }
+
+  // Hands back the entries whose mesh replacement has been read, so that their frontend describes them again.
+  void RetainedScene::releaseReadExpansions() {
+    const auto isSettled = [this](const std::pair<uint64_t, std::shared_ptr<const ReplacementBucket>>& expansion) {
+      const auto found = m_entries.find(expansion.first);
+      if (found == m_entries.end()) {
+        return true;
+      }
+      if (!expansion.second->stale.load(std::memory_order_acquire)) {
+        return false;
+      }
+      frontend::InstanceFeedback result;
+      result.handle = expansion.first;
+      result.kind = frontend::InstanceFeedback::Kind::Released;
+      result.reason = "replacement: read";
+      m_feedback.push_back(result);
+      return true;
+    };
+    m_unreadExpansions.erase(std::remove_if(m_unreadExpansions.begin(), m_unreadExpansions.end(), isSettled), m_unreadExpansions.end());
   }
 
   bool RetainedScene::inheritHistory(const Rc<DxvkContext>& ctx, uint64_t handle, uint64_t from) {
@@ -1351,6 +1376,7 @@ namespace dxvk {
       const RasterGeometry& input = drawCall.getGeometryData();
       const RasterGeometry& built = blas.input.getGeometryData();
       if (input.getHashForRule<rules::FullGeometryHash>() == built.getHashForRule<rules::FullGeometryHash>() &&
+          input.contentSerial == blas.modifiedGeometryData.contentSerial &&
           drawCall.getSkinningState().boneHash == blas.input.getSkinningState().boneHash) {
         if (geometry->isStripped) {
           useAgain(*geometry, drawCall);
@@ -1591,6 +1617,34 @@ namespace dxvk {
     m_scene.m_accelManager.queueWindRefit(&blas);
     ++m_scene.m_windRetainedUpdates;
     return true;
+  }
+
+  bool RetainedScene::contentInPlaceReady(const Geometry& geometry, const RasterGeometry& submesh, uint32_t frame) const {
+    const BlasEntry& blas = geometry.blas;
+    const RasterGeometry& built = blas.input.getGeometryData();
+    // Another material on the mesh may read the vertex colors in another way.
+    if (geometry.retired || geometry.key.owner != 0 || submesh.externalMaterial != built.externalMaterial ||
+        submesh.getHashForRule<rules::FullGeometryHash>() != built.getHashForRule<rules::FullGeometryHash>()) {
+      return false;
+    }
+    if (submesh.contentSerial == blas.modifiedGeometryData.contentSerial) {
+      return true;
+    }
+    // A second version of the mesh in one frame: the draws before it keep the first one.
+    return geometry.frameUpdated != frame && m_scene.canCopyVerticesInPlace(blas.input, submesh, blas.modifiedGeometryData);
+  }
+
+  void RetainedScene::updateContentInPlace(const Rc<DxvkContext>& ctx, Geometry& geometry,
+                                           const std::shared_ptr<const std::vector<RasterGeometry>>& submeshes, size_t index) {
+    BlasEntry& blas = geometry.blas;
+    const RasterGeometry& submesh = (*submeshes)[index];
+    if (submesh.contentSerial == blas.modifiedGeometryData.contentSerial) {
+      return;
+    }
+    // The hashes, the layout and the buffers stay, so neither the BLAS nor a surface sees a change.
+    m_scene.copyVerticesInPlace(ctx, submesh, blas.modifiedGeometryData);
+    blas.input.overrideGeometryData(std::shared_ptr<const RasterGeometry>(submeshes, &submesh));
+    geometry.frameUpdated = m_scene.device()->getCurrentFrameId();
   }
 
   void RetainedScene::notifySceneChanged() {
@@ -2091,8 +2145,7 @@ namespace dxvk {
           continue;
         }
         if (entry.bucket != nullptr && entry.bucket->stale.load(std::memory_order_acquire)) {
-          queueBuild(entry);
-          continue;
+          queueBuild(entry);  // The next frame builds it, so this one still shows what is there.
         }
         m_services[kept++] = service;
         ++stats.serviced;
@@ -2555,6 +2608,7 @@ namespace dxvk {
 
     settle(frame, stats);
     runServices(ctx, frame, stats);
+    releaseReadExpansions();
     refreshBillboards(frame);
     trackPickingMeta();
     logLanes(frame);

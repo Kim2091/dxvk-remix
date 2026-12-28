@@ -172,6 +172,22 @@ namespace {
     require(plan.literals == registers({ { 100, 1 }, { 255, 1 } }), "The literals are wrong.");
   }
 
+  void testBones() {
+    const OptionValues options = allOptions();
+    Shader shader;
+    declare(shader.inputs, DxsoUsage::BlendIndices, 0);
+    require(buildVertexPlan(shader.view(), Names(options)).pBones == nullptr, "An array the position does not read holds the bones.");
+    shader.outputConstants.outputs[0].registers = registers({ { 0, 4 }, { 30, 60 } });
+    const VertexPlan plan = buildVertexPlan(shader.view(), Names(options));
+    requireSame(findDifference(plan, shader.view(), options), "The plan of a skinned shader differs from the searches.");
+    require(plan.pBones == &shader.ctab[7], "The bones of a skinned shader were not found.");
+    VertexPlan wrong = plan;
+    wrong.pBones = nullptr;
+    require(findDifference(wrong, shader.view(), options) != nullptr, "The check does not see missing bones.");
+    shader.inputs.elemCount -= 1;
+    require(buildVertexPlan(shader.view(), Names(options)).pBones == nullptr, "A shader without blend indices has bones.");
+  }
+
   void testLeftOutRegisters() {
     const Shader shader;
     const VertexPlan plan = buildVertexPlan(shader.view(), Names(allOptions()));
@@ -183,6 +199,9 @@ namespace {
       require(on == left, "c" + std::to_string(reg) + " is wrong with the bool on.");
       require(off == (left || reg == 21 || reg == 22), "c" + std::to_string(reg) + " is wrong with the bool off.");
     }
+    // An ignored constant is left out of the hashes, but the shader declares it.
+    require(hasRegister(plan.unhashed, 23) && !hasRegister(plan.undeclared, 23) && hasRegister(plan.undeclared, 15) &&
+            hasRegister(plan.undeclared, 255) && !hasRegister(plan.undeclared, 0), "The undeclared registers are wrong.");
     // The bool of tint is not in the table, so tint always counts.
     require(plan.gated.size() == 2 && plan.gated[1].boolRegister == kNoRegister, "A missing bool has a register.");
 
@@ -195,7 +214,7 @@ namespace {
     require(traced.pWorldToProjection == &stripped.ctab[0] && traced.unhashed == DxsoConstantMask {}, "A traced matrix counts as a declaration.");
     stripped.ctab.clear();
     const VertexPlan bare = buildVertexPlan(stripped.view(), Names(allOptions()));
-    require(bare.unhashed == DxsoConstantMask {} && !bare.namesNoMatrix && bare.camera.empty(), "A shader without a table has answers.");
+    require(bare.unhashed == DxsoConstantMask {} && bare.undeclared == DxsoConstantMask {} && !bare.namesNoMatrix && bare.camera.empty(), "A shader without a table has answers.");
     requireSame(findDifference(bare, stripped.view(), allOptions()), "The plan of a shader without a table differs.");
   }
 
@@ -230,8 +249,11 @@ namespace {
     require(plan.cutSamplers == 0b1011 && plan.leafSamplers == 0b0001 && plan.colouredCutSamplers == 0b0101, "The cut's samplers are wrong.");
     // "glow" is a sampler and no constant.
     require(plan.emissiveColor == 6, "The constant of the emission map is wrong.");
+    require(!hasRegister(plan.undeclared, 5) && !hasRegister(plan.undeclared, 6) && hasRegister(plan.undeclared, 4) &&
+            hasRegister(plan.undeclared, 7), "The undeclared registers of a pixel shader are wrong.");
     const PixelPlan none = buildPixelPlan({}, DxsoInputReach {}, Names(options));
-    require(none.opacityStage == kNoStage && none.emissiveColor == kNoRegister && none.cutSamplers == 0, "A shader without a table has a sampler.");
+    require(none.opacityStage == kNoStage && none.emissiveColor == kNoRegister && none.cutSamplers == 0 && none.undeclared == DxsoConstantMask {},
+            "A shader without a table has a sampler.");
   }
 
   // The check has to see an error in any answer.
@@ -265,6 +287,7 @@ namespace {
       { "gated missing bool", [&](VertexPlan& p) { p.gated[1].boolRegister = 0; } },
       { "unproject", [&](VertexPlan& p) { p.unproject = false; } },
       { "unhashed", [&](VertexPlan& p) { p.unhashed[3] ^= uint64_t(1) << 63; } },
+      { "undeclared", [&](VertexPlan& p) { p.undeclared[0] ^= 1; } },
       { "literals", [&](VertexPlan& p) { p.literals[1] ^= 1; } },
       { "positionAnalyzed", [&](VertexPlan& p) { p.positionAnalyzed = false; } },
       { "position", [&](VertexPlan& p) { p.position[0] ^= 1; } },
@@ -272,6 +295,7 @@ namespace {
       { "positionMatrices", [&](VertexPlan& p) { p.positionMatrices.pop_back(); } },
       { "namesNoMatrix", [&](VertexPlan& p) { p.namesNoMatrix = true; } },
       { "pLargestArray", [&](VertexPlan& p) { p.pLargestArray = nullptr; } },
+      { "pBones", [&](VertexPlan& p) { p.pBones = pOther; } },
       { "texcoordOutputs", [&](VertexPlan& p) { p.texcoordOutputs ^= 2; } },
       { "colorOutputs", [&](VertexPlan& p) { p.colorOutputs ^= 1; } },
       { "writesNormal", [&](VertexPlan& p) { p.writesNormal = true; } },
@@ -295,6 +319,9 @@ namespace {
       wrong.*pAnswer ^= 1;
       require(findDifference(wrong, kPixelTable, reach, options) != nullptr, "The check does not see a wrong pixel shader answer.");
     }
+    PixelPlan wrong = pixel;
+    wrong.undeclared[0] ^= 1;
+    require(findDifference(wrong, kPixelTable, reach, options) != nullptr, "The check does not see a wrong undeclared register.");
   }
 
   void testOptionWatch() {
@@ -387,6 +414,7 @@ int main() {
   try {
     testLists();
     testVertexPlan();
+    testBones();
     testLeftOutRegisters();
     testLimits();
     testPixelPlan();

@@ -223,7 +223,7 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 LocalIndex : SV_GroupTh
         shadingNormal = primaryMaterial.shadingNormal;
       }
 
-      VisibilityResult visibility = traceVisibilityRay<visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModePomIndirect>(minimalSurfaceInteraction,
+      VisibilityResult visibility = traceVisibilityRay<visibilityModeFromCameraSurface | visibilityModeEnablePom | visibilityModeAccurateHitDistance | visibilityModePomIndirect>(minimalSurfaceInteraction,
         samplePosition, rayMask, portalID,
         geometryFlags.portalSpace, geometryFlags.pomOpaqueSurfaceEncountered, 0, coneSpreadAngle, tMaxFactor, geometryFlags.isViewModel, 
         false, primarySurfaceIndex, SharedTextureCoord[threadIndex], isThinOpaqueSubsurface, shadingNormal, /*clearOpaqueHitAttenuation*/ !validateSamples);

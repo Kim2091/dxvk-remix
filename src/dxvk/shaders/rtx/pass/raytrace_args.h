@@ -38,6 +38,7 @@
 #include "rtx/pass/volume_args.h"
 #include "rtx/pass/material_args.h"
 #include "rtx/pass/view_distance_args.h"
+#include "rtx/pass/sky_palette_args.h"
 #include "rtx/concept/light/light_types.h"
 #include "rtx/concept/surface/surface_shared.h"
 #include "rtx/algorithm/nee_cache_data.h"
@@ -216,6 +217,7 @@ struct RaytraceArgs {
   EyeArgs eyeArgs;
   ViewModelArgs viewModelArgs;
   ShadowTerminatorArgs shadowTerminatorArgs;
+  SkyPaletteArgs skyPalette;  // rtx.skyProvider.palette* and displayLimitContrast
 
   Camera renderTargetCamera;
 
@@ -745,6 +747,14 @@ struct RaytraceArgs {
   // rtx.hostCalibration.emissiveBlendsFollowExposure: with emissiveBlendsKeepShading, the emissive intensity from which
   // a blended emitter's white is at emissiveBlendExposureScale, whether that brightens or dims it. 0 = only dimmed.
   float emissiveBlendReferenceIntensity;
+  // rtx.hostCalibration.emissiveBlendWhiteIntensity: with emissiveBlendsKeepShading, a blended emitter above this
+  // intensity is brighter by the ratio, at most by emissiveBlendMostStrength. 0 = off.
+  float emissiveBlendWhiteIntensity;
+  float emissiveBlendMostStrength;
+
+  // rtx.culledSheetShadowDistance: a one-sided sheet that the camera looks through casts no shadow on a surface it sees at
+  // most this far behind the sheet (traceVisibilityRay). 0 = off.
+  float culledSheetShadowDistance;
 
   // Render position + this offset = position in cache space, which does not move when the render origin does
   // (render_origin.slangh). Zero until the host moves the origin.
@@ -757,6 +767,58 @@ struct RaytraceArgs {
   // rtx.psrFadeStartMeters in world units: between this and psrMaxDistance the share of pixels with PSR falls from all
   // to none. Equal to psrMaxDistance = a hard border. Unused while psrMaxDistance is 0.
   float psrFadeStart;
+
+  // rtx.shadowRays.startFootprints: a direct shadow ray starts this many pixel footprints away from its surface, see
+  // traceVisibilityRay (visibility.slangh). 0 = at the surface.
+  float shadowRayStartFootprints;
+
+  // Render position + this = absolute world position, for patterns that are laid on in world space (a material's cover).
+  // Too coarse for positions themselves: far from the world's centre a float keeps a pattern's phase, not a position. Zero
+  // without a render origin.
+  vec3 renderOrigin;
+
+  // rtx.hostCalibration.viewerLight: the radiance of a white surface that faces the camera, without the pre-exposure
+  // (opaqueSurfaceMaterialInteractionCreate). 0 = off.
+  float viewerLight;
+
+  // rtx.skyProvider.waterLight: scales the sky light a translucent medium's in-scatter colour gets (translucent_medium.slangh).
+  float waterSkyLight;
+  // rtx.skyProvider.waterShade: how much of the shade over a point of the medium's surface its in-scatter sees. 0 = none.
+  float waterSkyShade;
+
+  // rtx.roomLight.*, see rtx/algorithm/room_light.slangh. The colours are world space and already hold the strength.
+  uint roomLightActive;
+  float roomLightInverseReach;
+  vec3 roomLightPosX;
+  vec3 roomLightNegX;
+  vec3 roomLightPosY;
+  vec3 roomLightNegY;
+  vec3 roomLightPosZ;
+  vec3 roomLightNegZ;
+
+  // rtx.skyProvider.belowHorizonLight, see skyProviderBelowHorizonShare (sky_provider.slangh). 1 = all of it.
+  float skyBelowHorizonLight;
+  // rtx.skyProvider.visibleToCamera: 0 = a camera ray that leaves the scene sees the backdrop, not the sky.
+  uint skyVisibleToCamera;
+  // rtx.skyProvider.displayGain: multiplies the sky the camera sees, before its limit (sky_display_limit.slangh). 1 = as it is.
+  vec3 skyDisplayGain;
+  // rtx.skyProvider.displayLimit and displayFloor as radiances of this frame (skyDisplayLimited, skyDisplayLifted). 0 = none.
+  float skyDisplayLimit;
+  vec3 skyDisplayFloor;
+  // rtx.skyProvider.backdrop*: the colours of the backdrop (gamma space, 0 to 1), and the radiance of its white with the
+  // pre-exposure in it (0 = black).
+  float skyBackdropRadiance;
+  vec3 skyBackdropZenith;
+  vec3 skyBackdropMiddle;
+  vec3 skyBackdropHorizon;
+  // rtx.skyProvider.backdropLayerDistanceMeters in world units, 0 = off or the sky is shown: blended emitters farther from
+  // the camera are layers of the backdrop, their emission is multiplied by skyBackdropLayerGain.
+  float skyBackdropLayerDistance;
+  float skyBackdropLayerGain;
+  // __sky.shadeLight (docs/RemixSkyAPI.md): the colour the sky's diffuse light on surfaces takes, with a luminance of 1,
+  // and how much of it (0 = the sky's own colour), see skyProviderShadeLight (sky_provider.slangh).
+  vec3 skyShadeColor;
+  float skyShadeAmount;
 
   // NOTE: Add structs to the top section of RaytraceArgs, not the bottom.
   // NOTE: bool does not work in debug builds, use uint instead.

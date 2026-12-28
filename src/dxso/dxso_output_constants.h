@@ -204,6 +204,9 @@ namespace dxvk {
     bool addressFromConstants = false;
     // Per instruction of code: whether a mova can depend on its result. vertexProgramReach runs only these.
     std::vector<bool> addressSlice;
+    // The input components those instructions read, one bit each at register * 4 + component. Vertices that agree in them
+    // reach the same registers.
+    uint64_t addressInputs = 0;
     // By output slot: the float constant components the slot's value reads by name, without literals and relative reads.
     std::array<DxsoComponentMask, kOutputs> namedReads = {};
     // By output slot: the input components the slot's value reads, one bit each at register * 4 + component. An input that

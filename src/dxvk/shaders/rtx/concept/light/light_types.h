@@ -48,6 +48,9 @@ static const uint lightFlagGoboDecodeSrgb = 1u << 9;
 static const uint lightIndirectRadianceScaleShift = 10;
 static const uint lightIndirectRadianceScaleMask = 0xFFFF;
 
+// Marks a sphere light that gives no light to points inside it.
+static const uint lightFlagDarkInside = 1u << 26;
+
 static const uint lightGoboWrapClamp = 0;
 static const uint lightGoboWrapRepeat = 1;
 static const uint lightGoboWrapMirror = 2;

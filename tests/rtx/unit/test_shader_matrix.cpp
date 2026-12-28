@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 #include <limits>
 #include <cstddef>
@@ -615,6 +616,29 @@ namespace {
     require(registers[3].x == 0.8f && registers[4].x == 1.f, "A register that does not follow the camera was rewritten.");
   }
 
+  // A register the shader does not read holds what the draw before left there, which may follow the camera.
+  void testEyeRegistersLeaveUnreadOnesAlone() {
+    using namespace dxvk;
+    constexpr uint32_t kCount = 8;
+    const std::array<uint64_t, 4> unread = { uint64_t(1) << 5, 0, 0, 0 };
+    const Vector3 plant(803.1f, 40.2f, -590.7f);
+    ShaderEyeRegisters eyes;
+    for (uint32_t frame = 0; frame < 6; ++frame) {
+      const Vector3 eye(812.25f + 0.37f * frame, 41.5f, -603.75f - 0.29f * frame);
+      const Vector3 offset = plant - eye;
+      Vector4 registers[kCount] = {};
+      registers[2] = Vector4(offset.x, offset.y, offset.z, 1.f);
+      registers[5] = registers[2];
+      std::vector<std::pair<uint32_t, Vector4>> rewritten;
+      eyes.stabilize(7, 42, eye, registers, kCount, &rewritten, unread);
+      if (frame > 1) {
+        require(rewritten.size() == 1 && rewritten[0].first == 2, "The list of rewritten registers is not the one register the shader reads.");
+        require(registers[5].x == offset.x, "A register the shader does not read was rewritten.");
+      }
+      eyes.finishFrame();
+    }
+  }
+
   // Copies drawn in a changing order keep their identities, since each is matched to its sample by place.
   void testEyeRegistersCopiesInAnyOrder() {
     using namespace dxvk;
@@ -943,6 +967,31 @@ namespace {
     require(hill.maxPos.y > sheet.minPos.y && rests(sheet, { &hill }) == false, "rests: a sheet that floats over the foot of a hill");
     require(rests(sheet, {}) == false, "rests: no ground at all");
     require(!rests(GroundCover(), { &lot }).has_value(), "rests: nothing measured");
+  }
+
+  // A shape is a closed object once it faced both ways at several places in a row.
+  void testClosedShapes() {
+    using namespace dxvk;
+    GroundFacing person;
+    person.area = 10.0;
+    person.upArea = 4.0;
+    person.downArea = 3.0;
+    person.triangles = 100;
+    GroundFacing tile = person;
+    tile.upArea = 9.0;
+    tile.downArea = 0.0;
+    ClosedShapes shapes;
+    require(!shapes.contains(0) && !shapes.contains(7), "closed shapes: nothing measured");
+    for (uint32_t place = 0; place < ClosedShapes::kPlaces; ++place) {
+      require(!shapes.contains(7), "closed shapes: known too early");
+      shapes.note(7, person);
+      shapes.note(0, person);
+      shapes.note(8, GroundFacing());
+    }
+    require(shapes.contains(7), "closed shapes: a person");
+    require(!shapes.contains(0) && !shapes.contains(8), "closed shapes: an unknown shape, or one without triangles");
+    shapes.note(7, tile);
+    require(!shapes.contains(7), "closed shapes: ground in the same range starts anew");
   }
 
   // The measured sun's direction becomes NUMOS's sun angles in its Y-up frame, for Y-up and Z-up engines and with the
@@ -2005,6 +2054,33 @@ namespace {
     Matrix4 flat = rigid;
     flat[2] = Vector4(0.f);
     require(!isRigidPlacement(flat), "A flat transform is not rigid.");
+
+    // Three registers with the rows of a bone say where it takes the origin.
+    const auto boneRows = [](const Matrix4& bone) {
+      std::array<Vector4, 3> rows;
+      for (uint32_t row = 0; row < 3; ++row) {
+        rows[row] = Vector4(bone[0][row], bone[1][row], bone[2][row], bone[3][row]);
+      }
+      return rows;
+    };
+    const std::optional<Vector3> bonePlace = shaderBonePlace(boneRows(rigid).data());
+    require(bonePlace.has_value() && *bonePlace == Vector3(812.f, 31.f, 1040.f), "The place of a bone was not read from its rows.");
+    require(!shaderBonePlace(boneRows(sheared).data()).has_value(), "A sheared bone has a place.");
+    require(!shaderBonePlace(boneRows(Matrix4()).data()).has_value(), "A bone that moves nothing has a place.");
+    const Vector4 empty[3] = {};
+    require(!shaderBonePlace(empty).has_value(), "Registers without a bone have a place.");
+    // A mirrored or evenly scaled bone still has a place. A bone scaled to nothing, as for a hidden limb, has none.
+    Matrix4 mirrored = rigid;
+    mirrored[0] = mirrored[0] * -1.f;
+    require(shaderBonePlace(boneRows(mirrored).data()) == bonePlace, "A mirrored bone has no place.");
+    Matrix4 larger = rigid;
+    Matrix4 hidden = rigid;
+    for (uint32_t axis = 0; axis < 3; ++axis) {
+      larger[axis] = larger[axis] * 1.2f;
+      hidden[axis] = Vector4(0.f);
+    }
+    require(shaderBonePlace(boneRows(larger).data()) == bonePlace, "An evenly scaled bone has no place.");
+    require(!shaderBonePlace(boneRows(hidden).data()).has_value(), "A bone scaled to nothing has a place.");
   }
 
   void testFrameCameras() {
@@ -2773,10 +2849,12 @@ int main() {
     testRelativeClipResidual();
     testUnprojectedCapture();
     testEyeRegistersStableIdentity();
+    testEyeRegistersLeaveUnreadOnesAlone();
     testEyeRegistersCopiesInAnyOrder();
     testCaptureCheck();
     testHiddenTag();
     testGroundFacing();
+    testClosedShapes();
     testGroundSkirts();
     testGroundBeforeAnswer();
     testGroundMeasurement();

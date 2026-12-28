@@ -46,6 +46,12 @@ namespace dxvk {
                     "the camera.", args.minValue = 0.0f, args.maxValue = 500000.0f);
     RTX_OPTION_ARGS("rtx.rasterParticles", float, rainOpacity, 0.3f,
                     "Opacity of a rain streak at its centre.", args.minValue = 0.0f, args.maxValue = 1.0f);
+    RTX_OPTION_ARGS("rtx.rasterParticles", float, rainDropSize, 0.012f,
+                    "Width of a rain streak, in metres. Thinner streaks make finer rain.",
+                    args.minValue = 0.001f, args.maxValue = 0.1f);
+    RTX_OPTION("rtx.rasterParticles", bool, rainSeesFog, false,
+               "Rain drops show the sky through the fog behind them. In rain that fog is most of what the sky shows, and without it "
+               "drops take the light of the clear sky or the clouds above the fog. Costs three short fog evaluations per drop.");
     RTX_OPTION_ARGS("rtx.rasterParticles", float, rainSpeed, 9.0f,
                     "Fall speed of rain drops, in metres per second.", args.minValue = 0.0f, args.maxValue = 50.0f);
     RTX_OPTION_ARGS("rtx.rasterParticles", float, rainStreakSeconds, 0.025f,
@@ -53,9 +59,27 @@ namespace dxvk {
                     args.minValue = 0.0f, args.maxValue = 0.5f);
     RTX_OPTION_ARGS("rtx.rasterParticles", float, snowSpawnRate, 4000.0f,
                     "Snow flakes spawned per second at a snow amount of 1, in a volume of 24 x 24 x 12 metres around "
-                    "the camera.", args.minValue = 0.0f, args.maxValue = 500000.0f);
+                    "the camera. Not used while the game describes its own snowfall (__precip.snow).", args.minValue = 0.0f, args.maxValue = 500000.0f);
     RTX_OPTION_ARGS("rtx.rasterParticles", float, snowOpacity, 0.9f,
                     "Opacity of a snow flake at its centre.", args.minValue = 0.0f, args.maxValue = 1.0f);
+    RTX_OPTION("rtx.rasterParticles", bool, snowClumps, false,
+               "Draws every snow flake as a small clump with a shape of its own that turns as it falls, instead of a soft round dot. "
+               "On average each covers as much. The snowfall a game describes itself (__precip.snow) always looks like that where it "
+               "has no picture.");
+    RTX_OPTION_ARGS("rtx.rasterParticles", float, gameSnowDensity, 1.0f,
+                    "Multiplies the number of snow flakes of a game that describes its own snowfall (__precip.snow).",
+                    args.minValue = 0.0f, args.maxValue = 4.0f);
+    RTX_OPTION_ARGS("rtx.rasterParticles", float, gameSnowSize, 1.0f,
+                    "Multiplies the size of the snow flakes of a game that describes its own snowfall (__precip.snow).",
+                    args.minValue = 0.1f, args.maxValue = 4.0f);
+    RTX_OPTION_ARGS("rtx.rasterParticles", float, gameSnowSizeSpread, 0.0f,
+                    "How far the sizes of those flakes lie apart. 0: nearly one size. 1: most are a third as wide, a few twice "
+                    "as wide.", args.minValue = 0.0f, args.maxValue = 2.0f);
+    RTX_OPTION_ARGS("rtx.rasterParticles", float, gameSnowReach, 1.0f,
+                    "Multiplies how far around the camera that snowfall reaches. The flakes per cubic metre stay, so their number "
+                    "grows with its third power, up to 32768.", args.minValue = 0.25f, args.maxValue = 4.0f);
+    RTX_OPTION_ARGS("rtx.rasterParticles", float, gameSnowBrightness, 1.0f,
+                    "Multiplies the light those flakes reflect.", args.minValue = 0.0f, args.maxValue = 8.0f);
     RTX_OPTION("rtx.rasterParticles", bool, shelter, true,
                "Precipitation stops under roofs and other cover: a spawn with geometry above it is dropped, and a drop "
                "dies where its path meets the scene. Costs up to two rays per spawn.");
@@ -76,6 +100,11 @@ namespace dxvk {
     RTX_OPTION_ARGS("rtx.rasterParticles", float, minWidthPixels, 1.5f,
                     "Particles narrower than this many output pixels are widened and faded in proportion, so distant "
                     "ones do not flicker.", args.minValue = 0.0f, args.maxValue = 8.0f);
+    RTX_OPTION("rtx.rasterParticles", bool, hostPictureBlend, false,
+               "Lays the smoke, dust and steam a host or a game draws over the picture as most older games do: on the picture's gamma "
+               "scale, not as light. Blended as light, thin smoke shows several times too strong in front of something dark, "
+               "faint additive effects and dark smoke too weak. While there are such particles, it costs one pass over "
+               "the screen and an image of the output's size.");
     RTX_OPTION("rtx.rasterParticles", bool, hideAtViewModel, true,
                "Hides particles at pixels covered by the view model (first-person hands and weapon), whose depth does "
                "not match the world camera's.");
@@ -186,6 +215,35 @@ namespace dxvk {
       float softDistance = 0.0f;
       // Share of the frame behind the particle it shows as refracted light: water drops refract, flakes do not.
       float backgroundLight = 0.0f;
+      // RASTER_PARTICLES_FLAG_WRAP: how many particles the volume holds, instead of a spawn rate and a lifetime.
+      uint32_t population = 0;
+      // The ellipses its particles go round: smallest and largest radius in metres, radians per second, height over width.
+      Vector4 swirl { 0.0f };
+      // The distance over which they fade out at the volume's faces.
+      float faceFadeMeters = 0.0f;
+      // How far the sizes of its particles lie apart (gameSnowSizeSpread).
+      float sizeSpread = 0.0f;
+      // RASTER_PARTICLES_FLAG_PICTURE: the picture's columns and rows.
+      uint32_t pictureColumns = 1;
+      uint32_t pictureRows = 1;
+    };
+
+    // The snowfall as the game itself has it (__precip.snow, __precip.snowSwirl, __precip.snowPicture).
+    struct GameSnow {
+      // Flakes in a cubic metre of air, and the billboard's width.
+      float density = 0.0f;
+      float widthMeters = 0.0f;
+      // Metres per second, down.
+      float fallSpeed = 0.0f;
+      // The edge of the cube around the camera they fall in.
+      float boxMeters = 0.0f;
+      float swirlMinMeters = 0.0f;
+      float swirlMaxMeters = 0.0f;
+      float swirlDegreesPerSecond = 0.0f;
+      // A texture's hash, 0 without one.
+      uint64_t picture = 0;
+      uint32_t pictureColumns = 1;
+      uint32_t pictureRows = 1;
     };
 
     struct Emitter {
@@ -200,6 +258,12 @@ namespace dxvk {
       uint32_t capacity = 0;
       // The counter slot, kept for the emitter's life. UINT32_MAX until it has one.
       uint32_t slot = UINT32_MAX;
+      // RASTER_PARTICLES_FLAG_WRAP: the particles its slice holds as far as the CPU knows, and the frames since it last
+      // spawned, after which the count read back stands for it.
+      uint32_t population = 0;
+      uint32_t quietFrames = 0;
+      // How far its particles have gone round their ellipses, 0 to 2 pi.
+      float swirlAngle = 0.0f;
     };
 
     // First-fit ranges of [0, size).
@@ -254,11 +318,18 @@ namespace dxvk {
 
     // Draws the frame's host batches and the game's own particle draws.
     void drawBatches(RtxContext& ctx, DxvkContextState& contextState, const Resources::RaytracingOutput& rtOutput);
+    // The layer host batches are collected in with rtx.rasterParticles.hostPictureBlend.
+    void prepareHostLayer(RtxContext& ctx, const VkExtent3D& extent);
     // Returns world units per unit of the PSR surface distance in AtmosphereForeground.w, or 0 when it is not known.
     static float psrDistanceScale(const Resources::RaytracingOutput& rtOutput, bool skyActive, float skyUnitsPerKm);
 
     void updatePrecipitation(RtxContext& ctx, float& rain, float& snow, Vector3& windMeters, float& scale, float& timeScale);
     void syncPrecipitationEmitter(uint64_t id, bool snow, float amount, const Vector3& windMeters);
+    // Returns whether the game describes its own snowfall.
+    static bool readGameSnow(GameSnow& snow);
+    void describeGameSnow(const GameSnow& snow, const Vector3& up, const Vector3& windMeters, EmitterDesc& d);
+    // Looks up the snow's picture and keeps it resident. Without it, or until it is loaded, flakes have a drawn shape.
+    void findSnowPicture(RtxContext& ctx, uint64_t hash);
     Emitter* findEmitter(uint64_t id);
     void releaseSlice(Emitter& emitter);
     void createBuffers(RtxContext& ctx, uint32_t budget);
@@ -274,6 +345,7 @@ namespace dxvk {
     uint32_t m_frame = 0;
     float m_time = 0.0f;
     bool m_hasCamera = false;
+    TextureRef m_snowPicture;
     Vector3 m_lastCamera { 0.0f };
     Statistics m_statistics;
 
@@ -287,6 +359,7 @@ namespace dxvk {
     Rc<DxvkBuffer> m_hostVertices;
     Rc<DxvkBuffer> m_hostBatchTable;
     Rc<DxvkBuffer> m_hostLight;
+    Resources::Resource m_hostLayer;
     HostStatistics m_hostStatistics;
 
     std::vector<frontend::RasterParticleDraw> m_taggedDraws;

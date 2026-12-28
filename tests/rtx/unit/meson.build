@@ -208,6 +208,10 @@ exe = executable('test_pending_slot_queues',  files('test_pending_slot_queues.cp
 test('test_pending_slot_queues', exe, env: test_env)
 tests += exe
 
+exe = executable('test_vertex_welder',  files('test_vertex_welder.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_vertex_welder', exe, env: test_env)
+tests += exe
+
 exe = executable('test_memory_block_reuse',  files('test_memory_block_reuse.cpp'), include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_memory_block_reuse', exe, env: test_env)
 tests += exe
@@ -248,6 +252,10 @@ tests += exe
 
 exe = executable('test_color_grade',  files('test_color_grade.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_color_grade', exe, env: test_env)
+tests += exe
+
+exe = executable('test_highlight_roll_off',  files('test_highlight_roll_off.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_highlight_roll_off', exe, env: test_env)
 tests += exe
 
 exe = executable('test_decal_rank',  files('test_decal_rank.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
@@ -439,6 +447,11 @@ exe = executable('test_tagged_particles', files('test_tagged_particles.cpp'), de
 test('test_tagged_particles', exe, env: test_env)
 tests += exe
 
+# The distance of a pixel's see-through layers in fog (self-contained).
+exe = executable('test_layer_distance',  files('test_layer_distance.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_layer_distance', exe, env: test_env)
+tests += exe
+
 # The raster particles' scene test helpers: the jittered render-pixel mapping and the silhouette sharpening (self-contained).
 exe = executable('test_raster_particle_edge',  files('test_raster_particle_edge.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_raster_particle_edge', exe, env: test_env)
@@ -489,6 +502,11 @@ exe = executable('test_specular_occlusion', files('test_specular_occlusion.cpp')
 test('test_specular_occlusion', exe, env: test_env)
 tests += exe
 
+exe = executable('test_translucent_animated_normal', files('test_translucent_animated_normal.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_translucent_animated_normal', exe, env: test_env)
+tests += exe
+
 exe = executable('test_wind_deform', files('test_wind_deform.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_wind_deform', exe, env: test_env)
@@ -537,6 +555,11 @@ tests += exe
 exe = executable('test_hex_tiling', files('test_hex_tiling.cpp'),
   include_directories : test_include_path, dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_hex_tiling', exe, env: test_env)
+tests += exe
+
+exe = executable('test_room_light', files('test_room_light.cpp'),
+  include_directories : [ test_include_path, remix_api_include_path ], dependencies : [ d3d9_dep, test_unit_deps ], link_with: [ d3d9_dll, dxvk_lib ], win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_room_light', exe, env: test_env)
 tests += exe
 
 exe = executable('test_indirect_split', files('test_indirect_split.cpp'),

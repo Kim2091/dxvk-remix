@@ -32,7 +32,6 @@
 #include <iomanip>
 #include <optional>
 #include <filesystem>
-#include <nvapi.h>
 #include <InterMd.ttf.h>
 #include <InterBd.ttf.h>
 #include <RobotoMonoRg.ttf.h>
@@ -291,6 +290,7 @@ namespace dxvk {
     {"hextilingtextures", "Hide Texture Repetition (optional)", &RtxOptions::hexTilingTexturesObject()},
     {"highlighthostiletextures", "Lens Highlight Texture (optional)", &RtxOptions::highlightHostileTexturesObject()},
     {"heatsourcetextures", "Heat Source Texture (optional)", &RtxOptions::heatSourceTexturesObject()},
+    {"viewerlittextures", "Lit From the Viewer's Side (optional)", &RtxOptions::viewerLitTexturesObject()},
     {"beamtextures", "Beam Texture (optional)", &RtxOptions::beamTexturesObject()},
     {"lightconvertertextures", "Add Light to Textures (optional)", &RtxOptions::lightConverterObject()},
     {"decaltextures", "Decal Texture (optional)", &RtxOptions::decalTexturesObject()},
@@ -3638,6 +3638,11 @@ namespace dxvk {
     RemixGui::Checkbox("  Reload on any usd file change", &UsdMod::watchDependenciesObject());
     ImGui::EndDisabled();
 
+    RemixGui::Checkbox("Read meshes when they are first drawn (from the next reload or start)", &UsdMod::loadMeshesOnDemandObject());
+    ImGui::BeginDisabled(!UsdMod::loadMeshesOnDemand());
+    RemixGui::DragFloat("Show the game's mesh after (seconds)", &UsdMod::loadMeshesOnDemandTimeLimitObject(), 0.1f, 0.f, 60.f, "%.1f");
+    ImGui::EndDisabled();
+
     if (!states.empty() && RemixGui::CollapsingHeader("Mod Conflicts", collapsingHeaderClosedFlags)) {
       ImGui::Indent();
       showModConflicts(replacer->getModConflictReport());
@@ -5407,9 +5412,6 @@ namespace dxvk {
         ImGui::Unindent();
       }
 
-      const VkPhysicalDeviceProperties& props = m_device->adapter()->deviceProperties();
-      const NV_GPU_ARCHITECTURE_ID archId = RtxOptions::getNvidiaArch();
-
       // Shader Execution Reordering
       if (RtxOptions::isShaderExecutionReorderingSupported()) {
         if (RemixGui::CollapsingHeader("Shader Execution Reordering", collapsingHeaderClosedFlags)) {
@@ -5540,6 +5542,8 @@ namespace dxvk {
       common->metaDustParticles().showImguiSettings();
 
       common->metaRasterParticles().showImguiSettings();
+
+      common->metaAirShadow().showImguiSettings();
 
       ImGui::Unindent();
     }
@@ -5721,6 +5725,7 @@ namespace dxvk {
       RemixGui::Checkbox("Enable Triangle Culling (Globally)", &RtxOptions::enableCullingObject());
       RemixGui::Checkbox("Enable Triangle Culling (Alpha Blended Objects)", &RtxOptions::enableCullingOfBlendedObjectsObject());
       RemixGui::Checkbox("Enable Triangle Culling (Override Secondary Rays)", &RtxOptions::enableCullingInSecondaryRaysObject());
+      RemixGui::DragFloat("No Shadows From Sheets Seen Through, Up To", &RtxOptions::culledSheetShadowDistanceObject(), 0.05f, 0.0f, 100.0f, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
       RemixGui::Separator();
       RemixGui::DragInt("Min Prims in Dynamic BLAS", &RtxOptions::minPrimsInDynamicBLASObject(), 1.f, 100, 0);
       RemixGui::DragInt("Max Prims in Merged BLAS", &RtxOptions::maxPrimsInMergedBLASObject(), 1.f, 100, 0);
@@ -5790,6 +5795,7 @@ namespace dxvk {
       ImGui::TextWrapped("This applies to textures imported after the change.");
       RemixGui::Checkbox("Device-Local Static Meshes, No Second Copy (new meshes)", &RtxOptions::HostImport::deviceLocalStaticMeshesObject());
       RemixGui::Checkbox("Refresh Meshes in Their Own Buffers", &RtxOptions::HostImport::refreshGeometryInPlaceObject());
+      RemixGui::Checkbox("Copy Only the New Colors of Meshes That Did Not Move", &RtxOptions::HostImport::keepBlasOnContentRefreshObject());
       RemixGui::Checkbox("Trees Sway in the Wind (when the game sends wind)", &RtxOptions::WindDeform::enableObject());
       ImGui::BeginDisabled(!RtxOptions::WindDeform::enable());
       ImGui::Indent();
@@ -6081,6 +6087,20 @@ namespace dxvk {
       ImGui::Unindent();
     }
 
+    if (RemixGui::CollapsingHeader("Room Light", collapsingHeaderClosedFlags)) {
+      ImGui::Indent();
+      ImGui::TextWrapped("The light without a source that a game gives its rooms. It arrives over indirect rays, only as far as they see free space, so corners stay dark. The host sets the colours.");
+      RemixGui::DragFloat("Strength (0 = off)", &RtxOptions::RoomLight::strengthObject(), 0.01f, 0.0f, 10.0f);
+      RemixGui::DragFloat("Reach (world units, 0 = 1.5 metres)", &RtxOptions::RoomLight::reachObject(), 1.0f, 0.0f, 10000.0f);
+      RemixGui::DragFloat3("Light From +X", &RtxOptions::RoomLight::posXObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -X", &RtxOptions::RoomLight::negXObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From +Y", &RtxOptions::RoomLight::posYObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -Y", &RtxOptions::RoomLight::negYObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From +Z", &RtxOptions::RoomLight::posZObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      RemixGui::DragFloat3("Light From -Z", &RtxOptions::RoomLight::negZObject(), 0.001f, 0.0f, 100.0f, "%.4f", sliderFlags);
+      ImGui::Unindent();
+    }
+
     // After Mochabeanproto/dxvk-remix legacyrt ef6f42f, used with permission.
     if (RemixGui::CollapsingHeader("Underwater", collapsingHeaderClosedFlags)) {
       ImGui::Indent();
@@ -6154,6 +6174,7 @@ namespace dxvk {
 
       ImGui::Indent();
 
+      RemixGui::InputInt("Frames to Keep Still Objects", &RtxOptions::AntiCulling::Object::framesToKeepStillObjectsObject(), 1, 1, 0);
       RemixGui::Checkbox("Keep Anti-Culling With Free Camera", &RtxOptions::AntiCulling::enableWithFreeCameraObject());
       if (RtCamera::isFreeCameraEnabled() && !RtxOptions::AntiCulling::enableWithFreeCamera()) {
         ImGui::TextUnformatted("Off while the free camera is on.");

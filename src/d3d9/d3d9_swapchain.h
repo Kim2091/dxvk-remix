@@ -109,6 +109,9 @@ namespace dxvk {
 
     const D3DPRESENT_PARAMETERS* GetPresentParams() const { return &m_presentParams; }
 
+    // Whether the back buffers are float images for HDR10 output.
+    bool HasHdrBackBuffer() const { return m_hdrBackBuffer; }
+
     float GetWidthScale() const { return m_widthScale; }
     float GetHeightScale() const { return m_heightScale; }
 
