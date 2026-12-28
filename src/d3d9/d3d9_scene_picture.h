@@ -57,7 +57,7 @@ namespace dxvk {
     }
 
     bool isEarlyPass(uint64_t pass) const {
-      return m_earlyPasses.count(pass) != 0 || isLivePass(pass);
+      return m_earlyPasses.count(pass) != 0 || isLivePass(pass) || (pass != 0 && awaitsObject());
     }
 
     // The game draws a pass that brings no image in, since the scene goes on after it.
@@ -280,6 +280,12 @@ namespace dxvk {
     // The pass that makes the picture behind an object that the game draws over its live scene.
     bool isLivePass(uint64_t pass) const {
       return m_followLive && pass != 0 && pass == m_livePass && m_liveFrames >= kLiveFrames;
+    }
+
+    // The live picture is back and the object over it is still to come. Until then every pass that reads the scene works
+    // on the picture behind the object, as one that copies it again after a blur.
+    bool awaitsObject() const {
+      return m_broughtBack && !m_objectDrawn;
     }
 
     uint64_t m_scene = 0;

@@ -170,6 +170,53 @@ namespace {
     require(!picture.isEarlyPass(kPass), "the option off ends that at once");
   }
 
+  // One frame of a game that blurs its live scene before it takes the picture for behind the object. The blur starts with
+  // a pass that reads the scene and ends with one that covers it, and the pass that takes the picture reads it again.
+  bool playBlurredObjectFrame(ScenePicture& picture) {
+    constexpr uint64_t kBlurPass = kPass + 1;
+    picture.sceneDrawn(kScene);
+    bool injected = false;
+    const auto read = [&](uint64_t pass) {
+      if (injected) {
+        return;
+      }
+      if (picture.isEarlyPass(pass)) {
+        picture.passedEarly(pass);
+      } else {
+        picture.injected(pass);
+        injected = true;
+      }
+    };
+    read(kBlurPass);
+    picture.covered(kScene);
+    read(kPass);
+    picture.cleared(kScene);
+    picture.covered(kScene);
+    if (picture.overSavedPicture()) {
+      picture.objectDrawnOverPicture(kScene);
+      picture.endFrame();
+      return false;
+    }
+    const bool inScene = !injected && picture.objectsInScene();
+    if (!injected) {
+      picture.sceneDrawn(kScene);
+      require(!picture.isEarlyPass(kPass), "with the object drawn, a pass that reads the scene brings the image in");
+    }
+    picture.endFrame();
+    return inScene;
+  }
+
+  void testObjectOverBlurredPicture() {
+    ScenePicture picture;
+    picture.followLivePictures(true);
+    playFrame(picture);
+    require(!playBlurredObjectFrame(picture), "one frame can be a menu that opens");
+    require(!playBlurredObjectFrame(picture), "the second frame in a row shows a live picture");
+    for (uint32_t frame = 0; frame < 6; ++frame) {
+      require(playBlurredObjectFrame(picture), "from then on the object is in the scene in every frame");
+    }
+  }
+
   void testObjectParts() {
     ScenePicture picture;
     require(!picture.isNewObjectPart(7), "without an object nothing is a part of one");
@@ -334,6 +381,7 @@ int main() {
     testMenuStays();
     testEarlyPass();
     testObjectOverLivePicture();
+    testObjectOverBlurredPicture();
     testObjectParts();
     testPictureWithoutObject();
     testOffsetPicture();

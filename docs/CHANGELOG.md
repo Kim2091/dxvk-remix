@@ -30,6 +30,10 @@ Entry format:
 
 ## 2026-12-28
 
+### Objects over a blurred live picture no longer flicker
+With `rtx.worldSpaceCapture.objectsOverLivePicture`, a game that blurs the scene before it shows it behind an object read the scene in two passes. The second one brought the ray traced image in before the object was drawn, so the object was found and lost again every third frame, and the picture behind it changed between blurred and sharp. All passes between the picture and the object now wait for the object.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### The world stays when a game draws its interface first
 Some games and mods draw the screen of a device the player holds into a texture of the screen's size and the world after it. With `rtx.worldSpaceCapture.gameScreenEffects` that interface ended the scene before anything was in it, and a copy of it counted as a saved picture of the world. The world was then missing in part or drawn by the game itself, without ray tracing. Interface that goes into a texture before the frame's first scene draw now ends nothing.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
