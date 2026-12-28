@@ -6916,6 +6916,10 @@ namespace dxvk {
 
     // What the game draws over a picture it saved of its scene, as behind a menu, is no part of the ray traced scene.
     if (WorldSpaceCapture::gameScreenEffects() && drawsOverSavedPicture(drawContext)) {
+      // An effect that writes its result back over the scene looks the same, and a pass that marks an object can follow it.
+      if (m_rtxInjectTriggered) {
+        noteSecondDrawings(drawContext);
+      }
       m_reportExit = ReportExit::SavedPicture;
       flags = PrepareDrawFlag::PreserveDrawCallAndItsState;
       return false;

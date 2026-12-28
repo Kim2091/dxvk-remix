@@ -30,6 +30,10 @@ Entry format:
 
 ## 2026-12-28
 
+### Marked objects keep their outline behind an effect that writes over the scene
+Some mods write a bloom straight back into the scene's picture. With `rtx.worldSpaceCapture.gameScreenEffects` that counted as a saved picture, and the passes after it were no longer checked for the second drawing of a marked object, so its coloured outline was missing. They are checked now.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### Objects over a live picture no longer flicker
 With `rtx.worldSpaceCapture.objectsOverLivePicture`, a game that blurs the scene before it shows it behind an object read the scene in two passes, and the interface for the object's own screen was drawn between the picture and the object. Either brought the ray traced image in before the object was drawn, so the object was found and lost again every third frame, and the picture behind it changed between blurred and sharp. Both now wait for the object.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

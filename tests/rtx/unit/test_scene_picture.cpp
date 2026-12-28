@@ -289,7 +289,8 @@ namespace {
   }
 
   // A frame that draws parts 1 to 3 into kOther, then parts firstInScene to 6 into the scene, and reads kOther at the end.
-  bool playMarkedFrame(ScenePicture& picture, uint64_t firstInScene) {
+  // With effect, a pass writes its result back over the scene before that.
+  bool playMarkedFrame(ScenePicture& picture, uint64_t firstInScene, bool effect = false) {
     for (uint64_t part = 1; part <= 3; ++part) {
       drawPart(picture, kOther, part);
       // The game lays the depth down first.
@@ -302,6 +303,10 @@ namespace {
     }
     require(!picture.readAfterScene(kOther), "a pass before the image is in says nothing");
     picture.injected(kPass);
+    if (effect) {
+      picture.covered(kScene);
+      require(picture.overSavedPicture(), "the effect's result counts as a picture the game made from its scene");
+    }
     const bool found = picture.readAfterScene(kOther);
     picture.readAfterScene(kOther);
     require(!picture.readAfterScene(kScene), "the scene's picture is no second drawing of itself");
@@ -323,6 +328,9 @@ namespace {
     playFrame(picture);
     require(!playMarkedFrame(picture, 3), "a target whose objects are mostly missing in the scene is no second drawing");
     require(!picture.holdsSecondDrawing(kOther), "so it stays a part of the scene");
+    playFrame(picture);
+    require(playMarkedFrame(picture, 1, true), "an effect that goes back over the scene hides no marked object");
+    require(!playMarkedFrame(picture, 1, true) && picture.holdsSecondDrawing(kOther), "and the object stays marked behind it");
   }
 
   void testSecondDrawingOfEverything() {
