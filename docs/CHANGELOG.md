@@ -30,6 +30,10 @@ Entry format:
 
 ## 2026-12-27
 
+### Faint glows stay faint
+Games add glows to a finished, gamma encoded picture, where an opacity of 10 % is hardly visible. The renderer adds light, so the same opacity looked about a third as bright as a solid layer, and the soft glow around a muzzle flash turned into a bright disc. The opacity of such layers can now fade as it does in the game's picture.
+- Options: added `rtx.hostCalibration.emissiveBlendsFadeInGamma` (default off).
+
 ### Distant ground shows the game's grain
 Games draw distant land as one picture per block and multiply it by a small repeating grain texture. World-space capture showed the picture alone, so the land looked smooth and blurry. The shader layers now also handle one texture times a detail texture that repeats more often, without the automatic camera. They follow coordinates that the pixel shader scales itself, and leave out a texture that the draw's constants hide. It is preset-independent, because it shows what the game shows.
 - Options: added `rtx.worldSpaceCapture.layersFromDetailTextures` (default off).

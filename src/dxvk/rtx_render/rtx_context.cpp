@@ -2205,6 +2205,8 @@ namespace dxvk {
       RtxOptions::emissiveIntensity() * HostCalibration::emissiveScale();
     constants.emissiveBlendMostStrength =
       std::max(HostCalibration::emissiveBlendStrongDisplayLevel() / std::max(HostCalibration::emissiveBlendDisplayLevel(), 1e-4f), 1.0f);
+    // The game's picture is gamma encoded with 2.2, and the shader has the opacity in the emission once.
+    constants.emissiveBlendFadePower = HostCalibration::emissiveBlendsFadeInGamma() ? 1.2f : 0.0f;
     if (HostCalibration::exposureRelativeEmissiveBlends()) {
       const float exposure = PreExposure::trackedExposure();
       if (std::isfinite(exposure) && exposure > 0.0f) {

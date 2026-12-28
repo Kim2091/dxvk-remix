@@ -697,6 +697,9 @@ struct RaytraceArgs {
   // intensity is brighter by the ratio, at most by emissiveBlendMostStrength. 0 = off.
   float emissiveBlendWhiteIntensity;
   float emissiveBlendMostStrength;
+  // rtx.hostCalibration.emissiveBlendsFadeInGamma: with emissiveBlendsKeepShading, the opacity of a blended emitter is
+  // raised to one plus this power, so it fades like a layer added to a gamma encoded picture. 0 = off.
+  float emissiveBlendFadePower;
 
   // rtx.culledSheetShadowDistance: a one-sided sheet that the camera looks through casts no shadow on a surface it sees at
   // most this far behind the sheet (traceVisibilityRay). 0 = off.

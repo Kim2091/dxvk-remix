@@ -167,6 +167,9 @@ namespace dxvk {
     RemixGui::Checkbox("Effects keep their shading", &HostCalibration::emissiveBlendsKeepShadingObject());
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendsKeepShading: the level above is that of a white, opaque "
                                   "part of an effect, and fainter parts stay below it, instead of all being cut off at it.");
+    RemixGui::Checkbox("Faint effects stay faint", &HostCalibration::emissiveBlendsFadeInGammaObject());
+    RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendsFadeInGamma: see-through parts of an effect that adds "
+                                  "light are as faint as in the game's own picture. Needs \"Effects keep their shading\".");
     RemixGui::Checkbox("Effects are as bright by day", &HostCalibration::emissiveBlendsFollowExposureObject());
     RemixGui::SetTooltipToLastRow("rtx.hostCalibration.emissiveBlendsFollowExposure: in daylight such effects are brightened "
                                   "to the level above, so a fire looks the same by day as at night. Needs the option above.");

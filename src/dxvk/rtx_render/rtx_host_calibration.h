@@ -47,6 +47,10 @@ namespace dxvk {
                "part of a blended emitter, and its darker and fainter parts stay below it in proportion. Without it every "
                "part that would be brighter than that level is cut off there, so in a dark place a faint beam of light or a "
                "glow turns into a flat patch.");
+    RTX_OPTION("rtx.hostCalibration", bool, emissiveBlendsFadeInGamma, false,
+               "With emissiveBlendsKeepShading: a see-through part of an effect that adds light is as faint as in a game that "
+               "adds it to its finished, gamma encoded picture. Without it an effect with an opacity of 10 % looks about a "
+               "third as bright as a solid one, so the soft glow around a muzzle flash or a lamp turns into a bright disc.");
     RTX_OPTION("rtx.hostCalibration", bool, emissiveBlendsFollowExposure, false,
                "With emissiveBlendsKeepShading: blended emitters are also brightened to emissiveBlendDisplayLevel where the "
                "exposure is low, so a fire looks the same in daylight as at night, as a game draws it over its finished "
