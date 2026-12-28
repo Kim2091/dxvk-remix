@@ -298,6 +298,33 @@ namespace {
     picture.endFrame();
     require(!picture.holdsSecondDrawing(kOther), "nor in the frame after");
   }
+
+  // A device's screen is drawn into a texture of the screen's size and copied to another one, then comes a live scene.
+  void testInterfaceBeforeScene() {
+    ScenePicture picture;
+    playFrame(picture);
+    for (uint32_t frame = 0; frame < 3; ++frame) {
+      require(picture.interfaceBeforeScene(kOther), "interface before the scene does not end it");
+      require(picture.interfaceCopied(kOther, kSaved), "a copy of interface is interface");
+      require(picture.interfaceCopied(kSaved, kScreen), "and so is a copy of that");
+      require(picture.holdsInterface(kOther) && picture.holdsInterface(kSaved), "both textures hold interface");
+      require(!picture.holdsInterface(kScene), "the picture of the scene does not");
+      require(!picture.overSavedPicture(), "it is no saved picture of the scene");
+      picture.sceneDrawn(kScene);
+      require(!picture.interfaceBeforeScene(kOther), "interface after the scene ends it, whatever its target");
+      require(!picture.interfaceCopied(kScene, kSaved), "a copy of the scene is no interface");
+      picture.injected(0);
+      picture.endFrame();
+    }
+    require(!picture.interfaceCopied(kOther, kSaved), "each frame starts without interface");
+
+    require(!picture.interfaceBeforeScene(kScene), "what goes into the known picture of the scene still ends it");
+    picture.interfaceBeforeScene(kOther);
+    picture.interfaceCopied(kOther, kSaved);
+    picture.covered(kScene);
+    require(picture.overSavedPicture(), "a menu that then shows a saved picture is still told");
+    require(!picture.interfaceBeforeScene(kOther), "and nothing before a scene is looked for over it");
+  }
 }
 
 int main() {
@@ -313,6 +340,7 @@ int main() {
     testSecondDrawing();
     testSecondDrawingOfEverything();
     testSceneMovesIntoMarkedTarget();
+    testInterfaceBeforeScene();
   } catch (const std::exception& e) {
     std::cerr << "FAILED: " << e.what() << std::endl;
     return 1;

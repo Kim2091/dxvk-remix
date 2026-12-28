@@ -4084,6 +4084,8 @@ namespace dxvk {
     bool drawsOverSavedPicture(const DrawContext& drawContext);
     // True for a full-screen pass that replaces the whole target with a picture the game rendered.
     bool isPictureCopy(const DrawContext& drawContext) const;
+    // Returns true when every render target the full-screen pass reads holds interface drawn before the scene.
+    bool copiesInterface(uint64_t target);
     // Takes the bound target for the scene's picture when the draw is depth-tested.
     void noteScenePicture(const DrawContext& drawContext);
     // Tells the scene picture which part of an object the draw is, where it asks for that.

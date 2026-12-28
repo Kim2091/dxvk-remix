@@ -6764,8 +6764,10 @@ namespace dxvk {
       }
       return true;
     }
-    if (pTarget == nullptr || !m_activePresentParams.has_value() || !isRenderTargetPrimary(*m_activePresentParams, pTarget->Desc()) ||
-        !isPictureCopy(drawContext)) {
+    if (pTarget == nullptr || !m_activePresentParams.has_value() || !isRenderTargetPrimary(*m_activePresentParams, pTarget->Desc())) {
+      return false;
+    }
+    if (!isPictureCopy(drawContext) || copiesInterface(pTarget->remixResourceId)) {
       return false;
     }
     if (m_scenePicture.covered(pTarget->remixResourceId)) {
@@ -6783,6 +6785,21 @@ namespace dxvk {
                                m_rtxInjectTriggered ? ", after the ray traced image of this frame)" : ")"));
     }
     return true;
+  }
+
+  bool D3D9Rtx::copiesInterface(uint64_t target) {
+    bool interfaceOnly = false;
+    for (const uint32_t stage : bit::BitMask(m_parent->m_psShaderMasks.samplerMask & m_parent->m_activeTextures)) {
+      const D3D9CommonTexture* pTexture = stage < SamplerCount && d3d9State().textures[stage] != nullptr ? GetCommonTexture(d3d9State().textures[stage]) : nullptr;
+      if (pTexture == nullptr || !pTexture->IsRenderTarget() || pTexture->IsDepthStencil()) {
+        continue;
+      }
+      if (!m_scenePicture.interfaceCopied(pTexture->remixResourceId, target)) {
+        return false;
+      }
+      interfaceOnly = true;
+    }
+    return interfaceOnly;
   }
 
   void D3D9Rtx::noteScenePicture(const DrawContext& drawContext) {
@@ -6900,6 +6917,14 @@ namespace dxvk {
     // What the game draws over a picture it saved of its scene, as behind a menu, is no part of the ray traced scene.
     if (WorldSpaceCapture::gameScreenEffects() && drawsOverSavedPicture(drawContext)) {
       m_reportExit = ReportExit::SavedPicture;
+      flags = PrepareDrawFlag::PreserveDrawCallAndItsState;
+      return false;
+    }
+
+    if (WorldSpaceCapture::gameScreenEffects() && !m_rtxInjectTriggered && !d3d9State().renderStates[D3DRS_ZENABLE] &&
+        d3d9State().renderTargets[kRenderTargetIndex] != nullptr &&
+        m_scenePicture.holdsInterface(d3d9State().renderTargets[kRenderTargetIndex]->GetCommonTexture()->remixResourceId)) {
+      m_reportExit = ReportExit::Ui;
       flags = PrepareDrawFlag::PreserveDrawCallAndItsState;
       return false;
     }
@@ -7050,6 +7075,15 @@ namespace dxvk {
     if (status == RtxGeometryStatus::Ignored) {
       flags = prepareFlagsForIgnoredDraws;
       return false;
+    }
+
+    if (triggerRtxInjection && WorldSpaceCapture::gameScreenEffects() && m_offscreenSceneTarget == nullptr) {
+      const D3D9CommonTexture* pTarget = d3d9State().renderTargets[kRenderTargetIndex]->GetCommonTexture();
+      if (!pTarget->Desc()->IsBackBuffer && m_scenePicture.interfaceBeforeScene(pTarget->remixResourceId)) {
+        ONCE(Logger::info("[ScenePicture] the game draws interface into a texture before its scene, which does not end the scene"));
+        flags = PrepareDrawFlag::PreserveDrawCallAndItsState;
+        return false;
+      }
     }
 
     if (triggerRtxInjection) {

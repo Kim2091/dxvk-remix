@@ -30,6 +30,10 @@ Entry format:
 
 ## 2026-12-28
 
+### The world stays when a game draws its interface first
+Some games and mods draw the screen of a device the player holds into a texture of the screen's size and the world after it. With `rtx.worldSpaceCapture.gameScreenEffects` that interface ended the scene before anything was in it, and a copy of it counted as a saved picture of the world. The world was then missing in part or drawn by the game itself, without ray tracing. Interface that goes into a texture before the frame's first scene draw now ends nothing.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### A game's own screenshots work through the bridge
 A game that locks the back buffer to save a screenshot got an empty picture. The bridge option that fetches the rendered picture did not help, because the client locked the surface before it filled the copy, and the second lock was refused. The copy is now filled first.
 - Options: `client.enableBackbufferCapture` in `bridge.conf` works again (default off).

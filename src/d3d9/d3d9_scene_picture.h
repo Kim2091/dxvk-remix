@@ -97,6 +97,31 @@ namespace dxvk {
       return m_livePass == m_injectedPass && m_liveFrames + 1 == kLiveFrames;
     }
 
+    // The interface is drawn into a texture of the screen's size, such as the screen of a device the player holds.
+    // Returns true when no scene has been drawn yet in this frame, so that it ends none.
+    bool interfaceBeforeScene(uint64_t target) {
+      if (m_sceneDrawn || m_over != 0 || target == m_lastInjected) {
+        return false;
+      }
+      m_interfaces.insert(target);
+      return true;
+    }
+
+    // A full-screen pass reads source and covers target. What it makes of such an interface is part of it.
+    // Returns true when that is so, which makes it no picture of a scene.
+    bool interfaceCopied(uint64_t source, uint64_t target) {
+      if (m_interfaces.count(source) == 0) {
+        return false;
+      }
+      m_interfaces.insert(target);
+      return true;
+    }
+
+    // The target holds such an interface, so what the game draws into it without a depth test belongs to it.
+    bool holdsInterface(uint64_t target) const {
+      return m_interfaces.count(target) != 0;
+    }
+
     // A full-screen pass covered the target with a rendered picture. Before the scene that picture is from an earlier
     // frame. Over the injected picture it is one the game made from it.
     // Returns true when it brings back a picture of this frame's scene that has no ray traced image yet: that image
@@ -220,6 +245,7 @@ namespace dxvk {
       m_livePassDrawn = false;
       m_broughtBack = false;
       m_objectParts.clear();
+      m_interfaces.clear();
       m_objectDrawn = false;
       m_sceneDrawn = false;
       m_samePicture = false;
@@ -274,6 +300,8 @@ namespace dxvk {
     bool m_objectDrawn = false;
     // The parts of the object drawn into the scene's picture in this frame.
     std::unordered_set<uint64_t> m_objectParts;
+    // The textures that hold interface drawn before this frame's scene.
+    std::unordered_set<uint64_t> m_interfaces;
     std::unordered_set<uint64_t> m_earlyPasses;
     std::unordered_set<uint64_t> m_offsetPictures;
     // The image went into the same picture as in the last frame.
