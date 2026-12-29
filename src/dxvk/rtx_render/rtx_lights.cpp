@@ -29,6 +29,7 @@
 #include "rtx_light_utils.h"
 #include "rtx_global_volumetrics.h"
 #include "rtx_options.h"
+#include "rtx_render_origin.h"
 #include "../../util/util_global_time.h"
 #include "rtx_host_calibration.h"
 
@@ -37,6 +38,10 @@ namespace {
   // typed light): the renderer's pre-exposure (rtx_pre_exposure.h), times the host calibration
   // (rtx_host_calibration.h) for every light but the sky provider's own. The light upload is single-threaded.
   float s_radianceEncodeScale = 1.0f;
+  // rtx.hostCalibration.nearLightLimit for this light, set with the scale above. 0 = off.
+  float s_nearLightLimit = 0.0f;
+  // The distance at which this light is gone, set with the scale above. 0 = no end.
+  float s_lightReach = 0.0f;
 }
 
 namespace dxvk {
@@ -462,7 +467,9 @@ void RtSphereLight::writeGPUData(unsigned char* data, std::size_t& offset, bool 
     assert(pGobo->textureIndex < BINDING_INDEX_INVALID);
     writeGPUHelper(data, offset, static_cast<uint16_t>(pGobo->textureIndex));
   } else {
-    writeGPUPadding<2>(data, offset);
+    // rtx.hostCalibration.nearLightLimit, see sphereLightCreate in sphere_light.slangh.
+    const float luminance = 0.2126f * m_radiance.x + 0.7152f * m_radiance.y + 0.0722f * m_radiance.z;
+    writeGPUHelper(data, offset, glm::packHalf1x16(HostCalibration::nearLightSoftening(luminance, m_radius, s_nearLightLimit)));
   }
 
   writeGPUHelper(data, offset, packLogLuv32(m_radiance * s_radianceEncodeScale));  // pre-exposure x calibration
@@ -503,7 +510,10 @@ void RtSphereLight::writeGPUData(unsigned char* data, std::size_t& offset, bool 
     writeGPUHelperExplicit<2>(data, offset, pGobo->frames.cell);
     writeGPUHelperExplicit<2>(data, offset, pGobo->frames.nextCell);
   } else {
-    writeGPUPadding<24>(data, offset);
+    // The light's reach, see sphereLightCreate in sphere_light.slangh. Note: Below the largest half float, as an infinite
+    // reach would be a reach of none after the shader's division.
+    writeGPUHelper(data, offset, glm::packHalf1x16(std::min(s_lightReach, 65504.0f)));
+    writeGPUPadding<22>(data, offset);
   }
 
   writeGPUDataVolumetricRadianceScale(data, oldOffset, offset, m_volumetricRadianceScale);
@@ -546,6 +556,18 @@ bool RtSphereLight::validateParameters(
   }
 
   return true;
+}
+
+void RtSphereLight::shiftOrigin(const Vector3d& delta) {
+  const XXH64_hash_t keptHash = m_cachedHash;
+  updateCachedHash();
+  const bool isForcedHash = m_cachedHash != keptHash;
+  m_position = render_origin::shift(m_position, delta);
+  if (isForcedHash) {
+    m_cachedHash = keptHash;
+  } else {
+    updateCachedHash();
+  }
 }
 
 void RtSphereLight::updateCachedHash() {
@@ -723,6 +745,11 @@ bool RtRectLight::validateParameters(
   return true;
 }
 
+void RtRectLight::shiftOrigin(const Vector3d& delta) {
+  m_position = render_origin::shift(m_position, delta);
+  updateCachedHash();
+}
+
 void RtRectLight::updateCachedHash() {
   XXH64_hash_t h = (XXH64_hash_t)RtLightType::Rect;
 
@@ -896,6 +923,11 @@ bool RtDiskLight::validateParameters(
   return true;
 }
 
+void RtDiskLight::shiftOrigin(const Vector3d& delta) {
+  m_position = render_origin::shift(m_position, delta);
+  updateCachedHash();
+}
+
 void RtDiskLight::updateCachedHash() {
   XXH64_hash_t h = (XXH64_hash_t)RtLightType::Disk;
 
@@ -1033,6 +1065,11 @@ bool RtCylinderLight::validateParameters(
   }
 
   return true;
+}
+
+void RtCylinderLight::shiftOrigin(const Vector3d& delta) {
+  m_position = render_origin::shift(m_position, delta);
+  updateCachedHash();
 }
 
 void RtCylinderLight::updateCachedHash() {
@@ -1261,6 +1298,8 @@ void RtLight::copyFrom(const RtLight& light) {
   m_anticullingType = light.m_anticullingType;
   m_gobo = light.m_gobo;
   m_goboUp = light.m_goboUp;
+  m_nearLightLimit = light.m_nearLightLimit;
+  m_reach = light.m_reach;
   m_goboTextureIndex = light.m_goboTextureIndex;
   m_goboTextureWidth = light.m_goboTextureWidth;
   m_goboTextureHeight = light.m_goboTextureHeight;
@@ -1294,7 +1333,7 @@ void RtLight::copyFrom(const RtLight& light) {
 namespace {
   template<int RtLightSize> struct CheckRtLightSize {
     // The second line of the build error should contain the new size of RtLight in the template argument, i.e. `dxvk::CheckRtLightSize<newSize>`
-    static_assert(RtLightSize == 320, "RtLight size has changed.  Fix the copyFrom function above this message, then update the expected size.");
+    static_assert(RtLightSize == 328, "RtLight size has changed.  Fix the copyFrom function above this message, then update the expected size.");
   };
   CheckRtLightSize<sizeof(RtLight)> _rtLightSizeTest;
 }
@@ -1360,6 +1399,36 @@ void RtLight::applyTransform(const Matrix4& lightToWorld) {
 
   if (m_gobo != nullptr) {
     m_goboUp = safeNormalize(Matrix3(lightToWorld) * m_goboUp, Vector3(0.0f, 1.0f, 0.0f));
+  }
+}
+
+void RtLight::shiftOrigin(const Vector3d& delta) {
+  switch (m_type) {
+  case RtLightType::Sphere:
+    m_sphereLight.shiftOrigin(delta);
+    break;
+  case RtLightType::Rect:
+    m_rectLight.shiftOrigin(delta);
+    break;
+  case RtLightType::Disk:
+    m_diskLight.shiftOrigin(delta);
+    break;
+  case RtLightType::Cylinder:
+    m_cylinderLight.shiftOrigin(delta);
+    break;
+  case RtLightType::Distant:
+    break;
+  }
+
+  switch (m_anticullingType) {
+  case RtLightAntiCullingType::MeshReplacement:
+    m_originalMeshTransform = render_origin::shift(m_originalMeshTransform, delta);
+    break;
+  case RtLightAntiCullingType::GameLight:
+    m_originalPosition = render_origin::shift(m_originalPosition, delta);
+    break;
+  case RtLightAntiCullingType::Ignore:
+    break;
   }
 }
 
@@ -1522,6 +1591,11 @@ bool RtLight::calcGoboProjection(RtLightGoboGPUData& goboData, const bool isWorl
 
 void RtLight::writeGPUData(unsigned char* data, std::size_t& offset, const bool isWorldLeftHanded) const {
   s_radianceEncodeScale = PreExposure::get() * (isSkyProviderLight ? 1.0f : HostCalibration::lightScale());
+  s_nearLightLimit = isSkyProviderLight ? 0.0f : HostCalibration::nearLightLimit();
+  if (s_nearLightLimit > 0.0f) {
+    s_nearLightLimit = std::max(s_nearLightLimit, m_nearLightLimit);
+  }
+  s_lightReach = m_reach;
   switch (m_type) {
   default:
     assert(false);

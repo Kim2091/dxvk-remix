@@ -625,6 +625,16 @@ VisibilityResult traceVisibilityRay<let VisibilityMode : uint>(
 
   visibilityRay.tMax *= tMaxFactor;
 
+  // A flat card that is lit from both sides alike (upright normals, see surfaceInteractionCreate) must not shade itself:
+  // the ray starts on the side of the viewer, the light may be on the other one. Nothing closer than a pixel can be told
+  // apart there. Not for indirect rays: their cones are wide, and light would come through walls.
+  if ((VisibilityMode & visibilityModePomIndirect) == 0 && cb.shadowRayStartFootprints > 0.0f)
+  {
+    const float skipped = min(coneRadius * cb.shadowRayStartFootprints, 0.5f * visibilityRay.tMax);
+    visibilityRay.origin += visibilityRay.direction * skipped;
+    visibilityRay.tMax -= skipped;
+  }
+
 #ifdef OPAQUE_MATERIAL_USE_POM
 
   // Evaluate POM visibility

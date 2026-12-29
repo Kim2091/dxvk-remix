@@ -50,6 +50,8 @@
 #include "rtx_instance_manager.h"
 #include "rtx_accel_manager.h"
 #include "rtx_ray_portal_manager.h"
+#include "rtx_lens.h"
+#include "rtx_render_origin.h"
 #include "rtx_bindless_resource_manager.h"
 #include "rtx_objectpicking.h"
 #include "rtx_mod_manager.h"
@@ -181,6 +183,7 @@ struct ExternalDrawState {
     // A USD point instancer prim's placements in object space (AssetReplacement::instancesToObject), or null.
     // The submesh is drawn once per placement, at objectToWorld * submeshToObject * instancesToObject[n].
     std::shared_ptr<const std::vector<Matrix4>> instancesToObject;
+    PointInstancerDistances instancerDistances;
   };
   std::shared_ptr<const std::vector<SubmeshPart>> inlineSubmeshParts {};
   // The geometry changes from description to description (CPU skinning, rewritten or dynamic buffers).
@@ -212,6 +215,12 @@ struct ExternalDrawState {
   // Draw-instance identity for ReplacementInstance lookup. Excludes per-frame camera matrices
   // (worldToView / viewToProjection / objectToView) filled in submitExternalDraw after hashing.
   XXH64_hash_t computeExternalDrawIdentityHash() const;
+
+  // A hash of the draw state its instances are built from, for telling whether a draw that kept its place changed.
+  // Leaves out what the callers compare themselves: the mesh, the materials, the categories, the transform and the pose.
+  // The object picking value is left out too, since it can be refreshed on a kept instance.
+  // Must be taken before prepareExternalDrawCall, which moves gpuInstancingTransforms away.
+  XXH64_hash_t computeDescriptionHash() const;
 };
 
 // Scene manager is a super manager, it's the interface between rendering and world state
@@ -226,10 +235,11 @@ class SceneManager : public CommonDeviceObject, public ResourceCache {
   friend class CoreMaterialBuilder;
   friend class OpacityMicromapManager; // Software micromap stores in m_bufferCache
   friend class AllocationTrace; // Reads the draw-call cache's material textures
+  friend class RtxMemoryReport; // Counts what the scene's caches keep
   RTX_OPTION("rtx.geometry", bool, optimizeAnimatedTexcoords, false,
     "Updates UV-only animation of compatible fixed-function geometry without a BLAS refit, which saves GPU time. Shader "
-    "capture, skinning, smooth normals and active opacity micromaps keep the refit. Turn it off to always refit "
-    "animated geometry.");
+    "capture, skinning, wind, view models, smooth normals and active opacity micromaps keep the refit. Turn it off to "
+    "always refit animated geometry.");
 
 public:
   SceneManager(SceneManager const&) = delete;
@@ -282,18 +292,39 @@ public:
   };
   void submitRetainedExternalDraws(const Rc<DxvkContext>& ctx, RetainedReplayStats* stats = nullptr);
   size_t retainedExternalDrawCount() const { return m_retainedExternalDraws.size(); }
-  // Registered transforms are absolute; the replay subtracts this, so the
-  // host keeps stable coordinates while the scene stays near the origin.
-  // The host must rebase its camera and lights by the same amount.
-  void setRetainedSceneOrigin(const Vector3& origin) { m_retainedSceneOrigin = origin; }
-  // rtx.worldOrigin.enable: the host's render origin for the frame whose Main camera is being set up.
-  // When it moved, every instance's current and previous transforms are re-expressed around the new origin
-  // (render position + origin = world position), so this frame's draws move them from there and motion
-  // vectors see no jump. Called before the Main camera update, ahead of the frame's draws.
-  void applyWorldOrigin(const Vector3& origin);
-  // The render origin the host draws relative to (render position + origin = world position): the one of
-  // rtx.worldOrigin.enable while the host publishes it, else the retained scene origin, 0 without either.
-  Vector3 hostRenderOrigin() const { return m_worldOriginValid ? m_worldOrigin : m_retainedSceneOrigin; }
+
+  // The host's render origin (rtx_render_origin.h), zero until the host tells or moves one. Each of the three functions
+  // below is one way a host tells it. When it moved, they move everything the runtime keeps (applyRenderOriginShift).
+  const RenderOrigin& renderOrigin() const { return m_renderOrigin; }
+  RenderOrigin::Result declareRenderOrigin(const Vector3d& origin, RenderOrigin::Source source);
+  // The ORIGIN_SHIFT frame event: new render position = old render position + renderDelta.
+  void declareRenderOriginShift(const Vector3d& renderDelta);
+  // rtx.worldOrigin.enable is off, so moves told by the game values are not seen.
+  void ignoreWorldOrigin();
+  // The scene origin of DrawRetainedInstances, zero when the host passes none.
+  void declareRetainedOrigin(const Vector3d& origin);
+  // The render origin while rtx.worldOrigin.enable is on and the host publishes its game values, else unset.
+  // These are absolute world positions, which zones and clouds need.
+  std::optional<Vector3d> worldOrigin() const;
+  // Returns true and the sum of the shifts since the last call, for the pass that moves the history on the GPU.
+  bool takeOriginShiftHistory(Vector3d& delta);
+  // rtx.worldOrigin.enable for a host whose Main camera comes from its D3D9 draws: SetGameValue records the origin
+  // the host publishes in __mcrtx.world_origin.* here, through the command stream in order with the host's draws.
+  // The three values arrive one by one, so the origin is only told when the frame first needs it.
+  void setPendingHostWorldOrigin(const Vector3d& origin) {
+    m_pendingHostWorldOrigin = origin;
+    m_pendingHostWorldOriginValid = true;
+  }
+  // Tells the recorded origin (declareRenderOrigin). Runs ahead of each draw camera, each API draw and the retained
+  // instances, so a move comes before anything of its frame is matched with the last frame. After the frame's Main
+  // camera update it keeps the origin for the next frame, and while the option is off until it is on again.
+  void applyPendingHostWorldOrigin();
+  // A main-camera SetupCamera carried the origin. The host's recorded game values are dropped from then on.
+  // An origin on another camera does not count, since the Main camera may still come from D3D9 draws.
+  void noteApiWorldOrigin() { m_apiWorldOriginSeen = true; }
+  // REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK: at the frame's ray tracing, when no draw set the Main camera this frame, the
+  // host's held fallback camera becomes it, with the pending host origin first, as a draw camera would.
+  void applyFallbackMainCamera();
 
   // The scene owns the retained instances (rtx_retained_scene.h), so the retained commands above go to it.
   // It keeps what needs per-frame work on the legacy lane (the *Legacy functions).
@@ -349,6 +380,10 @@ public:
   const RtSurfaceMaterial* getSurfaceMaterialOrNull(uint32_t index) const {
     return index < m_surfaceMaterialCache.getTotalCount() ? &m_surfaceMaterialCache.getObjectTable()[index] : nullptr;
   }
+  // For SccrShellManager: an entry of the surface material extension cache, or null for an index outside it.
+  const RtSurfaceMaterial* getSurfaceMaterialExtensionOrNull(uint32_t index) const {
+    return index < m_surfaceMaterialExtensionCache.getTotalCount() ? &m_surfaceMaterialExtensionCache.getObjectTable()[index] : nullptr;
+  }
   // For SccrShellManager: a bindless buffer slot of its own for each cached shell buffer, held from its build until the
   // cache drops it, independent of any geometry's slots.
   uint32_t acquireBufferSlot(const RaytraceBuffer& buffer) { return m_bufferCache.acquire(buffer); }
@@ -380,6 +415,8 @@ public:
   const LightManager& getLightManager() const { return m_lightManager; }
   const GraphManager& getGraphManager() const { return m_graphManager; }
   const RayPortalManager& getRayPortalManager() const { return m_rayPortalManager; }
+  const LensManager& getLensManager() const { return m_lensManager; }
+  LensManager& getLensManager() { return m_lensManager; }
   const BindlessResourceManager& getBindlessResourceManager() const { return m_bindlessResourceManager; }
   OpacityMicromapManager* getOpacityMicromapManager() const { return m_opacityMicromapManager.get(); }
   // Bindless index of the per-surface software micromap table, UINT32_MAX = none.
@@ -490,7 +527,6 @@ public:
   void onFrameEnd(Rc<DxvkContext> ctx, bool raytracedThisFrame);
 
   // GameCapturer
-  void triggerUsdCapture() const;
   bool isGameCapturerIdle() const;
 
   using SamplerIndex = uint32_t;
@@ -561,8 +597,16 @@ private:
     kUpdateInstance = 0,
     kUpdateBVH = 1,
     KBuildBVH = 2,
-    kInvalid = -1
+    kInvalid = -1,
+    // There was no memory for the geometry. The entry holds what it held before the call.
+    kOutOfMemory = -2
   };
+  // Whether the vertices of a draw can be copied over the ones its geometry holds, which keeps its BLAS
+  // (mesh_refresh::canCopyVerticesInPlace).
+  bool canCopyVerticesInPlace(const SceneDraw& drawCall, const RasterGeometry& input, const RaytraceGeometry& cached) const;
+  // Copies them. The first copy of a frame waits until the last frame's rays have read the buffers.
+  void copyVerticesInPlace(const Rc<DxvkContext>& ctx, const RasterGeometry& input, RaytraceGeometry& cached);
+
   // Handles conversion of geometry data coming from a draw call, to the data used by the raytracing backend
   template<bool isNew>
   ObjectCacheState processGeometryInfo(Rc<DxvkContext> ctx, const SceneDraw& drawCallState, BlasEntry* pBlas);
@@ -629,6 +673,13 @@ private:
   std::unordered_set<uint64_t> m_liveMaterialsWithPatchedUsers;
   // The instances bound to each surface material slot.
   std::vector<uint32_t> m_surfaceMaterialUsers;
+  enum class SurfaceMaterialSlotState : uint8_t {
+    Used,
+    Idle,  // Nothing used it at the last sweep.
+    Free
+  };
+  std::vector<SurfaceMaterialSlotState> m_surfaceMaterialSlotStates;
+  uint64_t m_freedSurfaceMaterials = 0;
   // Set when a live slot is written in place. The material tables are then uploaded even in a frame whose scene is
   // unchanged. They are device-local buffers written on the command stream, so one upload reaches every later frame.
   bool m_liveMaterialUploadPending = false;
@@ -652,9 +703,21 @@ private:
     uint32_t slot = SURFACE_INDEX_INVALID;
     std::optional<RtSurfaceMaterial> pending;
   };
+  uint32_t trackSurfaceMaterial(const RtSurfaceMaterial& material);
+  // Frees the surface material slots that nothing has used since the sweep before, and the extension entries that no
+  // slot names any more. A material whose constants change in every frame leaves a slot behind each time.
+  // Call it at the end of a frame, when only instances and the camera medium name slots.
+  void releaseUnusedSurfaceMaterials();
   RtSurfaceMaterial buildSurfaceMaterial(const MaterialData& renderMaterialData, const SurfaceMaterialBuild& build,
                                          SurfaceExtensionPatch* extensionPatch);
   uint32_t trackSurfaceExtension(RtSurfaceMaterial extension, uint64_t liveKey, SurfaceExtensionPatch* patch);
+  // Builds entry T and its height entry. Gives heightTextureIndex the first layer height when it has none and a layer
+  // has one.
+  std::shared_ptr<const RtTerrainLayersEntries> buildTerrainLayersEntries(const TerrainLayersMaterialData& terrain, bool hasTexcoords,
+                                                                          bool displaced, uint16_t& samplerFeedbackStamp,
+                                                                          uint32_t& heightTextureIndex);
+  // Returns the extension entry of a material's cover, with its textures and its sampler tracked.
+  std::shared_ptr<const RtCoverEntry> buildCoverEntry(const MaterialCoverData& cover);
   void noteLiveMaterialSlot(uint64_t handle, uint32_t slot, XXH64_hash_t materialHash, const SurfaceMaterialBuild& build,
                             const RtSurfaceMaterial& material);
   // Writes the surface materials of a live material in place, and returns false when one has to be rebuilt instead.
@@ -675,6 +738,9 @@ private:
   // Called on the dynamic path (KBuildBVH / kUpdateBVH / kUpdateInstance) only.
   void updateBufferCache(BlasEntry* pBlas);
 
+  // Moves geometry buffers that lie in system memory for lack of room back to video memory, a few per call.
+  void returnGeometryToVideoMemory(const Rc<DxvkContext>& ctx);
+
   // Propagate the BLAS's current geometry buffer indices/strides/formats to all
   // currently-linked instances.
   void syncLinkedInstances(BlasEntry* pBlas);
@@ -686,6 +752,15 @@ private:
 
   // Release all buffer-cache slots held by geo. Called when a BlasEntry is GC'd.
   void unregisterGeometryBuffers(RaytraceGeometry& geo);
+
+  // Erases geometry that nothing draws any more, or keeps it out of the way for a quick return
+  // (rtx.memory.keepOutOfView). Returns the entry after it.
+  DrawCallCache::MultimapType::iterator collectDrawnGeometry(const Rc<DxvkContext>& ctx, DrawCallCache::MultimapType::iterator iter);
+  // Returns true when geometry that nothing has used since lastUseFrame may stay for a quick return.
+  bool mayKeepGeometry(const BlasEntry& entry, uint32_t lastUseFrame) const;
+  // For API meshes that the host destroyed or changed.
+  void dropKeptGeometryOfMesh(const Rc<DxvkContext>& ctx, uint64_t mesh);
+  void dropKeptGeometryOfMeshes(const Rc<DxvkContext>& ctx);
 
   // Release every BlasEntry's buffer slots and assert the active count reaches zero.
   // Called from clear() to detect registration/release imbalances before wiping the table.
@@ -716,6 +791,13 @@ private:
   std::atomic<uint64_t> m_cutoutLostUpdates { 0 };
 
   void drawReplacements(Rc<DxvkContext> ctx, const SceneDraw* input, const std::shared_ptr<const ReplacementBucket>& pReplacements, MaterialData& renderMaterialData, ReplacementInstance* replacementInstance);
+
+  // Registers the lenses of a mesh replacement on one of the mesh instances it drew, its anchor.
+  // See documentation/Lens.md, "Lenses in mod USD".
+  void updateLensAnchor(const SceneDraw& input, const std::shared_ptr<const ReplacementBucket>& pReplacements,
+                        const ReplacementInstance& replacementInstance);
+  // Adds the lenses of every live anchor to the lens manager, placed as their anchor instance is traced.
+  void addReplacementLenses();
 
   // Build the per-replacement SceneDraw used by both the dynamic (drawReplacements) and
   // preserve (syncPreservedReplacementMeshesState) paths so they always feed the same input
@@ -769,12 +851,22 @@ private:
   void syncGlobalGraphs(Rc<DxvkContext> ctx);
 
   // Preserve path: minimal work to keep replacement meshes, lights, and graphs alive (buffer cache, textures, light touch, bbox).
+  // geometryStays: the geometry buffers of the draw live as long as its instances, as those of an API mesh do.
+  // BlasEntry::input then stays valid, and no draw state is built for the parts of the replacement.
   // Returns `input` (the draw state to keep reading from).
   const SceneDraw& preserveReplacementInstance(
       Rc<DxvkContext> ctx,
       const SceneDraw& input,
       const std::shared_ptr<const ReplacementBucket>& pReplacements,
-      ReplacementInstance* replacementInstance);
+      ReplacementInstance* replacementInstance,
+      bool geometryStays = false);
+
+  // A hash of what the instances of an API draw are built from, besides the draw's identity and its mesh replacement.
+  // descriptionHash is ExternalDrawState::computeDescriptionHash of the state as the host described it.
+  XXH64_hash_t computeExternalDrawInputsHash(
+      const ExternalDrawState& state,
+      const std::vector<RasterGeometry>& submeshes,
+      XXH64_hash_t descriptionHash) const;
 
   void trackObjectPickingMeta(const SceneDraw& drawCallState, ObjectPickingValue objectPickingValue);
   void trackObjectPickingMeta(XXH64_hash_t textureHash, ObjectPickingValue objectPickingValue);
@@ -808,7 +900,6 @@ private:
   MaterialData determineMaterialData(const MaterialData* overrideMaterialData, const LegacyMaterialData& legacyMaterial);
   
   const uint32_t kInvalidMaterialCacheIndex = UINT32_MAX;
-  uint32_t m_beginUsdExportFrameNum = -1;
   bool m_previousFrameSceneAvailable = false;
 
   RtxGlobals m_globals;
@@ -835,6 +926,18 @@ private:
   bool m_globalGraphsEnabled = false;
   ZoneManager m_zoneManager;
   RayPortalManager m_rayPortalManager;
+  LensManager m_lensManager;
+
+  // The lenses carried by a mesh replacement instance, keyed by its anchor instance.
+  struct LensAnchor {
+    std::shared_ptr<const ReplacementBucket> bucket;
+    // The index of each lens in the bucket, with its transform to the anchor instance's object space.
+    std::vector<std::pair<uint32_t, Matrix4d>> lensToAnchor;
+  };
+  std::mutex m_lensAnchorMutex;
+  std::unordered_map<const RtInstance*, LensAnchor> m_lensAnchors;
+  uint32_t m_lensesAddedFrameId = kInvalidFrameIndex;
+
   BindlessResourceManager m_bindlessResourceManager;
   std::unique_ptr<OpacityMicromapManager> m_opacityMicromapManager;
   std::unique_ptr<CoreMaterialBuilder> m_coreMaterials; // null until the first frame's scene preparation
@@ -917,12 +1020,13 @@ private:
 
   DrawCallTracker m_drawCallTracker;
 
-  // The absolute transform is kept apart from the state because the replay
+  // The host's transform is kept apart from the state because the replay
   // rebases a copy of the state in place.
   struct RetainedExternalDraw {
     uint64_t handle = 0;
     ExternalDrawState state {};
-    Matrix4 absoluteObjectToWorld;
+    Matrix4 hostObjectToWorld;
+    render_origin::Base base;   // RetainedScene::Entry::base
     bool visible = true;
     bool described = true;   // description replaced since the last replay
 
@@ -966,9 +1070,19 @@ private:
   bool m_retainedPreserveOptionsOn = false; // set per replay in submitRetainedExternalDraws
   std::vector<RetainedExternalDraw> m_retainedExternalDraws;
   std::unordered_map<uint64_t, size_t> m_retainedExternalIndex;
-  Vector3 m_retainedSceneOrigin { 0.f, 0.f, 0.f };
-  Vector3 m_worldOrigin { 0.f, 0.f, 0.f };
-  bool m_worldOriginValid = false;
+  RenderOrigin m_renderOrigin;
+  bool m_hasWorldOrigin = false;            // the host published the rtx.worldOrigin game values
+  bool m_apiWorldOriginSeen = false;
+  Vector3d m_pendingHostWorldOrigin { 0.0, 0.0, 0.0 };
+  bool m_pendingHostWorldOriginValid = false;
+  bool m_drewRetainedWithoutOrigin = false;
+  uint32_t m_renderOriginLogs = 0;
+  Vector3d m_originShiftHistoryDelta { 0.0, 0.0, 0.0 };
+  bool m_originShiftHistoryPending = false;
+  void noteRenderOriginResult(RenderOrigin::Result result, RenderOrigin::Source source);
+  // Moves everything the runtime keeps in render space by delta (previous origin - new origin), so the shift is neither
+  // motion nor a camera cut. What the host already sent in this frame is around the new origin.
+  void applyRenderOriginShift(const Vector3d& delta);
 
   // Identity hash computed by the most recent submitExternalDraw (0 when it bailed
   // out before computing one); the retained replay records it per entry.
@@ -993,7 +1107,7 @@ private:
     uint64_t trackerEpoch = ~0ull;
     uint64_t assetEpoch = ~0ull;
     uint64_t textureCacheGeneration = ~0ull;
-    Vector3 sceneOrigin { 0.f, 0.f, 0.f };
+    uint64_t placementEpoch = 0;   // RetainedScene::placementEpoch
     uint32_t hiddenPolicy = ~0u;
   } m_retainedPinInputs;
   uint32_t m_retainedPinMismatches = 0;
@@ -1057,15 +1171,37 @@ private:
 
   // The scene's legacy lane.
   std::unique_ptr<RetainedScene> m_retainedScene;
+  // rtx.windDeform statistics for the [WindDeform] line (logWindDeform): geometry updates of this frame by the
+  // wind-only path (RetainedScene::updateWindInPlace) and by the full path (processGeometryInfo), and the sums since
+  // the last line.
+  uint64_t m_windRetainedUpdates = 0;
+  uint64_t m_windFullUpdates = 0;
+  // The frame of the last copyVerticesInPlace.
+  uint32_t m_vertexCopyFrame = kInvalidFrameIndex;
+  struct WindLog {
+    uint64_t frames = 0, instances = 0, vertices = 0, dispatches = 0, retainedUpdates = 0, fullUpdates = 0;
+  } m_windLog;
+  void logWindDeform();
+
   std::unique_ptr<GameLights> m_gameLights;
   SceneInputStats m_sceneInput;
-  void setRetainedExternalDrawLegacy(uint64_t handle, ExternalDrawState&& state);
-  void setRetainedExternalDrawTransformLegacy(uint64_t handle, const Matrix4& objectToWorld);
+  void setRetainedExternalDrawLegacy(uint64_t handle, ExternalDrawState&& state, const render_origin::Base& base);
+  void setRetainedExternalDrawTransformLegacy(uint64_t handle, const Matrix4& objectToWorld, const render_origin::Base& base);
   void setRetainedExternalDrawVisibleLegacy(uint64_t handle, bool visible);
   void removeRetainedExternalDrawLegacy(uint64_t handle);
   // Removes the entry and its RT instances now (collected before this frame's TLAS), so another lane can take
   // the handle in the same frame without a duplicate or a gap.
   void dropRetainedExternalDrawNow(uint64_t handle);
+
+  // The memory that goes when a hidden object drawn through the draw call cache is dropped (RetainedScene::dropOutOfView).
+  // Returns 0 when nothing goes, because something in view uses the same geometry, and for an object that has to stay,
+  // because its lights, graphs or portals go on while it is hidden.
+  static uint64_t droppableBytes(const ReplacementInstance& object);
+  // Releases the instances of a hidden object, and their geometry once nothing links it.
+  static void dropHiddenInstances(ReplacementInstance& object);
+  uint64_t hiddenExternalDrawBytesLegacy(uint64_t handle);
+  // The entry stays, and its next replay builds it again.
+  void dropHiddenExternalDrawLegacy(uint64_t handle);
 };
 
 }  // namespace nvvk

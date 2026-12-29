@@ -8,6 +8,7 @@
 #include "d3d9_shared_res.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <iostream>
 #include <sstream>
@@ -751,6 +752,25 @@ namespace dxvk {
     }
   }
 
+  const Rc<DxvkImageView>& D3D9CommonTexture::GetAlphaInRedView() {
+    const Rc<DxvkImageView>& source = GetSampleView(false);
+    if (source == nullptr) {
+      return source;
+    }
+    if (m_alphaInRedView == nullptr || m_alphaInRedSource != source) {
+      // The new swizzle composes with the view's own, which maps D3D9 formats onto Vulkan ones.
+      DxvkImageViewCreateInfo info = source->info();
+      const VkComponentSwizzle alpha = info.swizzle.a;
+      info.swizzle.r = alpha == VK_COMPONENT_SWIZZLE_IDENTITY ? VK_COMPONENT_SWIZZLE_A : alpha;
+      info.swizzle.g = VK_COMPONENT_SWIZZLE_ZERO;
+      info.swizzle.b = VK_COMPONENT_SWIZZLE_ZERO;
+      info.swizzle.a = VK_COMPONENT_SWIZZLE_ONE;
+      m_alphaInRedView = m_device->GetDXVKDevice()->createImageView(source->image(), info);
+      m_alphaInRedSource = source;
+    }
+    return m_alphaInRedView;
+  }
+
   void D3D9CommonTexture::SetupForRtxFrom(const D3D9CommonTexture* source) {
     ScopedCpuProfileZone();
 
@@ -878,6 +898,21 @@ namespace dxvk {
 
   void D3D9CommonTexture::SetupForRtx() {
     SetupForRtxFrom(this);
+  }
+
+  void D3D9CommonTexture::WarnManyReferences(ULONG RefCount) const {
+    constexpr uint32_t kMostLines = 16;
+    static std::atomic<uint32_t> s_lines = { 0u };
+    if (s_lines.fetch_add(1, std::memory_order_relaxed) >= kMostLines)
+      return;
+
+    std::stringstream texture;
+    texture << m_desc.Width << "x" << m_desc.Height << ", format " << m_desc.Format;
+    if (m_image != nullptr)
+      texture << ", " << (m_image->memSize() >> 10) << " KB, hash 0x" << std::hex << m_image->getHash();
+    Logger::warn(str::format("[Memory] The game holds ", RefCount, " references to one texture (", texture.str(),
+      "). If this number keeps growing, the game or one of its mods takes references without releasing them, and the "
+      "texture can never leave memory. GetTexture, GetSurfaceLevel and similar calls add a reference that the caller has to release."));
   }
 
   void D3D9CommonTexture::ClearHash() {

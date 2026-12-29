@@ -9,6 +9,7 @@
 #include "rtx/utility/brdf.slangh"
 #include "rtx/utility/froxel.slangh"
 #include "rtx/utility/packing.slangh"
+#include "rtx/utility/sky_display_limit.slangh"
 #include "rtx/concept/camera/camera.slangh"
 
 #ifndef VOLUME_LIGHTING_NO_JITTER
@@ -50,11 +51,24 @@ vec3 rasterParticleAir(vec3 position, vec3 cameraPosition, bool hostSkyOverride,
   vec3 surface = vec3(0.0f);
   if (allowHazeV3 && skyArgs.apHazeMode != kHazeModeLegacy)
   {
+    // The composite's dither of the haze grid (rtx.atmosphere.hazeNearJitter) needs an upscaler after it. The particles
+    // are drawn after the upscaler, and the dither would make them flicker.
+    AtmosphereArgs airArgs = skyArgs;
+    airArgs.hazeNearJitter = 0.0f;
+    HazeBufferVolumes volumes;
+    volumes.list = SkyHazeVolumes;
+    volumes.blockMask = SkyHazeVolumeMask;
+    // The composite leaves grid columns out whose surfaces are far from its pixel. A particle floats in front of the
+    // surfaces, so it takes all columns around it.
+    HazeNoColumnDepth allColumns;
+    const bool farSunBound = true;
+    const bool froxelAuxBound = true;
     vec3 nearInScatter;
-    numosApplyHaze(cb.camera, skyArgs, false, SkyApNearScatter, SkyHazeReference, false, SkyApFarScatter,
-                   SkyApFarTransmittance, SkyHazeFarSun, SkyApFroxelAux, SkyApSampler, SkyApLights, SkyApLightClusters,
-                   SkyHazeShapingAtlas, SkyHazeShapingSampler, pixel, false, distance, vec3(1.0f), vec3(1.0f),
-                   vec4(0.0f), surface, inScatter, transmittance, nearInScatter);
+    numosApplyHazeWith(volumes, allColumns, cb.camera, airArgs, false, SkyApNearScatter, SkyHazeReference, false,
+                       SkyApFarScatter, SkyApFarTransmittance, SkyHazeFarSun, farSunBound, SkyApFroxelAux, froxelAuxBound,
+                       SkyApSampler, SkyApLights, SkyApLightClusters, SkyHazeShapingAtlas, SkyHazeShapingSampler, pixel,
+                       false, distance, vec3(1.0f), vec3(1.0f), vec4(0.0f), surface, inScatter, transmittance,
+                       nearInScatter);
   }
   else
   {
@@ -69,6 +83,31 @@ vec3 rasterParticleAir(vec3 position, vec3 cameraPosition, bool hostSkyOverride,
 vec3 rasterParticleAir(vec3 position, vec3 cameraPosition, bool hostSkyOverride, out vec3 transmittance)
 {
   return rasterParticleAir(position, cameraPosition, hostSkyOverride, true, transmittance);
+}
+
+// Returns whether the picture shows another sky than the one that lights the scene (rtx.skyProvider.displayGain and what follows it).
+bool rasterParticleSkyIsChanged()
+{
+  return any(cb.skyDisplayGain != vec3(1.0f)) || cb.skyDisplayLimit > 0.0f || cb.skyPalette.amount > 0.0f || any(cb.skyDisplayFloor > vec3(0.0f));
+}
+
+// Returns light of the sky or the air as the composite shows the sky (rtx.skyProvider.displayGain, displayLimit, displayFloor,
+// palette*). A drop with the light of the real sky before a sky shown darker is white rain. Pre-exposed. share: how much of the
+// picture that light covers, 1 for the sky itself.
+vec3 rasterParticleShownSky(vec3 radiance, float share)
+{
+  float limit = cb.skyDisplayLimit * max(share, 1e-4f);
+  vec3 light = radiance * cb.skyDisplayGain;
+  if (cb.skyPalette.amount > 0.0f)
+  {
+    // The sky around a drop, without its direction: the colour of its middle and of its clouds.
+    const vec3 sky = lerp(cb.skyPalette.middle, cb.skyPalette.clouds, cb.skyPalette.cloudCover);
+    light = share >= 1.0f ? skyPaletteColored(light, sky, cb.skyPalette.amount)
+                          : skyPaletteColored(light, cb.skyPalette.haze, cb.skyPalette.haze.x < 0.0f ? 0.0f : cb.skyPalette.amount);
+    limit = share >= 1.0f ? skyPaletteLimit(cb.skyPalette, limit, cb.skyPalette.cloudCover) : limit;
+  }
+  const vec3 shown = skyDisplayLimited(light, limit, cb.skyPalette);
+  return share >= 1.0f ? skyDisplayLifted(shown, cb.skyDisplayFloor) : shown;
 }
 
 // The heights over the view direction at which a drop takes the sky it refracts.
@@ -118,10 +157,23 @@ vec3 refractedLight(vec3 position, float skyShare)
     for (uint i = 0; i < 3; ++i)
     {
       const vec3 direction = normalize(vec3(view.x, max(view.y, 0.0f) + kRefractedSkyHeights[i], view.z));
-      sky += sampleSkyAmbientForVolume(direction, skyArgs, AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut,
-                                       AtmosphereSkyViewSampler);
+      vec3 open = sampleSkyAmbientForVolume(direction, skyArgs, AtmosphereSkyViewLut, AtmosphereCloudSkyTransmittanceLut,
+                                            AtmosphereSkyViewSampler);
+      // rtx.rasterParticles.rainSeesFog: the fog between the drop and the sky, which in rain is most of what the sky shows.
+      if (particleArgs.flags.w != 0)
+      {
+        vec3 transmittance;
+        const vec3 fog = numosHazeSegment(skyArgs, position, atmosphereYUpToWorld(direction, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u),
+                                          floatMax, 1u, false, transmittance);
+        open = open * transmittance + fog;
+      }
+      sky += open;
     }
     sky *= particleArgs.media.y / 3.0f;
+    if (rasterParticleSkyIsChanged())
+    {
+      sky = rasterParticleShownSky(sky, 1.0f);
+    }
 
     // The rest of the half space is ground, which returns a small share of the sky's light.
     const float kGroundReflectance = 0.15f;
@@ -195,7 +247,9 @@ vec3 rasterParticleLight(RasterParticleEmitterGpu emitter, vec3 position, float 
     if ((emitter.kind.z & RASTER_PARTICLES_FLAG_ADDITIVE) == 0)
     {
       // The open air's in-scatter, which a drop in a room does not have in front of it.
-      radiance += inScatter * (particleArgs.media.y * skyShare);
+      radiance += rasterParticleSkyIsChanged()
+        ? rasterParticleShownSky(inScatter * particleArgs.media.y, 1.0f - saturate(calcBt709Luminance(transmittance))) * skyShare
+        : inScatter * (particleArgs.media.y * skyShare);
     }
   }
   return radiance;

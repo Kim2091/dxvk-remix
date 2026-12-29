@@ -50,11 +50,6 @@
 #include "rtx_mod_manager.h"
 #include "rtx_software_omm.h"
 
-enum _NV_GPU_ARCHITECTURE_ID;
-typedef enum _NV_GPU_ARCHITECTURE_ID NV_GPU_ARCHITECTURE_ID;
-enum _NV_GPU_ARCH_IMPLEMENTATION_ID;
-typedef enum _NV_GPU_ARCH_IMPLEMENTATION_ID NV_GPU_ARCH_IMPLEMENTATION_ID;
-
 // RTX specific options
 
 namespace dxvk {
@@ -239,6 +234,13 @@ namespace dxvk {
                   "Textures on draw calls that should be treated as particles.\n"
                   "When objects are marked as particles more approximate rendering methods are leveraged allowing for more effecient and typically better looking particle rendering.\n"
                   "Generally any billboard-like blended particle objects in the original application should be classified this way.");
+    RTX_OPTION("rtx", fast_unordered_set, rasterParticleTextures, {},
+                  "Textures whose particles are always drawn by the raster particle pass, over the path traced frame, whatever rtx.rasterParticles.taggedParticles says.\n"
+                  "They cost much less than path traced particles, but light nothing and cast no shadows. The texture needs no particle tag.\n"
+                  "Draws the pass cannot reproduce, such as decals, skinned meshes and unusual blend modes, stay path traced, and the log says why.");
+    RTX_OPTION("rtx", fast_unordered_set, pathTracedParticleTextures, {},
+                  "Textures whose particles always stay path traced, whatever rtx.rasterParticles.taggedParticles says.\n"
+                  "For particles that should light the scene, cast shadows or be seen in reflections. It wins over rtx.rasterParticleTextures.");
     RTX_OPTION("rtx", fast_unordered_set, hairCardTextures, {},
                   "Textures on draw calls that should be treated as alpha-tested hair cards.\n"
                   "Tagged materials preserve fine texture detail, render as cutouts instead of alpha blends, and disable backface culling.");
@@ -247,6 +249,14 @@ namespace dxvk {
                   "Tagged surfaces show the texture as irregular patches, each taken from another place in it, that fade into each other. The controls are in the rtx.hexTiling options.\n"
                   "Do not tag textures with a regular pattern, such as bricks, planks, tiles or text: their lines break at the patch borders. It also does not suit textures that hold several unrelated images.\n"
                   "It works on solid surfaces. Cutouts, blended surfaces, decals, water, UI, sky, hair, eyes, baked terrain and animated textures stay as they are.");
+    RTX_OPTION("rtx", fast_unordered_set, highlightHostileTextures, {},
+                  "Textures on draw calls whose directly visible surfaces are outlined in lenses that highlight.\n"
+                  "See rtx.lens.highlightOnAllLenses and documentation/Lens.md.");
+    RTX_OPTION("rtx", fast_unordered_set, heatSourceTextures, {},
+                  "Textures on draw calls that are hot in thermal lens images.\n"
+                  "Other surfaces are warm when emissive and otherwise at ambient temperature with a small sun term.");
+    RTX_OPTION("rtx", fast_unordered_set, viewerLitTextures, {},
+                  "Textures on draw calls that get rtx.hostCalibration.viewerLight, usually people: skin, hair and clothes.");
     RTX_OPTION("rtx", float, hairCardMipBias, -32.0f,
                "The mip level bias applied to textures on materials tagged as hair cards. Large negative values preserve thin strand detail at a distance.");
     RTX_OPTION("rtx", float, hairCardRoughnessScale, 1.0f,
@@ -349,7 +359,8 @@ namespace dxvk {
                    "Frame time delta in milliseconds to use for rendering.\n"
                    "Setting this to 0 will use actual frame time delta for a given frame. Non-zero value allows the actual time delta to be overridden and is primarily used for automation to ensure determinism run to run without variance due to frame time fluctuations.");
 
-    RTX_OPTION_FLAG("rtx", bool, keepTexturesForTagging, false, RtxOptionFlags::NoSave, "A flag to keep all textures in video memory, which can drastically increase VRAM consumption. Intended to assist with tagging textures that are only used for a short period of time (such as loading screens). Use only when necessary!");
+    RTX_OPTION_FLAG("rtx", bool, keepTexturesForTagging, false, RtxOptionFlags::NoSave, "Keeps the textures that the game has released in video memory, which can drastically increase VRAM consumption. Intended to assist with tagging textures that are only used for a short period of time (such as loading screens). Use only when necessary!\n"
+                    "The kept textures are released when this is turned off. While video memory is nearly full, the ones released longest ago go first.");
     RTX_OPTION_ARGS("rtx.gui", float, textureGridThumbnailScale, 1.f, 
                     "A float to set the scale of thumbnails while selecting textures.\n"
                     "This will be scaled by the default value of 120 pixels.\n"
@@ -527,6 +538,10 @@ namespace dxvk {
       RTX_OPTION("rtx.displacement", float, displacementInFactor, 1.0f, "Scale factor for inwards displacement");
       RTX_OPTION("rtx.displacement", float, displacementOutFactor, 1.0f, "Scale factor for outwards displacement");
       RTX_OPTION("rtx.displacement", uint, maxIterations, 64, "The max number of times the POM raymarch will iterate.");
+      RTX_OPTION("rtx.displacement", uint, terrainMaxLayers, 0,
+                 "The most texture layers a terrain material (remixapi_MaterialInfoTerrainLayersEXT) blends per hit, "
+                 "for its colour, normal and parallax height. 0 blends all of them. Fewer layers cost less, and the "
+                 "layers left out drop from the blend.");
       RTX_OPTION("rtx.displacement", uint, coneSteps, 16,
                  "SCCR: the maximum number of cone steps per march. After that, and where a texel has no cone yet, the "
                  "march continues in linear steps like RaymarchPOM. Higher values resolve deep relief better at a "
@@ -653,6 +668,27 @@ namespace dxvk {
                  "Absorption per metre of depth below the water surface, per colour channel. Red is absorbed fastest by "
                  "default, so deep water turns blue. Higher values darken faster with depth.");
     } underwater;
+
+    // The room's own light on indirect rays, see rtx/algorithm/room_light.slangh.
+    struct RoomLight {
+      friend class ImGUI;
+      RTX_OPTION("rtx.roomLight", float, strength, 0.0f,
+                 "How much of the room's own light (rtx.roomLight.posX to negZ) reaches the scene. Games light rooms with a light without a source, a colour per direction that reaches everything; this adds it over the indirect rays, and only as far as they see free space (rtx.roomLight.reach), so corners, undersides and gaps stay dark. 1 gives an open spot all of it, 0 turns it off and costs nothing. A host sets it, for interiors only.");
+      RTX_OPTION("rtx.roomLight", float, reach, 0.0f,
+                 "The distance in world units over which 63 % of the room's light arrives along a ray before it hits a surface (95 % over three times that). Smaller values fill narrow places, higher values keep them dark. 0 uses 1.5 metres (rtx.sceneScale).");
+      RTX_OPTION("rtx.roomLight", Vector3, posX, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +X side, linear radiance. A surface that faces +X gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negX, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -X side, linear radiance. A surface that faces -X gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, posY, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +Y side, linear radiance. A surface that faces +Y gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negY, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -Y side, linear radiance. A surface that faces -Y gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, posZ, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's +Z side, linear radiance. A surface that faces +Z gets the most of it.");
+      RTX_OPTION("rtx.roomLight", Vector3, negZ, Vector3(0.0f, 0.0f, 0.0f),
+                 "The room's light that arrives from the world's -Z side, linear radiance. A surface that faces -Z gets the most of it.");
+    } roomLight;
 
     // Per-frame feature mask, see rtx_fork_frame_features.h.
     struct FrameFeatures {
@@ -893,7 +929,10 @@ namespace dxvk {
     RTX_OPTION("rtx", bool, adaptiveResolutionDenoising, true, "");
     RTX_OPTION_ENV("rtx", bool, adaptiveAccumulation, true, "DXVK_USE_ADAPTIVE_ACCUMULATION", "");
     RTX_OPTION("rtx", uint32_t, numFramesToKeepInstances, 1, "");
-    RTX_OPTION("rtx", uint32_t, numFramesToKeepBLAS, 1, "");
+    RTX_OPTION("rtx", uint32_t, numFramesToKeepBLAS, 1,
+               "Geometry and its ray tracing structures stay for this many frames after the last object that used them is "
+               "gone. A high value uses more video memory and avoids building them again when the object returns. While "
+               "rtx.memory.keepOutOfView is on, geometry that stood still stays longer than that, until memory runs short.");
     RTX_OPTION("rtx", uint32_t, numFramesToKeepLights, 100, ""); // NOTE: This was the default we've had for a while, can probably be reduced...
     RTX_OPTION("rtx", bool, clearSceneOnLastExternalMeshDestroyed, true,
                "When the last mesh created through the Remix API is destroyed, immediately clear the scene and"
@@ -978,6 +1017,13 @@ namespace dxvk {
                "Without this, a ray that crosses more cutout texels than it has interactions, such as dense grass or "
                "foliage seen at a low angle, treats the last card it hits as solid, which shows as sharp triangles of "
                "texture and background colour. Rays that do not run out of interactions are unaffected.");
+    RTX_OPTION("rtx", bool, resolveKeepsCoplanarSurfaces, false,
+               "When a resolver ray continues past a cutout or see-through texel, it skips only the triangle it passed "
+               "instead of restarting just behind that triangle's plane, so a surface lying in the same plane is still hit.\n"
+               "Without this, an alpha-tested or alpha-blended overlay drawn flush on a surface (a sign face, poster, crack "
+               "or road marking that is not tagged as a decal) makes the surface under each of its cutout texels see-through.\n"
+               "Applies to resolver rays traced with ray queries: primary and PSR rays by default, and indirect rays when "
+               "rtx.renderPassIntegrateIndirectRaytraceMode is RayQuery.");
     // Cheaper foliage in secondary (indirect) rays. Both default off.
     RTX_OPTION_ARGS("rtx.foliageRays", int, cullNonOpaqueFromBounce, -1,
                "Indirect rays at this bounce and later skip non-opaque geometry instead of alpha testing it. -1: off. "
@@ -1046,6 +1092,11 @@ namespace dxvk {
                "transmission PSR. The surface, such as distant water or glass, is then lit by the regular direct and "
                "indirect passes instead of two extra G-buffer passes. Saves GPU time when large distant water surfaces "
                "are in view, at the cost of slightly noisier far reflections. 0 = off.",
+               args.minValue = 0.0f, args.maxValue = 100000.0f);
+    RTX_OPTION_ARGS("rtx", float, psrFadeStartMeters, 0.0f,
+               "Softens the border of rtx.psrMaxDistanceMeters. Between this distance and that one, in metres, fewer and fewer "
+               "pixels get reflection and transmission PSR, chosen anew each frame, so that no line shows on water or glass "
+               "where it ends. 0 = a hard border. No effect while rtx.psrMaxDistanceMeters is 0.",
                args.minValue = 0.0f, args.maxValue = 100000.0f);
     RTX_OPTION("rtx", bool, enablePSTROutgoingSplitApproximation, true,
                "Enable transmission PSR on outgoing transmission events such as leaving translucent materials (rather than respecting no-split path PSR rule).\n"
@@ -1197,6 +1248,9 @@ namespace dxvk {
                "This is generally needed as albedo values for decals may be fairly low when dealing with opaque surfaces, but the translucent diffuse layer requires a fairly high albedo value to result in an expected look.\n"
                "The need for this option could be avoided by simply authoring decals applied to translucent materials with a higher albedo to begin with, but sometimes applications may share decals between different material types.");
 
+    RTX_OPTION("rtx", float, worldSpaceUiEmissiveIntensity, 2.0f,
+               "Emissive intensity of objects rendered as world space UI (rtx.worldSpaceUiTextures, or the WorldUI instance category).\n"
+               "These objects emit their own albedo texture at this intensity. Raise it for screens that should glow brighter.");
     RTX_OPTION("rtx", float, worldSpaceUiBackgroundOffset, -0.01f, "Distance along normal to offset objects rendered as worldspace UI, specifically for the background of screens.");
 
     struct ShadowTerminator {
@@ -1208,6 +1262,10 @@ namespace dxvk {
                  "Offset the shadow ray origin along the triangle vertex normals to avoid self-intersection. "
                  "Helps to remove the triangular shadow artifacts on a terminator region. "
                  "Note that it may introduce a noticeable light leaking if the geometry is low-poly.");
+      RTX_OPTION("rtx.shadowTerminator", bool, stopAtSurfaces, false,
+                 "Ends the shadow terminator offset in front of the first surface it would pass through, so that shadow rays never start behind a wall. "
+                 "Without it, long offsets (maxLength) let light through at the corners of rooms. "
+                 "Costs one very short ray per pixel whose offset is longer than 5 mm.");
       RTX_OPTION("rtx.shadowTerminator", float, maxArea, 0.05f, "If a polygon area is larger than this value (in square meters), then a shadow terminator offset will not be applied.");
       RTX_OPTION("rtx.shadowTerminator", float, maxLength, 0.02f, "Clamp shadow terminator length by this value (in meters).");
     };
@@ -1225,6 +1283,12 @@ namespace dxvk {
       friend class ImGUI;
 
       RTX_OPTION("rtx.subsurface", bool, enableThinOpaque, true, "Enable thin opaque material. The materials withthin opaque properties will fallback to normal opaque material.");
+      RTX_OPTION("rtx.subsurface", bool, matchThinOpaqueLighting, false,
+        "Lights very thin materials such as leaves and grass the same way in direct and in bounce light: half of the "
+        "diffuse light is reflected and the other half shines through. Without it, light sources are reflected at full "
+        "strength and barely shine through, while bounce light is already split in half. Turning it on makes leaves lit "
+        "from the front darker and leaves lit from behind much brighter. Only affects thin opaque materials with a "
+        "measurement distance of 0.05 or less that the energy-conserving BSDF does not shade.");
       RTX_OPTION("rtx.subsurface", bool, enableTextureMaps, true, "Enable texture maps such as thickness map or scattering albedo map. The corresponding subsurface properties will fallback to per-material constants if this is disabled.");
       RTX_OPTION("rtx.subsurface", float, surfaceThicknessScale, 1.0f, "Scalar of the subsurface thickness.");
       RTX_OPTION("rtx.subsurface", bool, enableDiffusionProfile, true, "Enable subsurface material. Solve subsurface rendering equation with (burley/SOTO) diffusion profile.");
@@ -1281,19 +1345,31 @@ namespace dxvk {
                "the override otherwise replaces with one global value. Materials without emission are unchanged.");
     RTX_OPTION_ARGS("rtx", float, particleSoftnessFactor, 0.05f, "Multiplier for the view distance that is used to calculate the particle blending range.",
                args.minValue = 0.0f, args.maxValue = 1.0f);
+    RTX_OPTION_ARGS("rtx", float, particleSoftnessMaxMeters, 0.0f,
+               "The longest distance, in meters, over which a particle fades out in front of the surface behind it. Without a "
+               "limit the fade grows with the view distance (rtx.particleSoftnessFactor), so a fire in front of its logs or a "
+               "wall nearly disappears from afar. 0 = no limit.",
+               args.minValue = 0.0f);
     RTX_OPTION("rtx", float, forceCutoutAlpha, 0.5f,
                "When an object is added to the cutout textures list it will have a cutout alpha mode forced on it, using this value for the alpha test.\n"
                "This is meant to improve the look of some legacy mode materials using low-resolution textures and alpha blending instead of alpha cutout as this can cause blurry halos around edges due to the difficulty of handling this sort of blending in Remix.\n"
                "Such objects are generally better handled with actual replacement assets using fully opaque geometry replacements or alpha cutout with higher resolution textures, so this should only be relied on until proper replacements can be authored.");
     RTX_OPTION("rtx", float, wboitEnergyLossCompensation, 4.f, "Multiplier for the coverage term in the weighted blended OIT imlementation - allows for some configuration to recover energy loss from the technique.  This is non physical, be careful overtuning ");
+    RTX_OPTION("rtx", bool, wboitPhysicalBrightness, false,
+      "Gives blended particles and effects the brightness that their opacity calls for, as if they were sorted and blended "
+      "one over the other. Without it their opacity counts twice and the energy compensation makes up for it on average, "
+      "so thin smoke and dust come out too dark and dense particles too bright. With it on, the energy compensation is "
+      "not used. Turn on rtx.emissiveFollowsAlphaBlend as well if glowing particles show their whole rectangle. Only applies "
+      "while rtx.wboitEnabled is on.");
     RTX_OPTION("rtx", float, wboitDepthWeightTuning, 2.f, "Allows for tuning the weighted blended OIT depth weight - which can be used to fine tune blending for various circumstances.  This control has a side effect, larger numbers here can adversely affect brightness of emissive blended materials.");
     RTX_OPTION("rtx", bool, wboitEnabled, true, "Enables the new rendering mode for handling alpha blended objects.  Changing this will trigger a shader recompile.  The new mode improves rendering accuracy, especially in cases where there are many layers of transparent things being rendered.");
     RTX_OPTION("rtx", bool, wboitAdditiveBlending, false,
       "Blends additive effects, such as fire, sparks, light shafts and rain streaks, by adding their light and leaving what "
       "is behind them as it is. Without it such an effect also covers what is behind it by its brightness times its "
       "opacity, so a faint effect in front of a bright background darkens it. Turn it on when rain, dust or glows look "
-      "dark against the sky. Effects that overlap add up, so dense fire can get brighter. Only applies while "
-      "rtx.wboitEnabled is on.");
+      "dark against the sky. Effects that overlap add up, so dense fire can get brighter. A single bright effect, such as a "
+      "muzzle flash or the glow of a lamp, gets dimmer, because rtx.wboitEnergyLossCompensation no longer brightens additive "
+      "effects. Only applies while rtx.wboitEnabled and rtx.enableEmissiveBlendModeTranslation are on.");
     RTX_OPTION_ARGS("rtx", float, wboitAdditiveBackgroundLevel, 0.0f,
       "With rtx.wboitAdditiveBlending: how bright the picture behind an additive effect usually is on screen (gamma "
       "encoded, 1 = white). A game adds such effects to its finished, gamma encoded picture, where a faint effect "
@@ -1494,12 +1570,13 @@ namespace dxvk {
                "the D3D11 path emits no sleep and no simulation or present markers.");
 
     RTX_OPTION("rtx", bool, enableExternalPreservePath, false,
-               "Lets draws submitted through the Remix API reuse the instances they produced on earlier frames when "
-               "nothing about them has changed, instead of processing every draw again each frame. Saves CPU time in "
-               "API hosts.\n"
-               "Only applies to single-submesh draws without USD replacements or particles. A wrong reuse shows as "
-               "frozen or stale geometry, so confirm it per game. The [ExternalPreserve] log line shows the preserved "
-               "and resubmitted counts.");
+               "Lets draws submitted through the Remix API whose mesh a mod replaces reuse the instances they produced on "
+               "earlier frames when nothing about them has changed, instead of processing every part of the replacement "
+               "again each frame. Saves CPU time in API hosts that draw their scene every frame, above all with mods "
+               "that replace many meshes.\n"
+               "Draws with particles, lights converted from textures or changing geometry are still processed every "
+               "frame. A wrong reuse shows as frozen or stale geometry, so confirm it per game. The [ExternalPreserve] "
+               "log line shows the preserved and resubmitted counts.");
 
     RTX_OPTION("rtx", bool, splitBlasBucketsByPreserveState, true,
                "Keeps instances that were preserved this frame in separate merged BLAS buckets from instances that were "
@@ -1523,7 +1600,9 @@ namespace dxvk {
                "keeps casting shadows and appearing in reflections. Only correct if the host never hides objects it "
                "means to remove.\n"
                "2 = Keep resident, not ray traced: the instance, its BLAS and its geometry stay resident but are left "
-               "out of the scene until shown again, so showing it again costs no geometry copies or BLAS builds.");
+               "out of the scene until shown again, so showing it again costs no geometry copies or BLAS builds.\n"
+               "While rtx.memory.keepOutOfView is on, 0 acts like 2, and the instances that were hidden the longest are "
+               "released when memory runs short.");
 
     RTX_OPTION("rtx", bool, enableRetainedPreservePath, true,
                "Lets a Remix API retained instance that has not changed since the last frame (same description, "
@@ -1577,10 +1656,10 @@ namespace dxvk {
                "within this many frames stay in buckets of their own, "
                "so streaming does not rebuild their cell's cluster every frame. 0 = off.");
     RTX_OPTION("rtx.accel", bool, originTranslation, false,
-               "With rtx.scene.originShiftEvent: when the scene origin shifts, moves the scene's instances without "
-               "rebuilding their BLASes, and moves cached merged BLASes through their TLAS instance. This avoids "
-               "rebuilding every merged bucket in one frame on each origin shift. Merged-bucket cells "
-               "(rtx.mergedBucketCellSize) use absolute coordinates, so clusters keep their keys across shifts.");
+               "When the host moves its render origin, moves the scene's instances without rebuilding their BLASes, and "
+               "moves cached merged BLASes through their TLAS instance. This avoids rebuilding every merged bucket in one "
+               "frame on each move of the origin. Merged-bucket cells (rtx.mergedBucketCellSize) use absolute "
+               "coordinates, so clusters keep their keys across moves.");
     RTX_OPTION("rtx.accel", uint32_t, clusterFoldsPerFrame, 2,
                "The most cluster keys per frame whose young buckets join their cluster. "
                "Limits the rebuild cost per frame.");
@@ -1719,9 +1798,9 @@ namespace dxvk {
                "Diagnostic, with rtx.accelMemoryLogIntervalFrames: adds an [AccelDirty] log line naming the meshes that "
                "dirtied the most merged buckets, with the reasons, an [AccelBuilt] line naming the color textures of the "
                "geometry whose own BLASes were fully built most often, and an [AccelSpatial] line with the merged buckets' "
-               "extent and overlap. With rtx.profile.detailedLogging: adds an [OmmMissing] line naming the color textures with "
-               "the most triangles that are traced without an opacity micromap. Costs CPU time while on. 0 = off, otherwise "
-               "the number of meshes to list.");
+               "extent and the number of boxes on the way of a camera ray. With rtx.profile.detailedLogging: adds an "
+               "[OmmMissing] line naming the color textures with the most triangles that are traced without an opacity "
+               "micromap. Costs CPU time while on. 0 = off, otherwise the number of meshes to list.");
     RTX_OPTION("rtx", uint32_t, ownBlasForChronicallyDirtyFrames, 3,
                "Gives geometry its own BLAS when its instance changes on this many consecutive frames, such as a view "
                "model or small skinned geometry, so it stops rebuilding the merged bucket it shares every frame. It "
@@ -1787,6 +1866,14 @@ namespace dxvk {
                "moving, slowly loses trace performance, because a refit keeps the tree built for the first pose. With "
                "this set, the BLAS is rebuilt after this many consecutive refits. Costs one full build per this many "
                "frames per such BLAS. 0 = never.");
+    RTX_OPTION("rtx", bool, refitMergedBucketsInPlace, false,
+               "Refits the BLAS a merged bucket already has when the bucket is dirtied but keeps the same members in "
+               "the same order, as happens when small skinned geometry (below rtx.minPrimsInDynamicBLAS) is posed. "
+               "Otherwise the bucket takes another BLAS from the pool, which is fully rebuilt unless it happens to hold "
+               "the same members. Only buckets built with refit support take part (skinned, recently changed or recently "
+               "created geometry), never buckets with opacity micromaps. Each refit keeps the tree built for an earlier "
+               "pose, so set rtx.maxBlasRefitsBeforeRebuild with it: after that many refits the bucket is rebuilt into "
+               "another BLAS.");
     RTX_OPTION("rtx", bool, rebuildParticleBlas, false,
                "Rebuilds the BLAS of particle geometry (instances with the particle category) on every frame its "
                "vertices change, instead of refitting it. Particles keep respawning in new places, so a refit keeps a "
@@ -1829,12 +1916,14 @@ namespace dxvk {
                     args.onChangeCallback = &EnableVsyncOnChange);
 
     // Replacement options
+    // Objects the scene keeps between frames look their replacements up when they are built, so a change of these switches
+    // must build them again.
     RTX_OPTION_ARGS("rtx", bool, enableReplacementAssets, true, "Globally enables or disables all enhanced asset replacement (materials, meshes, lights) functionality.",
                     args.flags = RtxOptionFlags::UserSetting | RtxOptionFlags::InvalidatesDrawcallTranslation);
     RTX_OPTION_ARGS("rtx", bool, enableReplacementLights, true,
                "Enables or disables enhanced light replacements.\n"
                "Requires replacement assets in general to be enabled to have any effect.",
-               args.flags = RtxOptionFlags::UserSetting);
+               args.flags = RtxOptionFlags::UserSetting | RtxOptionFlags::InvalidatesDrawcallTranslation);
     RTX_OPTION_ARGS("rtx", bool, enableReplacementMeshes, true,
                "Enables or disables enhanced mesh replacements.\n"
                "Requires replacement assets in general to be enabled to have any effect.",
@@ -1909,6 +1998,23 @@ namespace dxvk {
                  "Off: the wind is ignored and the image is unchanged.");
     };
 
+    // How rtx.windDeform runs. Each switch only changes speed, not the pose. Off is the way without it, for comparisons.
+    struct Wind {
+      RTX_OPTION("rtx.wind", bool, fastTraceBlas, true,
+                 "Builds the BLAS of an instance that sways in the wind (rtx.windDeform) for fast ray tracing, at its "
+                 "rest pose, and refits it from then on. Off: it is built for fast builds, which traces slower, and "
+                 "rebuilt at its first sway pose.");
+      RTX_OPTION("rtx.wind", bool, batchedDeform, true,
+                 "Moves every swaying instance of a frame in one compute dispatch, reading the rest pose from the mesh "
+                 "instead of copying it into the instance's buffer each frame. Needs buffer device addresses and 64-bit "
+                 "shader integers (every ray tracing GPU has them). Off: one copy and one dispatch per instance.");
+      RTX_OPTION("rtx.wind", bool, retainedUpdate, true,
+                 "When only the wind of a swaying instance changed since its last frame, its vertices are moved and its "
+                 "BLAS refit without updating the instance or its geometry, and the rest of the scene counts as "
+                 "unchanged (static BLAS buckets are kept as they are). Needs rtx.wind.batchedDeform. Off: the "
+                 "instance is updated like any changed draw, every frame.");
+    };
+
     // Textures a native D3D11 host imports with remixapi_PrepareD3D11Texture / ImportD3D11TextureEx.
     struct HostImport {
       RTX_OPTION("rtx.hostImport", bool, shareImmutableTextures, true,
@@ -1942,6 +2048,13 @@ namespace dxvk {
                  "ones. Each buffer keeps a few copies in rotation, so the GPU never reads a copy that is being written. "
                  "Skinned surfaces, refreshes while rtx.hostImport.deviceLocalStaticMeshes is on, and refreshes with "
                  "other sizes take the usual path. The image is the same. Takes effect immediately.");
+      RTX_OPTION("rtx.hostImport", bool, keepBlasOnContentRefresh, false,
+                 "Saves GPU and CPU time for meshes whose colors or texture coordinates the host refreshes every frame "
+                 "with remixapi_MeshInfoRefreshGeometryEXT while their positions stay the same, such as glows, mist and "
+                 "scrolling foam. The runtime compares the positions, normals and indices with the last refresh. When "
+                 "they are the same, it only copies the new vertices and keeps the acceleration structure and the "
+                 "instances. Skinned surfaces, meshes that sway in the wind, generated smooth normals and view models "
+                 "take the usual path. The image is the same. Takes effect with the second refresh of a mesh.");
       RTX_OPTION("rtx.hostImport", bool, deviceLocalStaticMeshes, false,
                  "Uploads static (non-skinned, indexed) Remix API meshes to GPU memory when they are created, and uses "
                  "those buffers directly, instead of keeping a CPU-visible copy and a second GPU copy. Saves system "
@@ -2216,8 +2329,6 @@ namespace dxvk {
     static void updateUpscalerFromTaauPreset();
     static void updateUpscalerFromXeSSPreset();
     static void updatePresetFromUpscaler();
-    static NV_GPU_ARCHITECTURE_ID getNvidiaArch();
-    static NV_GPU_ARCH_IMPLEMENTATION_ID getNvidiaChipId();
     static void updateGraphicsPresets(DxvkDevice* device);
     static void updateLightingSetting();
     static void updatePathTracerPreset(PathTracerPreset preset);

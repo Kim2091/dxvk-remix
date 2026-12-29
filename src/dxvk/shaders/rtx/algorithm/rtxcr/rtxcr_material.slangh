@@ -29,6 +29,7 @@ struct SssTracingResult
   vec2 textureCoordinates;
   uint subsurfaceMaterialIndex;
   bool hasHit;
+  bool isViewModel;
   float hitDistance;
 };
 
@@ -84,6 +85,16 @@ SssTracingResult traceSssRay(
   // Construct hit info from the hit
   RAY_HIT_INFO_CREATE_RAY_QUERY_COMMITTED(rayHitInfo, rayQuery)
 
+  if (!rayHitInfo.hasHit)
+  {
+    // A miss has no surface to load.
+    SssTracingResult missResult = (SssTracingResult)0;
+    missResult.hasHit = false;
+    missResult.hitDistance = -1.0f;
+    missResult.subsurfaceMaterialIndex = SURFACE_INDEX_INVALID;
+    return missResult;
+  }
+
   // Resolve normal and TexCoord
   RayInteraction sssRayInteraction = rayInteractionCreate(sssSampleRay, rayHitInfo);
   Surface sssSampleSurface = surfaces[sssRayInteraction.surfaceIndex];
@@ -95,6 +106,7 @@ SssTracingResult traceSssRay(
   // Construct sss tracing result
   SssTracingResult sssTracingResult;
   sssTracingResult.hasHit = rayHitInfo.hasHit;
+  sssTracingResult.isViewModel = sssSampleSurface.isViewModel;
   sssTracingResult.hitDistance = sssTracingResult.hasHit ? rayHitInfo.hitDistance : -1.0f;
   sssTracingResult.subsurfaceMaterialIndex = sssTracingResult.hasHit ? sssOpaqueSurfaceMaterial.subsurfaceMaterialIndex : SURFACE_INDEX_INVALID;
   sssTracingResult.sssMinimalSurfaceInteraction.position = surfaceInteraction.position;
@@ -263,8 +275,17 @@ SssDiffusionProfileResult evalSssDiffusionProfile(
 
     /// Evaluate BSSRDF
 
-    const vec3 shadingNormal = sssTracingResult.normal;
-    const vec3 inputDirection = visibility.rayDirection;
+    vec3 shadingNormal = sssTracingResult.normal;
+    vec3 inputDirection = visibility.rayDirection;
+
+    // View-model surfaces are lit in the view-model camera's world, see ViewModelArgs.
+    // The sample's own flag decides, as the disk ray can hit another instance with the same material.
+    if (sssTracingResult.isViewModel)
+    {
+      shadingNormal = normalize(mul(shadingNormal, cb.viewModelArgs.viewModelToWorld));
+      inputDirection = normalize(mul(cb.viewModelArgs.worldToViewModel, inputDirection));
+    }
+
     const float /* n.l */ normalDotInputDirection = max(dot(inputDirection, shadingNormal), 0.0f);
 
     sssScatteringWeight += RTXCR_EvalBssrdf(subsurfaceSample, float3(sssLightSample.radiance), float(normalDotInputDirection)) * commonLightThroughput;

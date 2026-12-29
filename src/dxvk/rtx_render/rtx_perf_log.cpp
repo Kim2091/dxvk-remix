@@ -19,6 +19,7 @@
 #include "rtx_raster_first_hit.h"
 #include "rtx_sparse_rendering.h"
 #include "rtx_pathtracer_integrate_indirect.h"
+#include "rtx_numos.h"
 #include "rtx_options.h"
 #include "../../util/util_fast_cache.h"
 #include "../dxvk_device.h"
@@ -235,6 +236,7 @@ namespace dxvk {
     const uint64_t csSyncUs = counters.getCtr(DxvkStatCounter::CsSyncTicks);
     const uint64_t gpuSyncUs = counters.getCtr(DxvkStatCounter::GpuSyncTicks);
     const uint64_t latencyNs = perf::g_latencyWaitNs.load(std::memory_order_relaxed);
+    const perf::FrameTimeTotals totals = perf::FrameTimeTotals::read(nowNs);
 
     const auto startWindow = [&]() {
       m_w = Window();
@@ -265,6 +267,7 @@ namespace dxvk {
       m_prevCsSyncUs = csSyncUs;
       m_prevGpuSyncUs = gpuSyncUs;
       m_prevLatencyNs = latencyNs;
+      m_prevTotals = totals;
     };
 
     if (m_started && frameId > m_lastFrameId + 2) {
@@ -318,6 +321,7 @@ namespace dxvk {
     r.appOnCsMs = deltaMs(csSyncUs, m_prevCsSyncUs);
     r.cpuOnGpuMs = deltaMs(gpuSyncUs, m_prevGpuSyncUs);
     r.latencyWaitMs = latencyNs >= m_prevLatencyNs ? float(double(latencyNs - m_prevLatencyNs) / 1e6) : 0.f;
+    r.split = perf::splitFrameTime(double(nowNs - m_lastFrameNs) / 1e6, m_prevTotals, totals);
     r.cpu = cpu;
     readChanges(ctx, r.changes);
     snapshot();
@@ -365,6 +369,8 @@ namespace dxvk {
     w.transientKept += cpu.transientKept;
     w.transientMoved += cpu.transientMoved;
     w.transientPosed += cpu.transientPosed;
+    w.transientWind += cpu.transientWind;
+    w.transientContent += cpu.transientContent;
     w.transientBuilt += cpu.transientBuilt;
     w.transientDeclined += cpu.transientDeclined;
     w.transientUnseenKept += cpu.transientUnseenKept;
@@ -413,6 +419,7 @@ namespace dxvk {
         const FrameRec& s = m_ring[*it % kRing];
         if (s.frameId == *it) {
           emitSpike(s, m_labels);
+          emitSpikeRest(s);
         }
         it = m_pendingSpikes.erase(it);
       } else {
@@ -476,6 +483,26 @@ namespace dxvk {
     }
     Logger::warn(str::format("[Spike] frame=", r.frameId, " ms=", f2(r.frameMs), " median=", f2(r.medianMs),
       " gpuBusyEst=", f2(r.gpuBusyMs), cpu, gpu, changes, anyApi ? api : std::string(" | api: none")));
+  }
+
+  void RtxPerfLog::emitSpikeRest(const FrameRec& r) {
+    static constexpr const char* kPartNames[perf::kFramePartCount] = { "rest", "timedParts", "noWork" };
+    static constexpr const char* kOtherNames[perf::kFramePartCount] = { "other", "ownWork", "outsideRuntime" };
+    // Shares below this many milliseconds are left out.
+    constexpr double kShownMs = 0.05;
+
+    std::string parts;
+    for (uint32_t p = 0; p < perf::kFramePartCount; ++p) {
+      parts += str::format(" | ", kPartNames[p], "=", f2(r.split.partMs[p]), ":");
+      for (uint32_t s = 0; s < perf::kSpentCount; ++s) {
+        if (r.split.spentMs[p][s] >= kShownMs) {
+          parts += str::format(" ", perf::kSpentNames[s], "=", f2(r.split.spentMs[p][s]));
+        }
+      }
+      parts += str::format(" ", kOtherNames[p], "=", f2(r.split.otherMs[p]));
+    }
+    Logger::warn(str::format("[SpikeRest] frame=", r.frameId, " ms=", f2(r.frameMs), parts,
+      " | most of it: ", perf::largestShare(r.split)));
   }
 
   void RtxPerfLog::logInterval(RtxContext& ctx) {
@@ -565,7 +592,8 @@ namespace dxvk {
                        ",collected:", f2(double(w.transientCollected) / n),
                        ",builtNew:", f2(double(w.transientBuiltNew) / n), ",builtMovedFull:", f2(double(w.transientBuiltMovedFull) / n),
                        ",builtDesc:", f2(double(w.transientBuiltDescription) / n), ",builtAssets:", f2(double(w.transientBuiltAssets) / n),
-                       ",builtBlocked:", f2(double(w.transientBuiltBlocked) / n)) +
+                       ",builtBlocked:", f2(double(w.transientBuiltBlocked) / n),
+                       ",wind:", f2(double(w.transientWind) / n), ",content:", f2(double(w.transientContent) / n)) +
            str::format(" lightSlotsUploadedPerFrame=", f2(double(w.lightSlotsUploaded) / n)) +
            str::format(" apiLightsReplacedPerFrame=", f2(double(w.apiLightsReplaced) / n)) +
            triple("csExecAll", w.csExecMs) + triple("csIdleAll", w.csIdleMs) + triple("appWaitOnCs", w.appOnCsMs) +
@@ -629,6 +657,7 @@ namespace dxvk {
     uint64_t tris = 0, alphaTris = 0, ommUserTris = 0, ommReadyTris = 0;
     uint32_t geomOpaque = 0, geomNonOpaque = 0, solidNonOpaque = 0;
     uint64_t solidNonOpaqueTris = 0;
+    OmmCoverageRules::Tally ommCoverage;
     // The see-through surfaces of view models that camera rays can hit (rtx.viewModel.passSeeThroughLayers).
     uint32_t viewModelLayers = 0;
 
@@ -682,6 +711,9 @@ namespace dxvk {
             solidNonOpaqueTris += prims;
           }
         }
+      }
+      if (omm) {
+        omm->tallyCoverage(*inst, prims, ommCoverage);
       }
       if (omm && OpacityMicromapManager::usesOpacityMicromap(*inst)) {
         ommUsers += slots;
@@ -817,6 +849,12 @@ namespace dxvk {
       ctx.getCommonObjects()->metaSharc().getUpdateInterval(),
       " countedFrames=", ptPerformanceCounters.frames,
       " splitQueryLeft=", splitQueryListed < 0.0f ? std::string("-") : f2(100.0 * splitQueryListed),
+
+      " indirectSkyMissesPerFrame=", ptPerformanceCounters.frames
+        ? f2(double(rc[PT_PERFORMANCE_COUNTER_INDIRECT_MISSES]) / double(ptPerformanceCounters.frames))
+        : std::string("-"),
+      " indirectHazeWeight=", f3(ctx.getCommonObjects()->metaNumos().indirectHazeWeight()),
+      " hazeFogDepth=", f3(ctx.getCommonObjects()->metaNumos().indirectHazeFogDepth()),
       " | render=", last.cpu.renderW, "x", last.cpu.renderH, " output=", last.cpu.outputW, "x", last.cpu.outputH,
       " upscaler=", int(RtxOptions::upscalerType()), " rayReconstruction=", RtxOptions::isRayReconstructionEnabled() ? 1 : 0,
       " dlssProfile=", int(RtxOptions::qualityDLSS()), " dlssNR=", last.cpu.dlssNr ? 1 : 0,
@@ -837,7 +875,8 @@ namespace dxvk {
       const OpacityMicromapManager::ChurnStats churn = const_cast<OpacityMicromapManager*>(omm)->takeChurnStats();
       Logger::info(str::format("[OmmChurn] textureChangeRebakes=", churn.textureChangeRebakes,
         " (kept: slotReused=", churn.slotReusedSkips, " sameSize=", churn.sameExtentSkips, ")",
-        " lostRerequests=", churn.lostRerequests, " evictions=", churn.evictions,
+        " lostRerequests=", churn.lostRerequests, " (dropped while queued ", churn.droppedRerequests, ")",
+        " requestsDropped=", churn.requestsDropped, " bakesRestarted=", churn.bakesRestarted, " evictions=", churn.evictions,
         " (younger than minUsageFrameAge ", churn.evictedYoungerThan900, ")",
         " mergedInUseRefreshes=", churn.mergedTouches,
         // The request filter's table: hashes waiting in it now against its cap, entries dropped as stale, and
@@ -853,6 +892,7 @@ namespace dxvk {
         " foliageCullDiffuse=", RtxOptions::cullNonOpaqueOnDiffuseRays() ? 1 : 0,
         " foliageFastRayMode=", RtxOptions::fastRayMode()));
       omm->logCacheCensus();
+      const_cast<OpacityMicromapManager*>(omm)->logCoverage(ommCoverage);
     }
     D3d9Alpha::logStats(omm);
   }

@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include <array>
+#include <cmath>
 #include <mutex>
 
 // The C header refuses to compile for 32-bit targets, but the bridge client only needs its types.
@@ -109,6 +110,31 @@ constexpr bool textureFormatSupported(uint32_t format) {
          format == 97 || (format >= 131 && format <= 146);
 }
 
+// Returns true when the runtime can read a material's cover (remixapi_MaterialInfoCoverEXT), apart from its texture
+// slots, which the runtime checks as it plans them.
+inline bool materialCoverReadable(const remixapi_MaterialInfoCoverEXT& info) {
+  constexpr uint32_t kBody = uint32_t(sizeof(remixapi_MaterialInfoCoverEXT) - offsetof(remixapi_MaterialInfoCoverEXT, bodySize));
+  if (info.revision < 1 || info.bodySize < kBody || (info.flags & ~REMIXAPI_MATERIAL_COVER_FLAG_VERTEX_ALPHA) != 0) {
+    return false;
+  }
+  const auto finite3 = [](const float (&v)[3]) {
+    return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+  };
+  const auto zero3 = [](const float (&v)[3]) {
+    return v[0] == 0.f && v[1] == 0.f && v[2] == 0.f;
+  };
+  if (!finite3(info.tint) || info.tint[0] < 0.f || info.tint[1] < 0.f || info.tint[2] < 0.f || !finite3(info.up) ||
+      !std::isfinite(info.roughness) || info.roughness < 0.f || info.roughness > 1.f || !std::isfinite(info.threshold) ||
+      !std::isfinite(info.noiseAmount) || !std::isfinite(info.edge) || info.edge < 0.f ||
+      !std::isfinite(info.textureScale) || info.textureScale < 0.f || !std::isfinite(info.detailScale) || info.detailScale < 0.f ||
+      !std::isfinite(info.vertexAlphaShift)) {
+    return false;
+  }
+  // A cover that reads any texture needs both directions.
+  const bool textured = info.albedo.texture != 0 || info.normal.texture != 0 || info.detailNormal.texture != 0 || info.noise.texture != 0;
+  return finite3(info.axisU) && finite3(info.axisV) && (!textured || (!zero3(info.axisU) && !zero3(info.axisV)));
+}
+
 // Returns true when use is a use that QueryFormatSupport knows.
 // textureUse: REMIXAPI_FORMAT_USE_TEXTURE, which came with 1.6, is known.
 constexpr bool isKnownFormatUse(uint32_t use, bool textureUse = true) {
@@ -150,13 +176,19 @@ constexpr uint32_t runtimeStructRevision(uint32_t function, remixapi_StructType 
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_DETAIL_LAYER_WEIGHTS_EXT:
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SKY_LIT_PARTICLE_EXT:
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPEN_PBR_EXT:
+    case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT:
+    case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT:
       return 1;
     // Revision 2 takes occlusionTexture (per-pixel specular occlusion map).
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_SPECULAR_OCCLUSION_EXT:
       return 2;
-    // Revision 2 takes REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY.
+    // Revision 2 takes REMIXAPI_DIELECTRIC_SPECULAR_FLAG_DIRECT_ONLY, revision 3 LEVEL_IN_NORMAL_ALPHA.
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_DIELECTRIC_SPECULAR_EXT:
-      return 2;
+      return 3;
+    // Revision 2 reads the medium's look (in-scatter, reflection scale, shore fade) from a 64-byte body, and still
+    // takes the 40-byte revision 1 body. Revision 3 reads the sparkle from a 72-byte body.
+    case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT:
+      return 3;
     // Revision 2 takes REMIXAPI_ALPHA_SOURCE_ALBEDO_MAX_RGB.
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_MAPPING_EXT:
     // Revision 2 takes the palette bands.
@@ -179,8 +211,11 @@ constexpr uint32_t runtimeStructRevision(uint32_t function, remixapi_StructType 
     switch (sType) {
     case REMIXAPI_STRUCT_TYPE_CAMERA_INFO:
     case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT:
-    case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT:
+    case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT:
       return 1;
+    // Revision 2 takes REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK.
+    case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT:
+      return 2;
     default:
       return 0;
     }
@@ -221,6 +256,7 @@ constexpr uint32_t runtimeStructRevision(uint32_t function, remixapi_StructType 
     case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_USD_EXT:
     case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_GOBO_EXT:
     case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_INDIRECT_EXT:
+    case REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT:
     case REMIXAPI_STRUCT_TYPE_ASSET_KEY_EXT:
       return 1;
     default:
@@ -290,6 +326,9 @@ constexpr bool bridgeForwardsStructForVersion(uint32_t function, remixapi_Struct
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SKY_LIT_PARTICLE_EXT:
     case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_ALBEDO_TINT_EXT:
       return true;
+    // The terrain layers carry texture paths, so the bridge serializes them field by field.
+    case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT:
+      return vnextClient;
     default:
       return materialClient && isFlatStruct(sType);
     }
@@ -329,7 +368,7 @@ constexpr bool bridgeForwardsStructForVersion(uint32_t function, remixapi_Struct
     }
   case REMIXAPI_FUNCTION_SETUP_CAMERA:
     return sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO || sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT ||
-           sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT;
+           sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT || sType == REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT;
   case REMIXAPI_FUNCTION_CREATE_TEXTURE:
     return sType == REMIXAPI_STRUCT_TYPE_TEXTURE_INFO ||
            (materialClient && sType == REMIXAPI_STRUCT_TYPE_TEXTURE_INFO_HOST_IMPORT_EXT);

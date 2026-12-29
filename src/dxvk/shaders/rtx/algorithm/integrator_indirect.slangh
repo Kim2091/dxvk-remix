@@ -37,7 +37,9 @@
 #include "rtx/pass/sharc/sharc_integrator_hooks.slangh"
 #include "rtx/pass/sparse_rendering/sparse_rendering.slangh"
 #include "rtx/algorithm/sky_provider.slangh"
+#include "rtx/algorithm/room_light.slangh"
 #include "rtx/pass/integrate/integrate_indirect_split.h"
+#include "rtx/algorithm/translucent_medium.slangh"
 
 // The [SoftOmm] resolve counter slot of the resolve loop below.
 #undef SOFT_OMM_RESOLVE_PASS_ID
@@ -111,6 +113,7 @@ PathState pathStateCreateEmpty(GeometryFlags geometryFlags)
 #endif
   pathState.skyGatherEligible = false;
   pathState.neeCacheSampled = false;
+  pathState.distanceBeforeLeg = 0.0f;
   pathState.segmentHitDistance = 0.0;
 
   pathState.rayMask = OBJECT_MASK_ALL | (geometryFlags.objectMask & OBJECT_MASK_ALL_DYNAMIC);
@@ -200,7 +203,7 @@ bool sampleLightNeeCache(inout RAB_RandomSamplerState rtxdiRNG, inout RNG random
   //       Also, it's an approximate importance sample and does not need to be exact, so we just skip the calculation here for better performance.
   float specularRatio = calcBt709Luminance(opaqueSurfaceMaterialInteraction.baseReflectivity)
     / calcBt709Luminance(opaqueSurfaceMaterialInteraction.albedo + opaqueSurfaceMaterialInteraction.baseReflectivity);
-  vec2 uniformRandomNumber = vec2(getNextSampleBlueNoise(randomState), getNextSampleBlueNoise(randomState));
+  vec2 uniformRandomNumber = vec2(getNextSampleFineBlueNoise(randomState), getNextSampleFineBlueNoise(randomState));
 
   cell.sampleLightCandidate(rtxdiRNG, uniformRandomNumber,
     surfaceInteraction.position, viewDirection,
@@ -254,6 +257,22 @@ NrcProgressState updateNrcOnHit(
   return nrcProgressState;
 }
 
+// Returns the transmittance of the medium along the last leg of a ray.
+vec3 calculateMediumTransmittance(uint mediumMaterialIndex, RayInteraction rayInteraction)
+{
+  const MemoryPolymorphicSurfaceMaterial memoryPolymorphicSurfaceMaterial = surfaceMaterials[mediumMaterialIndex];
+  const TranslucentSurfaceMaterial translucentSurfaceMaterial = translucentSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
+
+  if (rayInteractionHasHit(rayInteraction))
+  {
+    return translucentSurfaceMaterialEvalVolumeTransmittance(translucentSurfaceMaterial, rayInteraction.hitDistance);
+  }
+
+  // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
+  // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
+  return translucentSurfaceMaterialEvalInfiniteVolumeTransmittance(translucentSurfaceMaterial);
+}
+
 // Returns the ray along which the unordered surfaces of the segment in flight are resolved.
 Ray createIndirectUnorderedResolveRay(PathState pathState, RayHitInfo rayHitInfo)
 {
@@ -292,7 +311,7 @@ float3 evalIndirectSkyRadiance(PathState pathState)
                                       /*isPrimaryRay=*/ false,
                                       /*applySkyIndirectScale=*/ pathState.skyGatherEligible,
                                       NUMOS_SKY_DISKS_NONE);
-    skyRadiance = skyProviderHazeSky(skyRadiance, pathState.origin, pathState.direction, 1u);
+    skyRadiance = skyProviderHazeSky(skyRadiance, pathState.origin, pathState.direction, 1u, cb.indirectHazeWeight);
   }
   else
   {
@@ -356,16 +375,16 @@ void integratePathVertex(
 
     uint numUnorderedInteractions = 0;
     
-    float nearestContributorDistance = floatMax;
+    LayerDistance layerDistance = layerDistanceNone();  // not used here
     resolveVertexUnordered<RAY_FLAG_CULL_OPAQUE, true, true>(
       resolveMode, unorderedResolveRay,
       unorderedRayMask, pathState.portalSpace,
       /* useIntersectionBillboards = */ cb.enableBillboardOrientationCorrection,
       /* maxSteps = */ 32,
       pathState.accumulatedHitDistance, pathState.getUnorderedApproximationSelectionProbability(),
-      radianceAttenuation, emissiveRadiance,
+      /* fogPerUnit = */ 1.0f, radianceAttenuation, emissiveRadiance,
       numUnorderedInteractions, 
-      pathState.decalEncountered, decalMemory, decalEmissiveRadiance, unorderedSurfaceIndex, nearestContributorDistance);
+      pathState.decalEncountered, decalMemory, decalEmissiveRadiance, unorderedSurfaceIndex, layerDistance);
 
     if ((cb.debugView == DEBUG_VIEW_SECONDARY_UNORDERED_INTERACTIONS 
          || cb.debugView == DEBUG_VIEW_SECONDARY_RAY_AND_UNORDERED_INTERACTIONS)
@@ -466,7 +485,7 @@ void integratePathVertex(
 
     if (pathState.bounceIteration == 1)
     {
-      pathState.firstBounceHitDistance = float16_t(min(float16Max, pathState.segmentHitDistance));
+      pathState.firstBounceHitDistance = float16_t(min(float16Max, pathState.distanceBeforeLeg + pathState.segmentHitDistance));
     }
   }
   else if (!pathState.continueResolving)
@@ -475,13 +494,23 @@ void integratePathVertex(
     // Note: True misses going out into infinity will have no hit in the ray interaction and the continue resolving flag set to false. This is in contrast to misses
     // which may require further resolving which may be needed in cases of skipping specific pieces of geometry while still wishing to continue traversal.
 
+    // rtx.profile.countIndirectMisses
+    ptPerformanceCounterAdd(PT_PERFORMANCE_COUNTER_INDIRECT_MISSES, true);
+
     // NRD reads a hit distance of 0 as a skipped lobe, so a sky seen by the first bounce reports a very distant hit instead.
     if (pathState.bounceIteration == 1 && cb.enableDenoiserMissHitDistance)
     {
       pathState.firstBounceHitDistance = float16_t(float16Max);
     }
 
-    const float3 skyRadiance = evalIndirectSkyRadiance(pathState);
+    float3 skyRadiance = evalIndirectSkyRadiance(pathState);
+
+    // The medium's part of the throughput is applied further down, after this radiance is accumulated,
+    // so the sky takes it here. Camera and PSR rays attenuate the sky in the same way.
+    if (pathState.mediumMaterialIndex != SURFACE_INDEX_INVALID)
+    {
+      skyRadiance *= calculateMediumTransmittance(pathState.mediumMaterialIndex, rayInteraction);
+    }
 
     emissiveRadiance += skyRadiance * radianceAttenuation;
     
@@ -491,6 +520,25 @@ void integratePathVertex(
 #endif
   }
  
+#if !SHARC_UPDATE
+  // Add the room's own light (rtx.roomLight.*). It must come before the caches below, which may end the path here and
+  // which hold only the light of the lamps and the sky.
+  if (roomLightReaches(pathState) && !pathState.continueResolving)
+  {
+    const bool hasHit = rayInteractionHasHit(rayInteraction);
+    if (pathState.skyGatherEligible)
+    {
+      // Without the fog's attenuation: this light is everywhere in the air, so fog on the way sends on as much as it takes away.
+      emissiveRadiance += roomLightAlongMatteRay(pathState.direction, hasHit, pathState.segmentHitDistance);
+    }
+    else if (hasHit && polymorphicSurfaceMaterialInteractionGetTypeHelper(polymorphicSurfaceMaterialInteraction) == surfaceMaterialTypeOpaque)
+    {
+      emissiveRadiance += roomLightOnSeenSurface(
+        opaqueSurfaceMaterialInteractionCreate(polymorphicSurfaceMaterialInteraction)) * radianceAttenuation;
+    }
+  }
+#endif
+
   // Handle emissive radiance and attenuation from the Resolve function
 
   // Note: When accumulating radiance/throughput from the resolve logic, emissive takes priority
@@ -525,21 +573,22 @@ void integratePathVertex(
     const MemoryPolymorphicSurfaceMaterial memoryPolymorphicSurfaceMaterial = surfaceMaterials[pathState.mediumMaterialIndex];
     const TranslucentSurfaceMaterial translucentSurfaceMaterial = translucentSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
 
-    // Calculate the volume transmittance
+    // Calculate the volume transmittance and the medium's in-scatter (translucent_medium.slangh)
+    // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
+    // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
 
-    vec3 volumeTransmittance;
+    RNG skyShareRng = createRNG(pathState.pixelCoordinate, cb.frameIdx, kWaterSkyShareRngOffset + uint(pathState.bounceIteration));
+    const float skyShare = translucentMediumSkyShare(translucentSurfaceMaterial, pathState.origin, 1u, skyShareRng);
 
-    if (rayInteractionHasHit(rayInteraction))
+    bool hasInScatter;
+    vec3 inScatter;
+    const vec3 volumeTransmittance = translucentMediumEvalSegment(
+      translucentSurfaceMaterial, rayInteractionHasHit(rayInteraction), rayInteraction.hitDistance,
+      /*applyShoreFade=*/ false, skyShare, hasInScatter, inScatter);
+
+    if (hasInScatter)
     {
-      volumeTransmittance = translucentSurfaceMaterialEvalVolumeTransmittance(
-        translucentSurfaceMaterial, rayInteraction.hitDistance);
-    }
-    else
-    {
-      // Note: Assume infinite hit distance on miss. This wouldn't be true with things that have a practical tMax
-      // value (such as NEE rays), but for the geometry resolver this is a fine assumption.
-      volumeTransmittance = translucentSurfaceMaterialEvalInfiniteVolumeTransmittance(
-        translucentSurfaceMaterial);
+      accumulateRadiance(pathState, inScatter);
     }
 
     accumulateThroughput(pathState, volumeTransmittance);
@@ -593,12 +642,19 @@ void integratePathVertex(
       }
 #endif
 
-      if (pathState.neeCacheSampled)
+      // Note: The sample leaves out the back of a one-sided surface, which rays inside a medium can hit.
+      if (pathState.neeCacheSampled && (rayInteraction.frontHit || !surface.isOneSided))
       {
         lightSelectionPDF = cell.searchCandidate(surfaceIndex, primitiveIndex);
         if (lightSelectionPDF > 0.0 && shouldSampleObject)
         {
           lightSelectionPDF /= NEECacheUtils.getSurfacePrimitiveCount(surfaceIndex, PrimitiveIDPrefixSum);
+        }
+
+        // A cell that lost its candidates to a mesh rebuild still takes NEE samples from its cached ones.
+        if (cb.neeCacheArgs.enableReshuffleResilience && cell.getCandidateCount() == 0)
+        {
+          lightSelectionPDF = cell.searchCachedSamplePdf(surfaceInteraction.position) * surfaceInteraction.triangleArea;
         }
       }
     }
@@ -617,6 +673,7 @@ void integratePathVertex(
 
   if (pathState.continueResolving)
   {
+    pathState.distanceBeforeLeg = pathState.distanceBeforeLeg + pathState.segmentHitDistance;
     return;
   }
 
@@ -638,7 +695,9 @@ void integratePathVertex(
     float misWeight = 1.0;
     if (lightSelectionPDF > 0.0)
     {
-      misWeight = NEECacheUtils.calculateBRDFSampleMISWeight(surfaceInteraction, pathState.direction, pathState.segmentHitDistance, lightSelectionPDF, pathState.solidAnglePdf);
+      misWeight = NEECacheUtils.calculateBRDFSampleMISWeight(
+        surfaceInteraction, pathState.direction, pathState.distanceBeforeLeg + pathState.segmentHitDistance,
+        lightSelectionPDF, pathState.solidAnglePdf);
     }
 
     const vec3 emissiveLightRadiance = emissiveLight * misWeight;
@@ -716,10 +775,15 @@ void integratePathVertex(
         continuationLobe == opaqueLobeTypeOpacityTransmission :
         continuationLobe == translucentLobeTypeSpecularTransmission;
 
-      if (!passesThrough)
+      if (passesThrough)
+      {
+        pathState.distanceBeforeLeg = pathState.distanceBeforeLeg + pathState.segmentHitDistance;
+      }
+      else
       {
         pathState.solidAnglePdf = solidAnglePdf;
         pathState.neeCacheSampled = false;
+        pathState.distanceBeforeLeg = 0.0f;
       }
 
       // Classifies the lobe that generated this ray for skyIndirectRadianceScale. Only an opaque diffuse
@@ -1032,7 +1096,7 @@ void integratePathVertex(
         opaqueSurfaceMaterialInteraction.isotropicRoughness,
         rayInteraction.hitDistance / pathState.accumulatedHitDistance);
 
-      const float continueSample = getNextSampleBlueNoise(randomState);
+      const float continueSample = getNextSampleFineBlueNoise(randomState);
       // Note: <= used to ensure path never continues if the probability is 0 (and to avoid NaNs in the
       // throughput when the probability is divided into it).
       const bool terminate = continueProbability <= continueSample;
@@ -1487,7 +1551,7 @@ void integrateIndirectPath(
   pathState.solidAnglePdf = asfloat(neeCacheThreadTask.x);
 #if !SHARC_UPDATE
   // Integrate NEE's sample never reaches a cache cell, so an update path has to bring all of the emission itself.
-  pathState.neeCacheSampled = neeCacheThreadTask.y != 0;
+  pathState.neeCacheSampled = (neeCacheThreadTask.y & 1u) != 0;
 #endif
   pathState.coneSpreadAngle = calculateSpreadAngleFromSolidAnglePdf(pathState.coneSpreadAngle, firstSampledSolidAnglePdf);
   // Enable nee cache for PSR reflection, which cannot be handled by ReSTIR GI.
@@ -1507,7 +1571,10 @@ void integrateIndirectPath(
   
   initNrc(pathState, gbufferPixelCoordinate, isNrcUpdate, geometryFlags, firstSampledSolidAnglePdf);
 
-  initReSTIRGI(pathState, geometryFlags, firstHitPerceptualRoughness, firstSampledLobePdf, firstSampledSolidAnglePdf);
+  // ReSTIR GI takes the radiance divided by the PDF of the whole sample, which includes the first bounce's Russian roulette.
+  const float firstContinueProbability = uint16BitsToF32(uint16_t(neeCacheThreadTask.y >> 16));
+  initReSTIRGI(pathState, geometryFlags, firstHitPerceptualRoughness, firstSampledLobePdf,
+    firstSampledSolidAnglePdf * firstContinueProbability);
 
   // Note: Initialize the continue path flag based on if an indirect ray should actually be cast, e.g. if the PDF
   // and throughput are non-zero (as these being 0 indicates often that the sampled ray direction is invalid and should

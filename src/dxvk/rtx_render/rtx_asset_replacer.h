@@ -22,6 +22,7 @@
 #pragma once
 
 #include "rtx_asset_resolver.h"
+#include "rtx_changed_assets.h"
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,9 @@
 #include "rtx_mod_manager.h"
 #include "rtx_utils.h"
 #include "rtx_lights_data.h"
+#include "rtx_lens_types.h"
+
+#include "rtx_point_instancer_distances.h"
 #include "rtx_zone.h"
 
 namespace dxvk {
@@ -71,6 +75,7 @@ namespace dxvk {
       eMesh,
       eLight,
       eGraph,
+      eLens,
       eNone,
     };
     Categorizer categories;
@@ -80,6 +85,7 @@ namespace dxvk {
 
     std::optional<RtxParticleSystemDesc> particleSystem;
     std::optional<LightData> lightData;
+    std::optional<LensReplacement> lensData;
     // Shared pointer because multiple AssetReplacements can use the same material.
     // Set to null if the mesh should use the original material instead
     std::shared_ptr<MaterialData> materialData;
@@ -94,6 +100,7 @@ namespace dxvk {
     // Stored as shared_ptr so downstream consumers (DrawCallTransforms, RtSurface,
     // PointInstancerBatch) can safely reference the data across frame boundaries.
     std::shared_ptr<std::vector<Matrix4>> instancesToObject;
+    PointInstancerDistances instancerDistances;
     // If this replacement represents a single instance from a pointInstancer, then this will 
     // contain the index of the instance in the pointInstancer.
     uint32_t pointInstanceIndex = kInvalidPointInstanceIndex; 
@@ -147,6 +154,18 @@ namespace dxvk {
     std::vector<AssetReplacement> replacements;
     // Indicates anything using this ReplacementBucket should stop rendering and be cleaned up
     mutable std::atomic<bool> stale { false };
+
+    // rtx.usd.loadMeshesOnDemand: the prim to read a mesh replacement from, empty once it has been read.
+    // Until then `replacements` holds at most the original draw, if the mod keeps it, so that a draw shows no more than that.
+    std::string unreadPrim;
+    // Hashes of the materials an unread mesh uses that also replace materials of the game, for collectMeshesUsingMaterials.
+    std::vector<XXH64_hash_t> unreadMaterials;
+    // Set by the first lookup of an unread bucket, which asks for its geometry. Render thread only.
+    mutable bool isRequested = false;
+
+    bool isUnread() const {
+      return !unreadPrim.empty();
+    }
   };
 
   struct SecretReplacement {
@@ -285,6 +304,55 @@ namespace dxvk {
       map.insert_or_assign(hash, std::move(bucket));
     }
 
+    // The same for a mesh bucket the caller made.
+    void setMesh(XXH64_hash_t hash, std::shared_ptr<ReplacementBucket>&& bucket) {
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      m_meshReplacers.insert_or_assign(hash, std::move(bucket));
+    }
+
+    // Puts `bucket` in the place of the mesh bucket `previous`, or takes the replacement away if `bucket` is null.
+    // Returns false and changes nothing if the table no longer holds `previous`.
+    bool exchangeMesh(XXH64_hash_t hash, const ReplacementBucket* previous, std::shared_ptr<ReplacementBucket> bucket) {
+      // Destroyed after the lock is released.
+      std::shared_ptr<ReplacementBucket> doomed;
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      auto it = m_meshReplacers.find(hash);
+      if (it == m_meshReplacers.end() || it->second.get() != previous) {
+        return false;
+      }
+      it->second->stale.store(true, std::memory_order_release);
+      doomed = std::move(it->second);
+      if (bucket != nullptr) {
+        it->second = std::move(bucket);
+      } else {
+        m_meshReplacers.erase(it);
+      }
+      return true;
+    }
+
+    // Returns true if there is a mesh replacement for the hash and its geometry has been read.
+    bool isMeshRead(XXH64_hash_t hash) const {
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      const auto it = m_meshReplacers.find(hash);
+      return it != m_meshReplacers.end() && !it->second->isUnread();
+    }
+
+    // Returns the system memory that the geometry of all replacements takes.
+    uint64_t getGeometryBytes() const {
+      std::lock_guard<sync::Spinlock> lock(m_spinlock);
+      // The subsets of a mesh share its vertex buffer.
+      std::unordered_set<const DxvkBuffer*> buffers;
+      uint64_t bytes = 0;
+      for (const auto& [hash, geometry] : m_geometries) {
+        for (const RasterBuffer* slice : { &geometry->data.positionBuffer, &geometry->data.indexBuffer }) {
+          if (slice->defined() && buffers.insert(slice->buffer().ptr()).second) {
+            bytes += slice->buffer()->info().size;
+          }
+        }
+      }
+      return bytes;
+    }
+
     // Stores the object of type T for a hash value.
     template<typename T>
     T& storeObject(XXH64_hash_t hash, T&& obj) {
@@ -359,6 +427,12 @@ namespace dxvk {
         }
         for (const auto& replacement : bucket->replacements) {
           if (replacement.materialPathHash != kEmptyHash && dirtyMatHashes.count(replacement.materialPathHash)) {
+            outMeshHashes.insert(meshHash);
+            break;
+          }
+        }
+        for (const XXH64_hash_t materialHash : bucket->unreadMaterials) {
+          if (dirtyMatHashes.count(materialHash)) {
             outMeshHashes.insert(meshHash);
             break;
           }
@@ -545,10 +619,9 @@ namespace dxvk {
         }
 
         if (!changes.dirtyMeshHashes.empty() || changes.fullMeshRebuild) {
-          // Use shared pointer ref counts to clean up cached mesh data that is no longer used.
-          const auto sweepOrphans = [&doomed](auto& cache) {
+          const auto sweepOrphans = [&doomed](auto& cache, const auto& isOrphan) {
             for (auto it = cache.begin(); it != cache.end(); ) {
-              if (it->second.use_count() == 1) {
+              if (isOrphan(it->second)) {
                 doomed.push_back(std::move(it->second));
                 it = cache.erase(it);
               } else {
@@ -556,8 +629,21 @@ namespace dxvk {
               }
             }
           };
-          sweepOrphans(m_geometries);
-          sweepOrphans(m_graphTopologies);
+          // Geometry that only the buckets replaced above used may be out of date. A mesh that is read on demand
+          // later would find it here, so what counts is whether a bucket of this table uses it, not who else holds it.
+          std::unordered_set<const MeshReplacement*> usedGeometries;
+          for (const auto* replacers : { &m_meshReplacers, &m_lightReplacers }) {
+            for (const auto& [hash, bucket] : *replacers) {
+              for (const AssetReplacement& replacement : bucket->replacements) {
+                usedGeometries.insert(replacement.geometry.get());
+              }
+            }
+          }
+          sweepOrphans(m_geometries, [&usedGeometries](const auto& geometry) {
+            return usedGeometries.count(geometry.get()) == 0;
+          });
+          // Use shared pointer ref counts to clean up cached topologies that are no longer used.
+          sweepOrphans(m_graphTopologies, [](const auto& topology) { return topology.use_count() == 1; });
         }
       }
       if (globalGraphsChanged) {
@@ -674,6 +760,8 @@ namespace dxvk {
   };
 
   struct AssetReplacer {
+    friend class RtxMemoryReport; // Counts the API meshes and materials that nothing uses.
+
     // Host asset keys and aliases of API meshes and materials.
     AssetResolver& assetResolver() { return m_assetResolver; }
     const AssetResolver& assetResolver() const { return m_assetResolver; }
@@ -742,22 +830,11 @@ namespace dxvk {
     uint64_t getExternalAssetEpoch() const { return m_externalAssetEpoch; }
     // rtx.retainedPreciseInvalidation: the same changes split into those that can affect any
     // external draw (mods, reload, secret replacements, variants; this epoch) and those that affect
-    // only draws using a given API mesh or material handle (registered, refreshed or destroyed;
-    // collected until taken). Mesh and material handles are distinct objects, so one list holds both.
+    // only draws using a given API mesh or material handle (registered, refreshed or destroyed).
+    // Mesh and material handles are distinct objects, so one list holds both.
     uint64_t getExternalAssetGlobalEpoch() const { return m_externalAssetGlobalEpoch; }
-    void takeChangedExternalAssets(std::vector<uint64_t>& out) {
-      out.swap(m_changedExternalAssets);
-      m_changedExternalAssets.clear();
-    }
-    void noteChangedExternalAsset(uint64_t handle) {
-      // Nobody may be taking them (no retained replay): past this many, treat it as a global change.
-      if (m_changedExternalAssets.size() >= 65536) {
-        m_changedExternalAssets.clear();
-        ++m_externalAssetGlobalEpoch;
-        return;
-      }
-      m_changedExternalAssets.push_back(handle);
-    }
+    ChangedAssets& changedExternalAssets() { return m_changedExternalAssets; }
+    void noteChangedExternalAsset(uint64_t handle) { m_changedExternalAssets.note(handle); }
 
     void markVariantStatus(const XXH64_hash_t assetHash,
                            const size_t variantId,
@@ -786,6 +863,48 @@ namespace dxvk {
     void noteTextureReplaced(const TextureRef& ref);
     // Returns the number of material texture refs re-pointed.
     uint32_t applyTextureRefreshes();
+
+    // Calls fn(TextureRef&) for every texture slot of the material, also for empty ones. The terrain layers are shared
+    // between copies of a material and have their own TerrainLayersMaterialData::forEachTexture.
+    template<typename Fn> static void forEachTexture(MaterialData& material, const Fn& fn) {
+      switch (material.getType()) {
+      case MaterialDataType::Opaque: {
+        OpaqueMaterialData& m = material.getOpaqueMaterialData();
+        fn(m.getAlbedoOpacityTexture());
+        fn(m.getNormalTexture());
+        fn(m.getTangentTexture());
+        fn(m.getHeightTexture());
+        fn(m.getRoughnessTexture());
+        fn(m.getMetallicTexture());
+        fn(m.getEmissiveColorTexture());
+        fn(m.getSubsurfaceTransmittanceTexture());
+        fn(m.getSubsurfaceThicknessTexture());
+        fn(m.getSubsurfaceSingleScatteringAlbedoTexture());
+        fn(m.getSubsurfaceRadiusTexture());
+        fn(m.getSecondaryTexture());
+        fn(m.getCoatWeightTexture());
+        fn(m.getSpecularOcclusionTexture());
+        fn(m.getLayers().detailNormalTexture);
+        fn(m.getLayers().layerMaskTexture);
+        break;
+      }
+      case MaterialDataType::Translucent: {
+        TranslucentMaterialData& m = material.getTranslucentMaterialData();
+        fn(m.getNormalTexture());
+        fn(m.getTransmittanceTexture());
+        fn(m.getEmissiveColorTexture());
+        break;
+      }
+      case MaterialDataType::RayPortal: {
+        RayPortalMaterialData& m = material.getRayPortalMaterialData();
+        fn(m.getMaskTexture());
+        fn(m.getMaskTexture2());
+        break;
+      }
+      default:
+        break;
+      }
+    }
 
     // refreshGeometry: replace the geometry of an already-registered handle in place
     // (remixapi_MeshInfoRefreshGeometryEXT) instead of ignoring the repeated registration. The previous
@@ -820,7 +939,7 @@ namespace dxvk {
     fast_unordered_cache<VariantInfo> m_variantInfos;
     uint64_t m_externalAssetEpoch = 0;
     uint64_t m_externalAssetGlobalEpoch = 0;
-    std::vector<uint64_t> m_changedExternalAssets;
+    ChangedAssets m_changedExternalAssets;
     AssetResolver m_assetResolver;
     SecretReplacements m_secretReplacements;
 

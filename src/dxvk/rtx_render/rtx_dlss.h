@@ -94,7 +94,7 @@ namespace dxvk {
 
     void onDestroy();
 
-    void release();
+    virtual void release();
 
     RTX_OPTION_ARGS("rtx.dlss", DLSSPreset, preset, DLSSPreset::Default,
                     "Render preset for DLSS Super Resolution. Default = 0 (DLSS picks the best preset), J = 10, K = 11, L = 12, M = 13.",
@@ -102,6 +102,9 @@ namespace dxvk {
 
   protected:
     virtual bool isEnabled() const override;
+
+    // The NGX feature is made for the old resolutions.
+    void releaseOnResize(const ResizeRelease&) override { release(); }
 
     static DLSSProfile getAutoProfile(uint32_t displayWidth, uint32_t displayHeight);
 

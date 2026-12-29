@@ -26,11 +26,24 @@
 #include "dxvk_context.h"
 #include "rtx_context.h"
 #include "rtx_initializer.h"
+#include "rtx_mesh_refresh.h"
 #include "rtx_options.h"
 #include "rtx_utils.h"
 #include "rtx_asset_data_manager.h"
 
 namespace dxvk {
+
+namespace {
+  // Returns a mod's replacement for a mesh. The first lookup of one that has not been read yet asks for its geometry.
+  std::shared_ptr<const ReplacementBucket> findMesh(Mod& mod, XXH64_hash_t hash) {
+    std::shared_ptr<const ReplacementBucket> bucket = mod.replacements().get<AssetReplacement::eMesh>(hash);
+    if (bucket != nullptr && bucket->isUnread() && !bucket->isRequested) {
+      bucket->isRequested = true;
+      mod.requestMesh(hash, bucket);
+    }
+    return bucket;
+  }
+}
 
 // Each lookup asks the winner of a clash on the hash first, then walks the mods from the highest
 // precedence down. See documentation/RemixModOrder.md, "Precedence".
@@ -57,14 +70,14 @@ std::shared_ptr<const ReplacementBucket> AssetReplacer::getReplacementsForMesh(X
   }
 
   if (Mod* winner = m_modManager.clashWinner(ModAssetKind::Mesh, hash)) {
-    if (auto replacement = winner->replacements().get<AssetReplacement::eMesh>(hash)) {
+    if (auto replacement = findMesh(*winner, hash)) {
       return replacement;
     }
   }
 
   const auto& mods = m_modManager.mods();
   for (auto mod = mods.rbegin(); mod != mods.rend(); ++mod) {
-    if (auto replacement = (*mod)->replacements().get<AssetReplacement::eMesh>(hash)) {
+    if (auto replacement = findMesh(**mod, hash)) {
       return replacement;
     }
   }
@@ -345,7 +358,7 @@ uint32_t AssetReplacer::applyTextureRefreshes() {
     return 0;
   }
   uint32_t refreshed = 0;
-  auto refresh = [&](TextureRef& tex) {
+  const auto refresh = [&](TextureRef& tex) {
     if (!tex.isValid()) {
       return;
     }
@@ -364,42 +377,27 @@ uint32_t AssetReplacer::applyTextureRefreshes() {
     if (!material) {
       continue;
     }
-    switch (material->getType()) {
-    case MaterialDataType::Opaque: {
-      OpaqueMaterialData& m = material->getOpaqueMaterialData();
-      refresh(m.getAlbedoOpacityTexture());
-      refresh(m.getNormalTexture());
-      refresh(m.getTangentTexture());
-      refresh(m.getHeightTexture());
-      refresh(m.getRoughnessTexture());
-      refresh(m.getMetallicTexture());
-      refresh(m.getEmissiveColorTexture());
-      refresh(m.getSubsurfaceTransmittanceTexture());
-      refresh(m.getSubsurfaceThicknessTexture());
-      refresh(m.getSubsurfaceSingleScatteringAlbedoTexture());
-      refresh(m.getSubsurfaceRadiusTexture());
-      refresh(m.getSecondaryTexture());
-      refresh(m.getCoatWeightTexture());
-      refresh(m.getSpecularOcclusionTexture());
-      refresh(m.getLayers().detailNormalTexture);
-      refresh(m.getLayers().layerMaskTexture);
-      break;
-    }
-    case MaterialDataType::Translucent: {
-      TranslucentMaterialData& m = material->getTranslucentMaterialData();
-      refresh(m.getNormalTexture());
-      refresh(m.getTransmittanceTexture());
-      refresh(m.getEmissiveColorTexture());
-      break;
-    }
-    case MaterialDataType::RayPortal: {
-      RayPortalMaterialData& m = material->getRayPortalMaterialData();
-      refresh(m.getMaskTexture());
-      refresh(m.getMaskTexture2());
-      break;
-    }
-    default:
-      break;
+    forEachTexture(*material, refresh);
+    // The terrain layers are shared between copies of the material, so they are refreshed on a copy.
+    if (material->getType() == MaterialDataType::Opaque) {
+      auto& layers = material->getOpaqueMaterialData().getLayers();
+      if (layers.terrainLayers != nullptr) {
+        auto terrain = std::make_shared<TerrainLayersMaterialData>(*layers.terrainLayers);
+        const uint32_t before = refreshed;
+        terrain->forEachTexture(refresh);
+        if (refreshed != before) {
+          layers.terrainLayers = std::move(terrain);
+        }
+      }
+      // And so is the cover.
+      if (layers.cover != nullptr) {
+        auto cover = std::make_shared<MaterialCoverData>(*layers.cover);
+        const uint32_t before = refreshed;
+        cover->forEachTexture(refresh);
+        if (refreshed != before) {
+          layers.cover = std::move(cover);
+        }
+      }
     }
   }
   m_pendingTextureRefreshes.clear();
@@ -426,14 +424,20 @@ bool AssetReplacer::registerExternalMesh(remixapi_MeshHandle handle, std::vector
       const GeometryHashes& prev = (*existing->second)[i].hashes;
       GeometryHashes& next = submeshes[i].hashes;
 
-      // Carry over every hash except VertexPosition. DrawCallCache::get buckets on TopologicalHash
+      // Carry over every hash except VertexPosition (see below). DrawCallCache::get buckets on TopologicalHash
       // (Indices | GeometryDescriptor), so it returns the same BlasEntry. SceneManager::processGeometryInfo
       // then sees equal Indices and a new VertexPosition and takes kUpdateBVH, which gives motion vectors.
       next[HashComponents::Indices]            = prev[HashComponents::Indices];
       next[HashComponents::GeometryDescriptor] = prev[HashComponents::GeometryDescriptor];
       next[HashComponents::VertexTexcoord]     = prev[HashComponents::VertexTexcoord];
       next[HashComponents::VertexLayout]       = prev[HashComponents::VertexLayout];
+      // rtx.hostImport.keepBlasOnContentRefresh: the positions are the same, so their hash is too. contentSerial says
+      // that the other vertex data may be new.
+      if (mesh_refresh::sameShape((*existing->second)[i].shapeHash, submeshes[i].shapeHash)) {
+        next[HashComponents::VertexPosition] = prev[HashComponents::VertexPosition];
+      }
       next.precombine();
+      submeshes[i].contentSerial = (*existing->second)[i].contentSerial + 1;
 
       submeshes[i].externalMesh = handle;
     }

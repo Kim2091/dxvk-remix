@@ -103,10 +103,13 @@ namespace dxvk {
         Released,  // the render thread wants it back (aged out, a reset, rebuilt and rejected): the draw thread sends
                    // a destroy and hands the draw over again. The scene keeps the entry until that destroy, so
                    // nothing disappears while the draw thread still skips the draw.
-        Retry,     // it cannot be built yet (a 3D-skybox draw before the first main camera): handed back without a
-                   // back-off, so the next draw is handed over again.
+        Retry,     // it cannot be built yet (a 3D-skybox draw before the first main camera, or a mesh replacement that
+                   // is still being read): handed back without a back-off, so the next draw is handed over again.
         DecalParts,  // it was built with a mesh replacement of `count` decal instances, which take consecutive decal
                      // orders from the object's (DecalRank::next(count)). The object stays scene-owned.
+        RasterBlocked,     // `handle` is a texture hash: a mod replaces the material or mesh of its particles, so they
+                           // are path traced until RasterUnblockAll
+        RasterUnblockAll,  // mods or translation options changed: every blocked texture is tried again
       };
       struct Result {
         uint64_t handle;

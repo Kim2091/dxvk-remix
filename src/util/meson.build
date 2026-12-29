@@ -58,6 +58,8 @@ util_src = files([
   'util_frame_pacer.h',
   'util_wait_limit.h',
 
+  'util_reference_alarm.h',
+  'util_rollback.h',
   'util_threadpool.h',
   'util_worker_scaling.h',
   'util_stress.cpp',
@@ -69,6 +71,7 @@ util_src = files([
   'util_version.h',
   'util_remix_api_asset_name.h',
   'util_remix_api_discovery.h',
+  'util_remix_api_guard.h',
   'util_remix_api_version.h',
 
   'util_global_time.cpp',

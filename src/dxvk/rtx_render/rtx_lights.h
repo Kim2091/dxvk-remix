@@ -234,6 +234,8 @@ struct RtSphereLight {
     const XXH64_hash_t forceHash = kForceHashDefaultValue);
 
   void applyTransform(const Matrix4& lightToWorld);
+  // The hash follows the position, unless the light was created with a forced hash.
+  void shiftOrigin(const Vector3d& delta);
 
   void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false, const RtLightGoboGPUData* pGobo = nullptr) const;
 
@@ -308,6 +310,7 @@ struct RtRectLight {
     float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue);
 
   void applyTransform(const Matrix4& lightToWorld);
+  void shiftOrigin(const Vector3d& delta);
 
   void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false) const;
 
@@ -391,6 +394,7 @@ struct RtDiskLight {
     float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue);
 
   void applyTransform(const Matrix4& lightToWorld);
+  void shiftOrigin(const Vector3d& delta);
 
   void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false) const;
 
@@ -471,6 +475,7 @@ struct RtCylinderLight {
     const Vector3& radiance, float volumetricRadianceScale = kVolumetricRadianceScaleDefaultValue);
 
   void applyTransform(const Matrix4& lightToWorld);
+  void shiftOrigin(const Vector3d& delta);
 
   void writeGPUData(unsigned char* data, std::size_t& offset, bool ignoreViewModel = false) const;
 
@@ -606,7 +611,9 @@ struct RtLight {
   ~RtLight();
 
   void applyTransform(const Matrix4& lightToWorld);
-
+  // The render origin moved (rtx_render_origin.h): every light but a distant one moves by delta, with its anti-culling
+  // state. The hash follows the position. The buffer slot, the identity and the gobo stay.
+  void shiftOrigin(const Vector3d& delta);
   // Turns the gobo of a light placed relative to a parent light, after applyTransform with the parent's transform.
   // A parent that only has a direction gets a roll around it that depends on the direction, which this removes.
   // A light without a roll against the parent's Y axis gets an upright image, and other lights keep their roll.
@@ -797,6 +804,13 @@ struct RtLight {
     return m_gobo.get();
   }
 
+  // Shapes the falloff of a sphere light. nearLightLimit raises rtx.hostCalibration.nearLightLimit for this light, 0 = the
+  // option's value. reach is the distance at which the light is gone, 0 = no end. See remixapi_LightInfoFalloffEXT.
+  void setFalloff(const float nearLightLimit, const float reach) {
+    m_nearLightLimit = nearLightLimit;
+    m_reach = reach;
+  }
+
   // Sets the gobo texture's state for the current frame. The size is that of the asset's top mip.
   // An index of BINDING_INDEX_INVALID renders the light without its gobo.
   void setGoboTexture(const uint16_t textureIndex, const uint32_t width, const uint32_t height, const VkFormat format) const;
@@ -861,6 +875,8 @@ private:
   // replacements keyed on a light's hash still match it.
   std::shared_ptr<const RtLightGobo> m_gobo;
   Vector3 m_goboUp { 0.0f, 1.0f, 0.0f };
+  float m_nearLightLimit = 0.0f;
+  float m_reach = 0.0f;
   // Note: Set each frame by LightManager::trackGoboTextures before the bindless tables are built.
   mutable uint16_t m_goboTextureIndex = BINDING_INDEX_INVALID;
   mutable uint16_t m_goboTextureWidth = 1;

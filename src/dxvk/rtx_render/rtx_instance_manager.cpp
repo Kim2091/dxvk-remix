@@ -37,6 +37,7 @@
 #include "rtx_options.h"
 #include "rtx_materials.h"
 #include "rtx_ray_portal_manager.h"
+#include "rtx_render_origin.h"
 #include "rtx_terrain_baker.h"
 
 #include "../../util/util_global_time.h"
@@ -62,6 +63,17 @@ namespace dxvk {
 #endif
   }
   
+  // Returns true when a transform has no projective part, so its upper 3x3 maps every direction the same way.
+  static bool isOrdinaryTransform(const Matrix4d& m) {
+    auto isCloseTo = [](auto a, auto b) {
+      return std::abs(a - b) < 0.001;
+    };
+    return isCloseTo(m[0][3], 0.0)
+      && isCloseTo(m[1][3], 0.0)
+      && isCloseTo(m[2][3], 0.0)
+      && isCloseTo(m[3][3], 1.0);
+  }
+
   static bool isMirrorTransform(const Matrix4& m) {
     // Note: Identify if the winding is inverted by checking if the z axis is ever flipped relative to what it's expected to be for clockwise vertices in a lefthanded space
     // (x cross y) through the series of transformations
@@ -198,7 +210,7 @@ namespace dxvk {
   namespace {
     template<int RtInstanceSize> struct CheckRtInstanceSize {
       // The second line of the build error should contain the new size of RtInstance in the template argument, i.e. `dxvk::CheckRtInstanceSize<newSize>`
-      static_assert(RtInstanceSize == 936,"RtInstance size has changed.  Fix the copy constructor above this message, then update the expected size.");
+      static_assert(RtInstanceSize == 960,"RtInstance size has changed.  Fix the copy constructor above this message, then update the expected size.");
     };
     CheckRtInstanceSize<sizeof(RtInstance)> _rtInstanceSizeTest;
   }
@@ -367,6 +379,27 @@ namespace dxvk {
     onTransformChanged();
   }
 
+  void RtInstance::shiftOrigin(const Vector3d& delta, bool historyOnly, bool translateMergedBlas) {
+    const Matrix4 previous = render_origin::shift(surface.prevObjectToWorld, delta);
+    if (historyOnly) {
+      // The merged BLAS is not translated with the shift, since this instance stays in place.
+      if (teleport(surface.objectToWorld, previous)) {
+        surface.isStatic = false;
+      }
+      return;
+    }
+    const Matrix4 current = render_origin::shift(surface.objectToWorld, delta);
+    if (translateMergedBlas) {
+      shiftOrigin(current, previous);
+    } else {
+      teleport(current, previous);
+    }
+    if (surface.eyeParams) {
+      // eyeParams are baked in render space (see RtEyeParams).
+      surface.eyeParams->eyeballOrigin = render_origin::shift(surface.eyeParams->eyeballOrigin, delta);
+    }
+  }
+
   void RtInstance::teleportWithHistory(const Matrix4& oldToNew) {
     surface.objectToWorld = oldToNew * surface.objectToWorld;
     surface.normalObjectToWorld = transpose(inverse(Matrix3(surface.objectToWorld)));
@@ -428,6 +461,7 @@ namespace dxvk {
   bool RtInstance::setFrameLastUpdated(const uint32_t frameIndex) {
     if (m_frameLastUpdated != frameIndex) {
       m_seenCameraTypes.clrAll();
+      surface.isFirstPerson = false;
 
       m_frameLastUpdated = frameIndex;
 
@@ -450,6 +484,11 @@ namespace dxvk {
 
     if (settingNewCameraType)
       m_seenCameraTypes.set(cameraType);
+
+    // Every draw of the frame that registers the view model camera marks the instance first person.
+    if (cameraType == CameraType::ViewModel) {
+      surface.isFirstPerson = true;
+    }
 
     return settingNewCameraType;
   }
@@ -871,13 +910,14 @@ namespace dxvk {
     return deriveAlphaState(FixedFunctionAlphaInput::fromLegacyMaterial(drawCall.getMaterialData()), materialData, drawCall.getCategoryFlags());
   }
 
-  void InstanceManager::mergeInstanceHeuristics(RtInstance& instanceToModify, const SceneDraw& drawCall, const RtSurface::AlphaState& alphaState) const {
+  void InstanceManager::mergeInstanceHeuristics(RtInstance& instanceToModify, const SceneDraw& drawCall, const MaterialData& materialData, const RtSurface::AlphaState& alphaState) const {
     // "Opaqueness" takes priority!
     if (
       (alphaState.isFullyOpaque || alphaState.alphaTestType == AlphaTestType::kAlways) &&
       !(instanceToModify.surface.alphaState.isFullyOpaque || instanceToModify.surface.alphaState.alphaTestType == AlphaTestType::kAlways)
     ) {
       instanceToModify.surface.alphaState = alphaState;
+      instanceToModify.surface.isAdditiveBlend = deriveAdditiveBlend(alphaState, drawCall.getMaterialData().blendMode, materialData);
     }
 
     // NOTE: In the future we could extend this with heuristics as needed...
@@ -1086,10 +1126,12 @@ namespace dxvk {
     const VkGeometryFlagsKHR previousGeometryFlags = currentInstance.m_geometryFlags;
     const auto previousInstancesToObject = currentInstance.surface.instancesToObject;
     const size_t previousInstancesToObjectSize = previousInstancesToObject ? previousInstancesToObject->size() : 0;
+    const PointInstancerDistances previousInstancerDistances = currentInstance.surface.instancerDistances;
 
     currentInstance.m_categoryFlags = drawCall.getCategoryFlags();
     currentInstance.surface.instancesToObject = drawCall.getTransformData().instancesToObject;
     currentInstance.surface.instancesFromHost = drawCall.getTransformData().instancesFromHost;
+    currentInstance.surface.instancerDistances = drawCall.getTransformData().instancerDistances;
     const std::optional<PointInstancerWind>& instanceWind = drawCall.getTransformData().instanceWind;
     currentInstance.surface.instanceWind = drawCall.getTransformData().instancesFromHost && instanceWind.has_value()
       ? std::make_shared<const PointInstancerWind>(*instanceWind)
@@ -1143,7 +1185,7 @@ namespace dxvk {
 
     if (!isFirstUpdateThisFrame) {
       // This is probably the same instance, being drawn twice!  Merge it
-      mergeInstanceHeuristics(currentInstance, drawCall, alphaState);
+      mergeInstanceHeuristics(currentInstance, drawCall, *materialData, alphaState);
     }
     
     // A material override below points materialData here, and preserveInstance() reads it at the end of this function.
@@ -1213,6 +1255,9 @@ namespace dxvk {
         currentInstance.surface.isTextureFactorBlend = legacySurface.isTextureFactorBlend;
         currentInstance.surface.isVertexColorBakedLighting = legacySurface.isVertexColorBakedLighting;
         currentInstance.surface.isMotionBlurMaskOut = currentInstance.testCategoryFlags(InstanceCategories::IgnoreMotionBlur);
+        currentInstance.surface.isHighlightHostile = currentInstance.testCategoryFlags(InstanceCategories::HighlightHostile);
+        currentInstance.surface.isHeatSource = currentInstance.testCategoryFlags(InstanceCategories::HeatSource);
+        currentInstance.surface.isViewerLit = currentInstance.testCategoryFlags(InstanceCategories::ViewerLit);
 
         // Note: Skip the spritesheet adjustment logic in the surface interaction when using Ray Portal materials as this logic
         // is done later in the Surface Material Interaction (and doing it in both places will just double up the animation).
@@ -1240,7 +1285,7 @@ namespace dxvk {
             materialData = &tmpMaterialData;
             // For worldspace UI, we want to show the UI (unlit) in the world.  So configure the blend mode if blending is used accordingly.
             tmpMaterialData.getOpaqueMaterialData().setEnableEmission(true);
-            tmpMaterialData.getOpaqueMaterialData().setEmissiveIntensity(2.0f);
+            tmpMaterialData.getOpaqueMaterialData().setEmissiveIntensity(RtxOptions::worldSpaceUiEmissiveIntensity());
             tmpMaterialData.getOpaqueMaterialData().setEmissiveColorTexture(tmpMaterialData.getOpaqueMaterialData().getAlbedoOpacityTexture());
           } else if (currentInstance.surface.alphaState.emissiveBlend && RtxOptions::enableEmissiveBlendEmissiveOverride() && useLegacyAlphaState) {
             // Here we need to do deep copy and patch the material
@@ -1444,6 +1489,13 @@ namespace dxvk {
       currentInstance.m_vkInstance.flags &= ~VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
     }
 
+    // Tell the GPU which side of the surface emits light. The unordered resolve does not cull, and the normals of eyes do
+    // not come from their triangles, so both count as two-sided.
+    currentInstance.surface.isOneSided =
+      (currentInstance.m_vkInstance.flags & VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR) == 0 &&
+      !currentInstance.m_isUnordered && !currentInstance.surface.eyeParams.has_value();
+    currentInstance.surface.isFrontFaceFlipped = currentInstance.isFrontFaceFlipped;
+
     // Update mask
     {
       // The ordered and the unordered TLAS give the same mask bits different meanings, so bits of the other one are dropped.
@@ -1529,7 +1581,8 @@ namespace dxvk {
       previousIsSubsurface != currentInstance.m_isSubsurface ||
       previousGeometryFlags != currentInstance.m_geometryFlags ||
       previousInstancesToObject.get() != currentInstancesToObject.get() ||
-      previousInstancesToObjectSize != currentInstancesToObjectSize;
+      previousInstancesToObjectSize != currentInstancesToObjectSize ||
+      previousInstancerDistances != currentInstance.surface.instancerDistances;
 
     if (accelerationStructureKeyChanged) {
       notifySceneChanged();
@@ -1681,18 +1734,8 @@ namespace dxvk {
       const auto corrected = perspectiveCorrection * reference.getTransform();
       const auto prevCorrected = prevPerspectiveCorrection * reference.getPrevTransform();
 
-      auto isOrdinary = [](const Matrix4d& m) {
-        auto isCloseTo = [](auto a, auto b) {
-          return std::abs(a - b) < 0.001;
-        };
-        return isCloseTo(m[0][3], 0.0)
-          && isCloseTo(m[1][3], 0.0)
-          && isCloseTo(m[2][3], 0.0)
-          && isCloseTo(m[3][3], 1.0);
-      };
-
       // If matrices are not convoluted, don't modify the vertex data: just set the transforms directly
-      if (isOrdinary(corrected) && isOrdinary(prevCorrected)) {
+      if (isOrdinaryTransform(corrected) && isOrdinaryTransform(prevCorrected)) {
         viewModelInstance->teleport(corrected, prevCorrected);
       } else {
         ONCE(Logger::info("[RTX-Compatibility-Info] Unexpected values in the perspective-corrected transform of a view model. Fallback to geometry modification"));
@@ -1728,6 +1771,8 @@ namespace dxvk {
                                                  const RayPortalManager& rayPortalManager) {
     ScopedGpuProfileZone(ctx, "ViewModel");
     m_viewModelDistanceScale = 1.0f;
+    m_viewModelToWorld = Matrix3();
+    m_worldToViewModel = Matrix3();
     m_hasSeeThroughViewModelLayers = false;
 
     auto cleanupAllPersistentViewModelInstances = [this]() {
@@ -1791,8 +1836,19 @@ namespace dxvk {
     if (RtxOptions::ViewModel::perspectiveCorrection()) {
       // The correction scales view-model geometry by the view-model scale and the FOV ratio, which can differ per axis.
       // The cube root of its determinant is the mean linear scale.
-      m_viewModelDistanceScale = static_cast<float>(std::cbrt(std::abs(determinant(perspectiveCorrection))));
+      const double correctionDeterminant = determinant(perspectiveCorrection);
+      m_viewModelDistanceScale = static_cast<float>(std::cbrt(std::abs(correctionDeterminant)));
+
+      // View-model surfaces are lit as the view-model camera sees them (see ViewModelArgs).
+      // A projective or singular correction has no linear inverse, so both matrices then stay the identity.
+      if (isOrdinaryTransform(perspectiveCorrection) && std::isfinite(correctionDeterminant) && correctionDeterminant != 0.0) {
+        m_viewModelToWorld = Matrix3(perspectiveCorrection);
+        m_worldToViewModel = inverse(m_viewModelToWorld);
+      }
     }
+    m_viewModelCorrection = perspectiveCorrection;
+    m_prevViewModelCorrection = prevPerspectiveCorrection;
+    m_viewModelCorrectionFrameId = m_device->getCurrentFrameId();
 
     // Create any valid view model instances from the list of candidates
     std::vector<RtInstance*> viewModelInstances;
@@ -1823,6 +1879,28 @@ namespace dxvk {
 
     // Create virtual instances for the view model instances
     createRayPortalVirtualViewModelInstances(viewModelInstances, cameraManager, rayPortalManager);
+  }
+
+  bool InstanceManager::getViewModelTransforms(const RtInstance& reference, Matrix4d& objectToWorld, Matrix4d& prevObjectToWorld) const {
+    const auto it = m_persistentViewModelInstances.find(const_cast<RtInstance*>(&reference));
+    if (it == m_persistentViewModelInstances.end()) {
+      return false;
+    }
+
+    const uint32_t frameId = m_device->getCurrentFrameId();
+    const RtInstance* viewModelInstance = it->second;
+    if (viewModelInstance->isMarkedForGC() || viewModelInstance->getFrameLastUpdated() != frameId) {
+      return false;
+    }
+
+    // createViewModelInstance applies the correction to the transform, or to the vertices when it is projective.
+    objectToWorld = Matrix4d(reference.getTransform());
+    prevObjectToWorld = Matrix4d(reference.getPrevTransform());
+    if (RtxOptions::ViewModel::perspectiveCorrection() && m_viewModelCorrectionFrameId == frameId) {
+      objectToWorld = m_viewModelCorrection * objectToWorld;
+      prevObjectToWorld = m_prevViewModelCorrection * prevObjectToWorld;
+    }
+    return true;
   }
 
   static bool isInsidePlayerModel(const Vector3& playerModelPosition, const Vector3& instancePosition) {

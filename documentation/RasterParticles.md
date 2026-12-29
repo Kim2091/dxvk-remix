@@ -17,10 +17,10 @@ One pass, `RtxRasterParticles::dispatch`, runs after the upscaler, the dust part
 the post-processing stack (`rtx_context.cpp`). DLSS-NR comes first because it would denoise the streaks.
 Every post effect (bloom, motion blur, depth of field, RemixFx, auto exposure, tone mapping, HDR output) runs
 after it and applies to the particles. The pass has its own `[PerfGpu]` stage, `RasterParticles`. With no live
-emitter and no host batch it returns before binding anything.
+emitter, host batch or game particle draw it returns before binding anything.
 
-Inside the pass, in order: the host batches (light, draw), then the emitters (simulate, spawn, draw). Rain and
-snow are drawn over the host batches.
+Inside the pass, in order: the host batches and the game's own particle draws (gather, light, draw), then the emitters
+(simulate, spawn, draw). Rain and snow are drawn over the others.
 
 ## Emitters
 
@@ -48,6 +48,12 @@ frame's slice with an atomic counter. The spawn pass appends this frame's new pa
 past a slice's capacity are dropped and counted. The spawn budget (`rtx.rasterParticles.spawnBudget`) is
 shared between emitters in proportion to what they ask for. Prewarm spawns are outside it.
 
+A wrapped camera volume (`RASTER_PARTICLES_FLAG_WRAP`, a game's own snowfall, see Precipitation) works differently: it
+holds a number of particles instead of a spawn rate and a lifetime. A particle that leaves the volume comes in again on the
+other side, so the air is evenly full at any wind, after a turn or a jump of the camera. Each has 85 to 115 % of the
+velocity, and is drawn on an ellipse around the position it is kept at (`wrappedSwirl`). The CPU spawns what the volume
+lacks, and the simulate pass drops what is over its count.
+
 The order of particles within a slice depends on the order of the atomics, so two runs are not bit-identical.
 
 ### Shelter
@@ -64,6 +70,12 @@ Glass roofs and water stop rain. An alpha-tested surface (a rusted metal roof, a
 its texture is solid and lets it through the holes (`rtx/algorithm/precipitation_cover.slangh`). Alpha-blended
 surfaces do not stop it. The cost is bounded by the spawn budget, not by the number of live particles.
 
+The particles of a wrapped volume are never dropped for cover. They are hidden while something covers them where they are
+drawn: within 2 m against their path (the lee side of a wall; a storm blows snow almost level, and a hill far upwind does not
+keep it out), or straight up within 12 m, so that no wind carries snow in under a roof. Each
+particle traces one ray per frame in turn (path, up, a direction of the sky), goes in a twentieth of a second and comes back
+in a seventh. The cost is one ray per particle and frame.
+
 ## Lighting
 
 A particle's light is evaluated once per frame per particle in the simulate and spawn passes and stored as
@@ -76,13 +88,18 @@ range, and a particle outside of it takes the nearest place the cache holds, so 
 air in front of it. A water drop refracts nearly the whole half space behind it, so for rain that light is added
 (`rtx.rasterParticles.backgroundLight`, the emitter's `backgroundLight`). It is the sky provider's sky and cloud
 radiance on the drop's far side, mixed with a dim ground by the view's elevation. It changes slowly across the
-image, with no edge at the horizon, and it follows day and night without settings. Lamps reach
+image, with no edge at the horizon, and it follows day and night without settings. Where a game
+shapes the picture of its sky (`rtx.skyProvider.displayGain`, `displayLimit`, `displayFloor`, `palette*`), the drop shows the
+sky as the picture does, as water and mirrors do. With `rtx.rasterParticles.rainSeesFog` it also shows that sky through the
+fog behind it. Lamps reach
 the drop through the cache only. A drop takes the sky only where it is open: each frame it traces one
 ray toward the sky it refracts, over three directions in turn (three rays when it spawns), and keeps the blended
 result. For the rest it shows the frame around it on screen (five taps: behind, above and to the sides), so a drop
 that falls through a hole in a roof is as dark as the room, whatever its size. Without a TLAS it shows the frame only. Without the sky provider, or with the camera
 in a medium, the frame (before the particles) around the drop on screen stands in. Snow flakes
-do not take it: they would vanish into what is behind them. They are lit as small white diffuse bodies instead (`RASTER_PARTICLES_FLAG_DIFFUSE_LIGHT`: the cache's irradiance / pi, plus the sky provider's sky and cloud
+do not take it: they would vanish into what is behind them. (With
+`rtx.rasterParticles.snowClumps` on, and in a game's own snowfall, their shape is a clump of five soft lumps by the particle's seed
+that turns as it falls, `RASTER_PARTICLES_FLAG_FLAKE`; it covers as much as a round sprite on average.) They are lit as small white diffuse bodies instead (`RASTER_PARTICLES_FLAG_DIFFUSE_LIGHT`: the cache's irradiance / pi, plus the sky provider's sky and cloud
 radiance averaged over the upper sky, with the same test of where the sky is open, over five directions), where rain and other scattering particles take the cache's phase-function
 radiance.
 `rtx.rasterParticles.anisotropy` sets the phase function, `rtx.rasterParticles.ambient` adds a
@@ -140,6 +157,89 @@ flags alone. Particles behind glass are not tinted or refracted.
 Rain and snow emitters (`RASTER_PARTICLES_FLAG_PRECIPITATION`) are not drawn while the camera is inside a
 medium (under water).
 
+## Particles a game draws
+
+The pass can also draw the particles a Direct3D 9 game draws itself, in place of path tracing them. Nothing of such
+a draw enters the scene, so it costs no BLAS, no TLAS entry and no any-hit work: one compute dispatch that reads its
+vertices, its share of the lighting pass and one draw. In exchange it lights nothing, casts no shadows and is not seen
+in reflections (see Reflections below). It is off by default. `rtx.rasterParticles.enable` (rain and snow) does not matter
+for it.
+
+### Choosing the draws
+
+`rtx.rasterParticles.taggedParticles`, "Game Particles" in the Raster Particles menu, covers every draw with the
+particle category (`rtx.particleTextures`, or the capture's automatic categories):
+
+- **0, Path Traced** (default). No draw is looked at.
+- **1, Automatic.** Alpha-blended particles (smoke, dust, steam) are rasterized. Additive ones (fire, sparks, muzzle
+  flashes) light the scene, so they stay path traced.
+- **2, Rasterize All.** Additive particles are rasterized too, unlit, with the brightness the path tracer gives them
+  (`rtx.emissiveBlendOverrideEmissiveIntensity`).
+
+Two texture lists, in the texture tagging menu, choose for single textures:
+
+- `rtx.rasterParticleTextures`, "Particle: Always Rasterize": rasterized in every mode, also without a particle tag.
+- `rtx.pathTracedParticleTextures`, "Particle: Always Path Trace": path traced in every mode. It wins over the other list.
+
+All four take effect at the next frame. The raster list selects a draw, but does not make one fit that the pass cannot
+draw.
+
+### What stays path traced
+
+A selected draw stays path traced when the pass would draw it wrong. The log names each texture once with the reason,
+and the Raster Particles menu counts the textures by reason.
+
+- **Blending:** no blending, premultiplied (`ONE`, `INVSRCALPHA`), colour and multiplicative factors, blend operations
+  other than add, and a colour write mask without all of red, green and blue. Additive draws also while
+  `rtx.enableEmissiveBlendEmissiveOverride` is off, since they then have no emission.
+- **Texture stages** (fixed-function pixel pipeline): anything the runtime's material does not hold. It holds one stage that
+  selects, modulates (1x, 2x, 4x) or adds the texture, the diffuse colour and the texture factor, plus one later
+  multiplication of the colour by the texture factor. A draw with a pixel shader is read as the path tracer reads it:
+  its colour texture, vertex colour and the stage states.
+- **Texture coordinates:** generated ones (camera space, sphere map) and projected or three-component transforms.
+- **Textures:** none, a cube map or volume, a render target, or an emissive texture, glow or emission from a shader.
+- **Geometry:** points and lines, skinned draws, draws with several instances, and vertex formats other than float
+  positions, float or half texture coordinates and a D3DCOLOR vertex colour.
+- **Tags:** decal, world UI, terrain, water, hair cards, hidden, ignore-alpha and cutout tags, the player model,
+  ray portals, particle emitters and textures of the light converter.
+- **Cameras:** draws of the sky, the view model and every other camera but the main one.
+- **Mods:** a material or mesh replacement. The texture is then path traced until the mods change.
+- **Host-marked draws** (`rtx.d3d9v2.perDrawRenderState`).
+- **Limits:** draws past 2^18 triangles or 4096 draws in a frame.
+
+A draw found out only on the render thread (a replacement, a camera, a limit) is path traced in the same frame on the scene's
+transient lane, so it neither vanishes nor shows twice. When a texture turns to the raster pass, the scene's copies of
+its particles go in the same frame. A mesh replacement shows a few frames after its
+first draw: until the render thread's answer arrives, the original mesh is path traced.
+
+### Drawing
+
+- **Geometry.** `raster_particles_tagged_gather` reads the draw's own vertex and index buffers on the GPU (triangle lists,
+  strips and fans, 16-bit, 32-bit or no indices) and writes world-space corners. Fixed-function and CPU-transformed
+  positions come from the vertex buffers with the draw's world matrix. Vertex-shader positions come from the vertex
+  capture or world space capture, whose buffer never returns to the CPU. A capture of such a draw is never skipped as unchanged.
+- **Light and occlusion.** As for host batches, with a sky light share of 0, as the path tracer gives such particles none. The
+  soft fade uses `rtx.particleSoftnessFactor`, with the limit `rtx.particleSoftnessMaxMeters`.
+- **Material.** The game's texture, sampler (filter and address modes), texture transform, texture factor, texture stage and
+  alpha test, through the path tracer's own code (`legacyTextureOpsApply`), and the first user clip plane. A corner that fails the alpha test
+  is discarded also with inverted alpha blending, where the path tracer keeps it opaque.
+- **Order.** The game's draws keep the game's order, and so do the triangles within a draw. Host batches are still drawn
+  farthest first: each before the first game draw whose centre is known to be nearer, the rest last. The centre of
+  a draw whose vertices come from a shader is not known. Rain and snow are drawn over all of them.
+
+### Reflections
+
+`rtx.rasterParticles.taggedParticlesInReflections` (off by default) also path traces a copy of every rasterized draw that only
+reflected, refracted and indirect rays see, as described in Particles in reflections. It brings back the cost of building the
+particles' acceleration structures every frame and of the rays that cross them. Only camera rays are spared.
+
+### Captures and picking
+
+A USD scene capture writes the objects of the ray traced scene, and picking an object in the menu reads what the camera rays
+hit. A rasterized draw is in neither, so it is missing from the capture and a click goes through it. Set
+`rtx.rasterParticles.taggedParticles` to 0, and take textures off `rtx.rasterParticleTextures`, before a capture or to pick
+such a particle. With `rtx.rasterParticles.taggedParticlesInReflections` on, the capture has the copy, but a click still misses it.
+
 ## Host particle batches
 
 A host that simulates its own particles can draw them in this pass instead of submitting them as scene geometry,
@@ -182,6 +282,16 @@ emissive effects that must light the scene stay geometry.
 - **Drawing.** One draw per batch, six vertices per quad from a buffer written for the frame, at output
   resolution with the unjittered camera, tested as in Occlusion and Glass, mirrors and portals with the batch's
   soft distance. The debug view (`rtx.rasterParticles.debugView`) shows their overdraw too.
+- **Blending on the picture's scale** (`rtx.rasterParticles.hostPictureBlend`, off by default). Games without linear
+  blending mix a particle's colour with the finished picture on its gamma scale, and their textures' opacities are made
+  for that. The same opacity as a share of light looks different: over a background at a display level of 0.05, a grey of
+  0.3 with an opacity of 10 % adds 0.063 instead of 0.025, so thin smoke in front of something dark shows 2.5 times too
+  strong, while dark smoke and faint additive effects are too weak. With the option the batches go into a layer of their
+  own (RGBA16F, output size): their colours to the power of 1/2.2 times the opacity in RGB, and the share of the picture
+  they let through in alpha, blended in the same order. One compute pass
+  (`raster_particles_host_composite.comp.slang`) lays the layer over the picture:
+  `(picture^(1/2.2) * alpha + rgb)^2.2`. That is the game's blend for any number of particles and for both blend modes,
+  and the exposure drops out of it. Pixels without particles stay untouched. The emitters' rain and snow are not part of it.
 - **The rest of the frame.** As for emitters: drawn after the upscaler and ray reconstruction, so the particles
   are sharp but get no temporal anti-aliasing. They write no depth or motion vectors, so frame generation moves
   them with the scene behind them.
@@ -235,8 +345,11 @@ centre. The point is projected into the render-resolution pixel it is seen in (c
 composite's own functions run for that pixel's ray at the point's distance, from the composite's inputs
 (`RtxNumos::bindCompositeResources`):
 
-- under `rtx.atmosphere.hazeMode` v3 or reference, NUMOS's haze composite (`numosApplyHaze`): the near-field haze
-  froxels, the glow of local lights in the air, and the fog and far field beyond the froxel range;
+- under `rtx.atmosphere.hazeMode` v3 or reference, NUMOS's haze composite (`numosApplyHazeWith`): the near-field haze
+  froxels, the glow of local lights in the air with the fog volumes around them, and the fog and far field beyond the
+  froxel range. The composite leaves out grid columns whose surfaces are far from its pixel
+  (`rtx.atmosphere.aerialPerspectiveUpsampleDepthTolerance`), a particle takes all columns around it, because it floats
+  in front of the surfaces;
 - under the legacy aerial perspective, `numosEvaluateAir` and `numosApplyAir`: the near-field froxels, the local
   light glow, the height fog and the far field.
 
@@ -245,11 +358,14 @@ by its alpha, the in-scatter it covers, and a distant plume fades into the haze 
 Additive particles take only the transmittance. A point behind the camera, or a frame without the near field,
 falls back to the far field and fog along the ray (`numosAerialPerspectiveAlongRay`). Nothing is applied while the
 camera is inside a medium, or while the host overrides the sky, as in the composite. Particles only read the media.
+The composite's dither of the haze grid (`rtx.atmosphere.hazeNearJitter`) is left out, since the particles are drawn
+after the upscaler that would resolve it.
 
 Host particles take the haze v3 near field at every pixel, in the fragment shader (`rasterHostNearAir`,
 `raster_particles_host_air.slangh`), at the interpolated world position: one trilinear tap of the integrated near
 field at the particle's slice (in-scatter, and the residual optical depth added to the mean medium's) gives its
-in-scatter and transmittance. A large fog card near the camera would otherwise take the haze of its corners, and a
+in-scatter and transmittance (`hazeIntegratedRead`, with a second tap while `rtx.atmosphere.hazeSunPhasePerPixel` keeps
+the sun's glow apart). A large fog card near the camera would otherwise take the haze of its corners, and a
 corner behind the camera or off screen reads the far field alone or the wrong pixel's froxels, so the card cut
 through the haze. The composite's partial-slice extrapolation (two more slices) is left out, and so is everything
 past the froxel range: smoke is drawn with heavy overdraw, and the whole composite in the fragment shader cost
@@ -278,6 +394,11 @@ The sum is clamped to 1 and multiplied by `__precip.scale` (0 indoors). `__preci
 and `__precip.timeScale` scales the simulation time. [`RemixPrecipAPI.md`](RemixPrecipAPI.md) lists the keys.
 The rain rate, opacity, speed and streak length and the snow rate and opacity are options.
 
+A game can describe its own snowfall instead (`__precip.snow`, `__precip.snowSwirl`, `__precip.snowPicture`): flakes per cubic
+metre, size, speed, circles, and a picture with several parts. It falls in a wrapped volume (see Simulation), and the snow
+amount above does not apply. `rtx.rasterParticles.gameSnowDensity`, `.gameSnowSize`, `.gameSnowReach` and
+`.gameSnowBrightness` multiply its numbers, and `.gameSnowSizeSpread` makes most flakes small and a few large.
+
 An emitter whose amount drops to 0 keeps its slice until its last particles are gone, so rain stops falling
 rather than vanishing.
 
@@ -291,5 +412,6 @@ Not built yet:
   of them that the froxel cache holds, so they miss lamps and shadows farther away.
 - Motion vectors and depth for dense particles (frame generation, depth of field and motion blur see only the
   scene behind them).
-- The typed emitter API, per-particle palette rows and textured emitter particles.
-- Positions relative to a render-origin anchor. A render-origin shift is treated like a camera cut.
+- The typed emitter API, per-particle palette rows and textured emitter particles other than a game's snow.
+- Positions relative to a render-origin anchor. When the host moves its render origin, the particles are moved with
+  it and stay where they are in the world.

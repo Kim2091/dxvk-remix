@@ -90,6 +90,7 @@ namespace dxvk {
     // Fills m_records from the accel manager's surface table.
     void buildRecords(RtxContext& ctx, const RaytraceArgs& args, uint32_t primaryMask);
     bool prepareResources(RtxContext& ctx, const VkExtent3D& extent, uint32_t recordCount);
+    void releaseTargets();
     void prepareTargets(RtxContext& ctx, const VkExtent3D& extent);
     void prepareBuffers(RtxContext& ctx, uint32_t recordCount, uint32_t surfaceCount);
     // Returns which winding faces camera rays (VK_FRONT_FACE_COUNTER_CLOCKWISE or VK_FRONT_FACE_CLOCKWISE) under the
@@ -135,6 +136,7 @@ namespace dxvk {
     std::vector<RasterFirstHitDrawRecord> m_records;
     Census m_census;
 
+    EventHandler m_resizeEvents;
     Resources::Resource m_ids;
     Rc<DxvkImage> m_depth;
     Rc<DxvkImageView> m_depthView;

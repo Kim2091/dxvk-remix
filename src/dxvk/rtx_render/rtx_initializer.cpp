@@ -26,6 +26,7 @@
 #include "rtx_asset_replacer.h"
 #include "rtx_context.h"
 #include "rtx_options.h"
+#include "rtx_fork_frame_features.h"
 #include "rtx_fork_light_bvh.h"
 #include "rtx_fork_frame_features.h"
 #include "../../util/thread.h"
@@ -43,7 +44,9 @@
 #include "rtx_tone_mapping.h"
 #include "rtx_neural_radiance_cache.h"
 #include "rtx_ray_reconstruction.h"
+#include "rtx_raster_particles.h"
 #include "rtx_auto_exposure.h"
+#include "rtx_composite.h"
 #include "rtx_numos.h"
 #include "rtx_numos_settings.h"
 #include "rtx_opacity_micromap_manager.h"
@@ -65,6 +68,8 @@ namespace dxvk {
       replacer->cancelLoading();
     }
 
+    // Pipelines that are still queued would only delay the end.
+    m_device->getCommon()->pipelineManager().dropQueuedPipelines();
     waitForShaderPrewarm();
 
     if (m_asyncAssetLoadThread.joinable()) {
@@ -103,6 +108,9 @@ namespace dxvk {
       // The DLSS preset only applies where DLSS runs. Elsewhere it would select DLSS at every start,
       // and the fallback to TAA-U would replace the upscaler the user saved.
       if (m_device->getCommon()->metaDLSS().supportsDLSS()) {
+        if (RtxOptions::dlssPreset() != DlssPreset::Custom) {
+          m_settingsBeforeDlssPreset = UpscalerSettings { RtxOptions::upscalerType(), RtxOptions::qualityDLSS(), RtxOptions::reflexMode() };
+        }
         RtxOptions::updateUpscalerFromDlssPreset();
       }
       RtxOptions::updateGraphicsPresets(m_device);
@@ -160,8 +168,6 @@ namespace dxvk {
     } else {
       loadAssets();
     }
-    pCommon->metaDLSS(); // Lazy allocator triggers init in ctor
-    pCommon->metaDLFG();
 
     if (!asyncShaderFinalizing()) {
       // Wait for all prewarming to complete before calling "RTX initialized"
@@ -171,6 +177,7 @@ namespace dxvk {
 
   void RtxInitializer::release() {
     if (asyncShaderFinalizing()) {
+      m_device->getCommon()->pipelineManager().dropQueuedPipelines();
       // Wait for all prewarming to complete 
       waitForShaderPrewarm();
     }
@@ -274,6 +281,9 @@ namespace dxvk {
     pCommon->metaNeuralRadianceCache().prewarmShaders(pCommon->pipelineManager());
     pCommon->metaRayReconstruction().prewarmShaders(pCommon->pipelineManager());
     pCommon->metaNumos().prewarmShaders();
+    // Once the game runs, the sky keeps drawing with the variant it has.
+    CompositePass::prewarmShaders(/*inBackground=*/m_raytracedFrameSeen);
+    RtxRasterParticles::prewarmShaders();
 
     prewarmLightBvhSelectSlim();
   }
@@ -315,6 +325,34 @@ namespace dxvk {
     return progress;
   }
 
+  bool RtxInitializer::checkDlssExpectation() {
+    const NGXContext& ngxContext = m_device->getCommon()->metaNGXContext();
+    if (m_dlssExpectationChecked || !ngxContext.isStartFinished()) {
+      return false;
+    }
+    m_dlssExpectationChecked = true;
+
+    if (!ngxContext.wasExpectationWrong()) {
+      return false;
+    }
+
+    Logger::warn("[DLSS] This GPU and the installed files looked like DLSS would work, but NGX does not support all of it here. "
+                 "The upscaler settings are set up again.");
+
+    if (m_settingsBeforeDlssPreset && !ngxContext.supportsDLSS()) {
+      RtxOptionLayerTarget layerTarget(RtxOptionEditTarget::Derived);
+      // The upscaler is picked right after this call, in the same frame.
+      RtxOptions::upscalerType.setImmediately(m_settingsBeforeDlssPreset->upscaler);
+      RtxOptions::qualityDLSS.setImmediately(m_settingsBeforeDlssPreset->dlssProfile);
+      RtxOptions::reflexMode.setImmediately(m_settingsBeforeDlssPreset->reflex);
+      RtxOptions::updateGraphicsPresets(m_device);
+    }
+
+    // Makes refreshPrewarm register the shaders again, because some of them depend on Ray Reconstruction.
+    m_prewarmOptionGeneration = RtxOptionManager::valueChangeGeneration() - 1;
+    return true;
+  }
+
   void RtxInitializer::refreshPrewarm() {
     // An option change can make other shader variants reachable. Registering is idempotent: a shader that exists is
     // looked up, and only new ones are compiled.
@@ -338,6 +376,7 @@ namespace dxvk {
     registerPrewarmShaders();
     const uint32_t queued = pipelineManager.remixShaderQueuedCount() - queuedBefore;
     const std::string changed = RtxOptionManager::takeChangedOptionNames();
+    m_bsdfLayersOutdated = true;
     if (queued == 0) {
       return;
     }
@@ -347,6 +386,76 @@ namespace dxvk {
     // Before the first 3D frame, the wait screen covers these like the startup prewarm.
     if (!m_raytracedFrameSeen && !m_startupPrewarmRunning) {
       beginPrewarmTracking("prewarm for the changed settings", queuedBefore);
+    }
+  }
+
+  uint32_t RtxInitializer::registerBsdfLayersShaders(bool ahead) {
+    DxvkPipelineManager& pipelineManager = m_device->getCommon()->pipelineManager();
+    m_bsdfLayersOutdated = false;
+    if (ahead) {
+      // An option change that is not registered yet can add kernels that the next frame needs. They must not wait
+      // among those compiled ahead.
+      registerPrewarmShaders();
+    }
+
+    const uint32_t queuedBefore = pipelineManager.remixShaderQueuedCount();
+    pipelineManager.setCompilesAhead(ahead);
+    ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Layers, true);
+    registerPrewarmShaders();
+    AutoShaderPipelinePrewarmer::prewarmComputePipelines(pipelineManager);
+    pipelineManager.setCompilesAhead(false);
+    return pipelineManager.remixShaderQueuedCount() - queuedBefore;
+  }
+
+  void RtxInitializer::setBsdfLayersPrewarm(BsdfLayersPrewarm state) {
+    m_bsdfLayersPrewarm = state;
+    // Later option changes register the kernels that frames use. A ray traced frame sets the twins again before its
+    // first pass (RtxContext::injectRTX).
+    ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Layers, state == BsdfLayersPrewarm::Ready);
+  }
+
+  void RtxInitializer::updateBsdfLayersPrewarm() {
+    if (m_bsdfLayersPrewarm == BsdfLayersPrewarm::Ready) {
+      return;
+    }
+    DxvkPipelineManager& pipelineManager = m_device->getCommon()->pipelineManager();
+
+    if (m_bsdfLayersPrewarm == BsdfLayersPrewarm::Compiling) {
+      if (pipelineManager.aheadShaderCompilationCount() > 0) {
+        return;
+      }
+      std::lock_guard<dxvk::mutex> lock(m_prewarmMutex);
+      if (m_bsdfLayersOutdated && registerBsdfLayersShaders(true) > 0) {
+        setBsdfLayersPrewarm(BsdfLayersPrewarm::Compiling);
+        return;
+      }
+      setBsdfLayersPrewarm(BsdfLayersPrewarm::Ready);
+      Logger::info("[ShaderPrewarm] the shaders for materials with BSDF layers are ready");
+      return;
+    }
+
+    if (!selectsBsdfLayersKernels(m_device->getCommon()->getSceneManager())) {
+      return;
+    }
+    if (!prewarmEnabled()) {
+      m_bsdfLayersPrewarm = BsdfLayersPrewarm::Ready;
+      return;
+    }
+
+    std::lock_guard<dxvk::mutex> lock(m_prewarmMutex);
+    const uint32_t queuedBefore = pipelineManager.remixShaderQueuedCount();
+    // Without async compilation or its worker threads, frames compile what they bind.
+    const bool ahead = m_raytracedFrameSeen && RtxOptions::Shader::enableAsyncCompilation() && pipelineManager.hasStateCache();
+    const uint32_t queued = registerBsdfLayersShaders(ahead);
+    const bool compiling = ahead && queued > 0;
+    setBsdfLayersPrewarm(compiling ? BsdfLayersPrewarm::Compiling : BsdfLayersPrewarm::Ready);
+    Logger::info(str::format("[ShaderPrewarm] first material with BSDF layers: ", queued, " pipelines queued",
+                             compiling ? ", and frames show it without its layers until they are ready" :
+                             m_raytracedFrameSeen ? "" : ", before the first 3D frame"));
+
+    // Before the first 3D frame, the wait screen covers these like the startup prewarm.
+    if (queued > 0 && !m_raytracedFrameSeen && !m_startupPrewarmRunning) {
+      beginPrewarmTracking("prewarm for materials with BSDF layers", queuedBefore);
     }
   }
 
@@ -379,9 +488,10 @@ namespace dxvk {
     const uint64_t onDemandMs = (counts.onDemandMicroseconds - m_firstFramesCountsBase.onDemandMicroseconds) / 1000;
     const uint32_t background = counts.backgroundCompiled - m_firstFramesCountsBase.backgroundCompiled;
     const uint64_t backgroundMs = (counts.backgroundMicroseconds - m_firstFramesCountsBase.backgroundMicroseconds) / 1000;
+    const uint64_t waitedMs = (counts.backgroundWaitMicroseconds - m_firstFramesCountsBase.backgroundWaitMicroseconds) / 1000;
     Logger::info(str::format("[ShaderPrewarm] first ", uint32_t(kFirstFramesReportSeconds), " s of 3D frames: ", onDemand,
                              " pipelines compiled on demand (", onDemandMs, " ms the frames waited), ", background,
-                             " compiled in the background (", backgroundMs, " ms)"));
+                             " compiled in the background (", backgroundMs, " ms, of which the frames waited ", waitedMs, " ms)"));
     // Every pipeline compiled since the startup prewarm finished, the wait screen and the first 3D frames included.
     Logger::info(str::format("[ShaderPrewarm] missed by the prewarm: ", cache->lateCompileList()));
   }

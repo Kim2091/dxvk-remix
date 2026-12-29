@@ -384,6 +384,10 @@ namespace dxvk {
     // Op::Real. Alpha keeps the sample view's mapping. See documentation/ShaderMaterialProbe.md, "Forced textures".
     const Rc<DxvkImageView>& GetProbeView(bool srgb, material_probe::Op op);
 
+    // Returns a view of the linear sample view whose red channel reads the texture's alpha, made on first use.
+    // The legacy material protocol samples a gloss map kept in a normal map's alpha through it.
+    const Rc<DxvkImageView>& GetAlphaInRedView();
+
     VkImageLayout DetermineRenderTargetLayout() const {
       return m_image != nullptr &&
              m_image->info().tiling == VK_IMAGE_TILING_OPTIMAL &&
@@ -445,6 +449,9 @@ namespace dxvk {
     void ReadAlphaFrom(const D3D9CommonTexture& source);
     void SetupForRtxFrom(const D3D9CommonTexture* source);
     void ClearHash();
+
+    // Logs that the application holds RefCount references to this texture, which usually means a leak.
+    void WarnManyReferences(ULONG RefCount) const;
     
     void AddDirtyBox(CONST D3DBOX* pDirtyBox, uint32_t layer) {
       if (pDirtyBox) {
@@ -575,6 +582,8 @@ namespace dxvk {
     // The material probe's forced views and the sample view they were made from.
     Rc<DxvkImageView>             m_probeBase;
     std::array<Rc<DxvkImageView>, 5> m_probeViews;
+    Rc<DxvkImageView>             m_alphaInRedSource;
+    Rc<DxvkImageView>             m_alphaInRedView;
 
     D3D9SubresourceBitset         m_locked = { };
 

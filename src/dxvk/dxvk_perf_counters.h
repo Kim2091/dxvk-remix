@@ -9,6 +9,8 @@
 #include <chrono>
 #include <cstdint>
 
+#include "dxvk_frame_time.h"
+
 #if defined(_MSC_VER)
 #include <intrin.h>
 #else
@@ -17,20 +19,12 @@
 
 namespace dxvk::perf {
 
-  // Mirrors rtx.profile.detailedLogging (set by RtxPerfLog every frame).
-  inline std::atomic<bool> g_perfDetailed { false };
-
   // Mirrors rtx.gpuStallWarnSeconds / rtx.gpuStallTimeoutSeconds (milliseconds; 0 = off).
   inline std::atomic<uint32_t> g_gpuStallWarnMs    { 1000 };
   inline std::atomic<uint32_t> g_gpuStallTimeoutMs { 20000 };
   // Longest fence wait seen since the last drain (milliseconds), and the stall count.
   inline std::atomic<uint32_t> g_gpuStallMaxWaitMs { 0 };
   inline std::atomic<uint32_t> g_gpuStallCount     { 0 };
-
-  inline uint64_t nowNs() {
-    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-      std::chrono::steady_clock::now().time_since_epoch()).count());
-  }
 
   // The processor's time stamp counter, for steps timed thousands of times a frame. nowNs goes through the system's
   // clock functions and costs several times as much. WorkSnapshot turns its ticks into time.
@@ -121,8 +115,8 @@ namespace dxvk::perf {
     D3D9TableCopies,    // replaceTableCopies, the models of copies placed from a table (nested in D3D9PrepareRT)
     D3D9MeshPlace,      // findDrawnMeshPlace and replaceInstances, the places of replaced meshes (nested in D3D9PrepareRT)
     D3D9Layers,         // prepareShaderLayers, the draw's painted layers (nested in D3D9PrepareRT)
-    D3D9Surface,        // what the draw is to the surface it lies on: ground, paint, order, identity (nested in D3D9PrepareRT)
-    D3D9Frontend,       // observeFrontendInputs, the scene's decision and the unchanged draw's record (nested in D3D9PrepareRT)
+    D3D9SurfaceLayer,   // what the draw is to the surface it lies on: ground, paint, order, identity (nested in D3D9PrepareRT)
+    D3D9FrontendInputs, // observeFrontendInputs, the scene's decision and the unchanged draw's record (nested in D3D9PrepareRT)
     D3D9Probe,          // scheduleProbe, the material probe's bookkeeping (nested in D3D9PrepareRT)
     D3D9DrawReport,     // the draw's census, list and report entries (nested in D3D9PrepareRT)
     D3D9MeshReach,      // findMeshReach for a mesh seen for the first time (nested in D3D9PrepareRT)
@@ -154,7 +148,7 @@ namespace dxvk::perf {
   class ApiScope {
   public:
     explicit ApiScope(Api api, uint64_t items = 1)
-    : m_api(api), m_items(items), m_start(g_perfDetailed.load(std::memory_order_relaxed) ? nowNs() : 0) { }
+    : m_api(api), m_items(items), m_start(g_perfDetailed.load(std::memory_order_relaxed) ? nowNs() : 0), m_spent(Spent::Calls, m_start) { }
     ~ApiScope() {
       stop();
     }
@@ -163,7 +157,9 @@ namespace dxvk::perf {
       if (m_start == 0) {
         return;
       }
-      const uint64_t dt = nowNs() - m_start;
+      const uint64_t now = nowNs();
+      const uint64_t dt = now - m_start;
+      m_spent.end(now);
       m_start = 0;
       ApiStat& s = g_api[uint32_t(m_api)];
       s.calls.fetch_add(1, std::memory_order_relaxed);
@@ -177,6 +173,7 @@ namespace dxvk::perf {
     Api m_api;
     uint64_t m_items;
     uint64_t m_start;
+    SpentScope m_spent;
   };
 
   // Records one frame-latency wait; cheap enough to run unconditionally (two clock reads per present).

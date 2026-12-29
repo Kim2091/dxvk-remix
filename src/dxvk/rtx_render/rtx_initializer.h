@@ -22,6 +22,7 @@
 #pragma once
 #include <chrono>
 #include <memory>
+#include <optional>
 
 #include "../../util/rc/util_rc_ptr.h"
 #include "../../util/thread.h"
@@ -32,6 +33,9 @@
 
 namespace dxvk {
   class DxvkDevice;
+  enum class DLSSProfile : uint32_t;
+  enum class ReflexMode : int;
+  enum class UpscalerType : int;
 
   class RtxInitializer : public CommonDeviceObject {
   public:
@@ -69,6 +73,21 @@ namespace dxvk {
     // Before the first ray traced frame, those compiles reopen the startup prewarm and its wait screen.
     void refreshPrewarm();
 
+    // Called on the render thread before each frame picks its upscaler.
+    // Undoes what initialize() decided for DLSS when NGX has started since and does not support it after all.
+    // Returns true in that frame. Its shaders are not registered yet, so it must not ray trace.
+    bool checkDlssExpectation();
+
+    // Called on the render thread before each frame decides whether to ray trace, after refreshPrewarm.
+    // The first frame whose materials select the layers kernels (selectsBsdfLayersKernels) registers all of them at once,
+    // so they compile in parallel instead of one by one as that frame binds them.
+    // Before the first ray traced frame, ray tracing and the wait screen wait for them as for the startup prewarm.
+    // Later, frames keep the kernels without the layer code until all of them are ready.
+    void updateBsdfLayersPrewarm();
+
+    // False while frames keep the kernels without the layer code. Render thread only.
+    bool bsdfLayersReady() const { return m_bsdfLayersPrewarm == BsdfLayersPrewarm::Ready; }
+
     // Called once per ray traced frame on the render thread.
     // Logs the pipelines compiled in the first kFirstFramesReportSeconds of ray traced frames.
     void onRaytracedFrame();
@@ -90,6 +109,25 @@ namespace dxvk {
     uint32_t m_prewarmOptionGeneration = 0;
     std::chrono::steady_clock::time_point m_lastPrewarmRefresh;
 
+    // The settings the DLSS preset replaced while NGX was still starting.
+    struct UpscalerSettings {
+      UpscalerType upscaler;
+      DLSSProfile dlssProfile;
+      ReflexMode reflex;
+    };
+    std::optional<UpscalerSettings> m_settingsBeforeDlssPreset;
+    bool m_dlssExpectationChecked = false;
+
+    enum class BsdfLayersPrewarm {
+      Unused,     // No material selected the layers kernels yet.
+      Compiling,  // They compile while frames use the kernels without the layer code.
+      Ready,      // Frames bind them once a material selects them.
+    };
+    BsdfLayersPrewarm m_bsdfLayersPrewarm = BsdfLayersPrewarm::Unused;
+    // Set by refreshPrewarm, which registers only the kernels frames use at that time: options changed since the layers
+    // kernels were registered, and that change queued shaders.
+    std::atomic<bool> m_bsdfLayersOutdated { false };
+
     bool m_raytracedFrameSeen = false;
     bool m_firstFramesReported = false;
     std::chrono::steady_clock::time_point m_firstRaytracedFrame;
@@ -101,6 +139,8 @@ namespace dxvk {
     void startPrewarmShaders();
     bool prewarmEnabled() const;
     void registerPrewarmShaders();
+    uint32_t registerBsdfLayersShaders(bool ahead);
+    void setBsdfLayersPrewarm(BsdfLayersPrewarm state);
 
     dxvk::thread m_asyncAssetLoadThread;
 

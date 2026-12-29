@@ -86,7 +86,6 @@
 #include "imgui/dxvk_imgui.h"
 
 #include <ctime>
-#include <nvapi.h>
 
 #include <NvLowLatencyVk.h>
 #include <pclstats.h>
@@ -316,6 +315,13 @@ namespace dxvk {
   }
 
   void RtxContext::resetScreenResolution(const VkExtent3D& upscaleExtent) {
+    // A D3D9 game gets here while it creates its device.
+    if (RtxOptions::isDLSSOrRayReconstructionEnabled() && !m_common->metaNGXContext().isStartFinished()) {
+      m_pendingScreenResolution = upscaleExtent;
+      return;
+    }
+    m_pendingScreenResolution.reset();
+
     // Calculate extents based on if DLSS is enabled or not
     const VkExtent3D downscaleExtent = setDownscaleExtent(upscaleExtent);
 
@@ -350,6 +356,13 @@ namespace dxvk {
     }
   }
 
+  void RtxContext::finishScreenResolutionReset() {
+    if (m_pendingScreenResolution) {
+      m_common->metaNGXContext().waitForStart();
+      resetScreenResolution(VkExtent3D(*m_pendingScreenResolution));
+    }
+  }
+
   bool RtxContext::useRayReconstruction() const {
     return m_common->metaRayReconstruction().useRayReconstruction();
   }
@@ -372,7 +385,7 @@ namespace dxvk {
     }
   }
 
-  VkExtent3D RtxContext::onInjectRtxFrameBegin(const VkExtent3D& upscaledExtent) {
+  void RtxContext::onInjectRtxFrameBegin(const VkExtent3D& downscaledExtent, const VkExtent3D& upscaledExtent) {
     auto logRenderPassRaytraceModeRayQuery = [=](const char* renderPassName, auto mode) {
       switch (mode) {
       case decltype(mode)::RayQuery:
@@ -425,15 +438,6 @@ namespace dxvk {
       m_resetHistory = true;
     }
 
-    // Calculate extents based on if DLSS is enabled or not
-    VkExtent3D downscaledExtent = setDownscaleExtent(upscaledExtent);
-
-    if (!getResourceManager().validateRaytracingOutput(downscaledExtent, upscaledExtent)) {
-      Logger::debug("Raytracing output resources were not available to use this frame, so we must re-create inline.");
-
-      resetScreenResolution(upscaledExtent);
-    }
-
     const RtCamera& mainCamera = getSceneManager().getCamera();
     // What restarted the temporal history this frame, for the log line below.
     std::string resetReasons = m_resetHistory ? "start, resolution or mode change; " : "";
@@ -447,7 +451,7 @@ namespace dxvk {
 
     // Call onFrameBegin callbacks for RtxPases
     // Note: this needs to be called after resetScreenResolution() call in a frame
-    // since an RtxPass may alias some of its resources with the ones created in createRaytracingOutput()
+    // since an RtxPass may alias some of its resources with the ones created in Resources::onResize()
     getResourceManager().onFrameBegin(this, getCommonObjects()->getTextureManager(), getSceneManager(), downscaledExtent,
                                       upscaledExtent, m_resetHistory, mainCamera.isCameraCut());
 
@@ -506,8 +510,6 @@ namespace dxvk {
         dlss.release();
       }
     }
-
-    return downscaledExtent;
   }
 
   void RtxContext::onInjectRtxFrameEnd(bool rayTracedThisFrame) {
@@ -601,8 +603,14 @@ namespace dxvk {
     // Shaders an option change made reachable are queued before this frame decides whether to ray trace,
     // so a frame that would need them skips ray tracing while they compile instead of waiting for them.
     common->getRtxInitializer().refreshPrewarm();
+    common->getRtxInitializer().updateBsdfLayersPrewarm();
     const auto isRaytracingEnabled = RtxOptions::enableRaytracing();
-    const auto asyncShaderCompilationActive = RtxOptions::Shader::enableAsyncCompilation() && common->pipelineManager().remixShaderCompilationCount() > 0;
+    bool asyncShaderCompilationActive = RtxOptions::Shader::enableAsyncCompilation() && common->pipelineManager().remixShaderCompilationCount() > 0;
+
+    // A frame whose draws set no Main camera takes the host's fallback camera (REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK).
+    if (m_frameLastInjected != m_device->getCurrentFrameId()) {
+      getSceneManager().applyFallbackMainCamera();
+    }
 
     // Whether a ray-traced scene is actually being rendered this frame.
     const bool isCameraValid = getSceneManager().getCamera().isValid(m_device->getCurrentFrameId());
@@ -628,10 +636,15 @@ namespace dxvk {
 
     m_device->setPresentThrottleDelay(computedPresentThrottleDelay);
 
+    // Before the early outs, so a capture scheduled for a frame that is not ray traced starts on a later one.
+    const Rc<GameCapturer> capturer = common->capturer();
+    capturer->triggerScheduledCapture(m_device->getCurrentFrameId());
+
     // Early out if ray tracing is not supported or if Remix has already been injected
 
     if (!m_rayTracingSupported) {
       ONCE(Logger::info(str::format("[RTX-Compatibility-Info] Raytracing doesn't appear to be supported on this HW.")));
+      capturer->setWaitReason("this graphics card does not support ray tracing");
       return;
     }
 
@@ -648,6 +661,14 @@ namespace dxvk {
       m_frameLastInjected = m_device->getCurrentFrameId();
     }
 
+    // Frames without ray tracing, such as a game's first menus, go on while NGX starts.
+    if (isRaytracingEnabled && isCameraValid && !asyncShaderCompilationActive) {
+      common->metaNGXContext().waitForStart();
+    }
+    if (common->getRtxInitializer().checkDlssExpectation()) {
+      // The next frame registers the shaders that this one would have to wait for.
+      asyncShaderCompilationActive = RtxOptions::Shader::enableAsyncCompilation();
+    }
     RtxOptions::replaceUnsupportedUpscaler(m_device.ptr());
 
     common->metaFrameGenerationStatus().update();
@@ -695,11 +716,6 @@ namespace dxvk {
       const bool captureScreenImage = captureTestScreenshot && !s_capturePrePresentTestScreenshot;
       const bool captureDebugImage = RtxOptions::captureDebugImage();
       
-      if (s_triggerUsdCapture) {
-        s_triggerUsdCapture = false;
-        m_common->capturer()->triggerNewCapture();
-      }
-
       if (captureTestScreenshot) {
         Logger::info(str::format("RTX: Test screenshot capture triggered"));
         Logger::info(str::format("RTX: Use separate denoiser ", RtxOptions::resolvedDenoiseDirectAndIndirectLightingSeparately()));
@@ -717,12 +733,23 @@ namespace dxvk {
         takeScreenshot("orgImage", targetImage);
       }
 
+      // A resolution change submits the command list and waits for the graphics card.
+      // It runs before this frame's textures are tracked on that list, because the frame's descriptors refer to them.
+      const VkExtent3D downscaledExtent = setDownscaleExtent(targetImage->info().extent);
+
+      if (!getResourceManager().validateRaytracingOutput(downscaledExtent, targetImage->info().extent)) {
+        Logger::debug("Raytracing output resources were not available to use this frame, so we must re-create inline.");
+
+        resetScreenResolution(targetImage->info().extent);
+      }
+
       RtxParticleSystemManager& particles = m_device->getCommon()->metaParticleSystem();
       particles.submitDrawState(this);
 
       this->spillRenderPass(false);
 
       {
+        const perf::TimedPart timedPart;
         const auto texUploadStart = std::chrono::steady_clock::now();
         getCommonObjects()->getTextureManager().submitTexturesToDeviceLocal(this, m_execBarriers, m_execAcquires);
         m_perfCpu.texUploadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - texUploadStart).count();
@@ -731,6 +758,7 @@ namespace dxvk {
       m_execBarriers.recordCommands(m_cmd);
 
       ScopedGpuProfileZone(this, "InjectRTX");
+      perf::TimedPart timedInject;
       const auto frameTimingInjectStart = std::chrono::steady_clock::now();
       double frameTimingScenePrepMs = 0.0;
 
@@ -761,13 +789,14 @@ namespace dxvk {
       // The persisted pipeline cache (dxvk_pipecache.h): summary and background save once compiles settle.
       // Background compiles count too: the save waits for every pipeline in creation, and holds up new ones meanwhile.
       DxvkPipelineManager& pipelineManager = m_device->getCommon()->pipelineManager();
-      pipelineManager.pipelineCache()->onFrame(
-        pipelineManager.remixShaderCompilationCount() + pipelineManager.backgroundShaderCompilationCount());
+      pipelineManager.pipelineCache()->onFrame(pipelineManager.allShaderCompilationCount());
       m_device->getCommon()->getRtxInitializer().onRaytracedFrame();
 
       // Update all the GPU buffers needed to describe the scene
       {
         const auto scenePrepStart = std::chrono::steady_clock::now();
+        // Before the scene data, because that uploads the lights and simulates the particles.
+        dispatchOriginShiftHistory();
         getSceneManager().prepareSceneData(this, m_execBarriers);
         frameTimingScenePrepMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - scenePrepStart).count();
       }
@@ -786,7 +815,7 @@ namespace dxvk {
         m_preGatePoint = (preGatePoint && !preGateHeavyFrame(preGateBuildBase)) ? preGatePoint : 0u;
         preGateFlush(1);
 
-        VkExtent3D downscaledExtent = onInjectRtxFrameBegin(targetImage->info().extent);
+        onInjectRtxFrameBegin(downscaledExtent, targetImage->info().extent);
         RtxSessionLog::noteExtents(targetImage->info().extent, downscaledExtent);
         recordGpuStageTiming("FrameResourcePreparation");
         m_perfCpu.renderW = downscaledExtent.width;
@@ -961,8 +990,22 @@ namespace dxvk {
         dust.simulateAndDraw(this, m_state, rtOutput);
         recordGpuStageTiming("DustParticles");
 
+        // Auto exposure meters the upscaled scene before the lens overlay and the post-processing stack, so the
+        // overlay's darkening of lens pixels (field stop, exit pupil, vignette, edge effects) and the post effects
+        // never move it. The overlay, DLSS-NR and the tone mapper use this frame's exposure.
+        {
+          DxvkAutoExposure& autoExposure = m_common->metaAutoExposure();
+          autoExposure.dispatch(this,
+            getResourceManager().getSampler(VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER),
+            rtOutput, GlobalTime::get().deltaTimeMs());
+          recordGpuStageTiming("AutoExposureHaloMeter");
+        }
+
+        // The lens overlay works on the upscaled image, so its masks and reticle never enter any history.
+        getSceneManager().getLensManager().dispatchOverlay(this, rtOutput);
+
         // DLSS-NR stays outside the ordered post-processing stack. It must see linear HDR before any
-        // stack member runs, it dispatches auto exposure itself, and "Post FX Enabled" must not gate it.
+        // stack member runs, and "Post FX Enabled" must not gate it.
         const bool dlssNrEnabled = dispatchDlssNR(rtOutput);
         recordGpuStageTiming("DlssNR");
         m_perfCpu.dlssNr = dlssNrEnabled;
@@ -972,14 +1015,16 @@ namespace dxvk {
         m_common->metaRasterParticles().dispatch(*this, m_state, rtOutput);
         recordGpuStageTiming("RasterParticles");
 
+        // The shadow in a game's light in the air, for the effects of the post-processing stack.
+        m_common->metaAirShadow().dispatch(*this, rtOutput);
+        recordGpuStageTiming("AirShadow");
+
         // Final output pass converts the linear post-tonemap LDR image to sRGB and applies
         // dithering as the very last step. SRGB conversion is suppressed for screenshot
         // captures (WAR for TREX-553: NVTT implicitly applies sRGB during dds->png conversion
         // for 16bit float formats).
         const bool performSRGBConversion = !captureScreenImage && g_allowSrgbConversionForOutput;
-        // DLSS-NR already dispatched auto exposure above, so the tonemapper must not dispatch it again.
-        fork_hooks::dispatchPostProcessingStack(
-          this, rtOutput, performSRGBConversion, /* updateAutoExposure */ !dlssNrEnabled);
+        fork_hooks::dispatchPostProcessingStack(this, rtOutput, performSRGBConversion);
         recordGpuStageTiming("PostProcessing");
 
         // Composite the Remix C API screen overlay after tone mapping and display encoding,
@@ -1000,6 +1045,10 @@ namespace dxvk {
           }
         }
 
+        if (m_common->metaRayViews().dispatch(*this, rtOutput, !performSRGBConversion)) {
+          recordGpuStageTiming("RayView");
+        }
+
         // Set up output src
         Rc<DxvkImage> srcImage = rtOutput.m_finalOutput.resource(Resources::AccessType::Read).image;
 
@@ -1018,6 +1067,9 @@ namespace dxvk {
           blitImageHelper(this, srcImage, targetImage, VkFilter::VK_FILTER_NEAREST);
         }
 
+        // Thumbnails are of the frame without the game's interface, which is drawn after this.
+        m_common->metaScreenshot().captureThumbnail(this, targetImage);
+
         // Log stats when an image is taken
         if (captureScreenImage) {
           getSceneManager().logStatistics();
@@ -1028,6 +1080,7 @@ namespace dxvk {
 
       endGpuStageTiming();
       const double injectMsForTiming = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frameTimingInjectStart).count();
+      timedInject.end();
       recordPerfWindow(injectMsForTiming, frameTimingScenePrepMs);
       if (m_perfLog.active()) {
         m_perfCpu.injectMs = injectMsForTiming;
@@ -1053,6 +1106,7 @@ namespace dxvk {
           m_perfCpu.transientKept = transient.kept;
           m_perfCpu.transientMoved = transient.moved;
           m_perfCpu.transientPosed = transient.posed;
+          m_perfCpu.transientWind = transient.wind;
           m_perfCpu.transientBuilt = transient.built;
           m_perfCpu.transientDeclined = transient.declined;
           m_perfCpu.transientUnseenKept = transient.unseenKept;
@@ -1061,6 +1115,7 @@ namespace dxvk {
           m_perfCpu.transientBuiltMovedFull = transient.builtMovedFull;
           m_perfCpu.transientBuiltDescription = transient.builtDescription;
           m_perfCpu.transientBuiltAssets = transient.builtAssets;
+          m_perfCpu.transientContent = transient.content;
           m_perfCpu.transientBuiltBlocked = transient.builtBlocked;
           m_perfCpu.lightSlotsUploaded = getSceneManager().getLightManager().getLightSlotsUploaded();
           m_perfCpu.apiLightsReplaced = getSceneManager().getLightManager().getExternalLightsReplaced();
@@ -1069,6 +1124,12 @@ namespace dxvk {
       }
       m_perfCpu = RtxPerfLog::CpuFrame();
       m_perfCpuActive = m_perfLog.active();
+    } else if (!isRaytracingEnabled) {
+      capturer->setWaitReason("ray tracing is turned off");
+    } else if (!isCameraValid) {
+      capturer->setWaitReason("Remix has not found the game's camera");
+    } else {
+      capturer->setWaitReason("shaders are still compiling");
     }
 
     if (!raytracedThisFrame) {
@@ -1106,6 +1167,10 @@ namespace dxvk {
     if (callInjectRtx) {
       // Fallback inject (is a no-op if already injected this frame, or no valid RT scene)
       injectRTX(cachedReflexFrameId, targetImage);
+    } else if (m_frameLastInjected != m_device->getCurrentFrameId()) {
+      // A frame of an API host that is not ray traced (a main menu, a loading screen): injectRTX does not run, so the
+      // option changes are applied here. Otherwise the Remix menu's own hotkey only took effect in the next world.
+      RtxOptionManager::applyPendingValues(m_device.ptr(), /* forceOnChange */ false);
     }
     armGpuStageTiming();
     m_common->metaRasterParticles().onFrameEnd();
@@ -1181,6 +1246,7 @@ namespace dxvk {
   }
 
   void RtxContext::commitExternalGeometryToRT(std::unique_ptr<ExternalDrawState> state) {
+    getSceneManager().applyPendingHostWorldOrigin();
     // The scene's transient lane takes the draw, or declines it (unchanged state).
     TransientLane& transient = getSceneManager().retainedScene().transient();
     if (!m_perfWindow.started && !m_perfCpuActive) {
@@ -1189,6 +1255,7 @@ namespace dxvk {
       }
       return;
     }
+    const perf::TimedPart timedPart;
     const auto start = std::chrono::steady_clock::now();
     SceneManager& sceneManager = getSceneManager();
     sceneManager.m_timeApiDraws = m_perfCpuActive;
@@ -1212,6 +1279,7 @@ namespace dxvk {
   }
 
   void RtxContext::drainSceneCommands(uint64_t bound) {
+    const perf::SpentScope spent { perf::Spent::Objects };
     stress::delay(stress::Site::SceneCommands);
     scene::SceneCommandQueue& queue = getSceneManager().retainedScene().queue();
     frontend::SceneInterface sceneInterface { *this };
@@ -1285,13 +1353,14 @@ namespace dxvk {
     }
   }
 
-  void RtxContext::commitRetainedExternalGeometry(const Vector3& sceneOrigin) {
+  void RtxContext::commitRetainedExternalGeometry() {
+    const perf::TimedPart timedPart;
     const auto start = std::chrono::steady_clock::now();
     SceneManager& sceneManager = getSceneManager();
     SceneManager::RetainedReplayStats stats;
     // The scene's direct lane first, then the legacy lane replays what it kept.
     RetainedScene::FrameStats direct;
-    sceneManager.retainedScene().frame(this, sceneOrigin, direct);
+    sceneManager.retainedScene().frame(this, direct);
     m_perfCpu.sceneDirect += direct.direct;
     m_perfCpu.sceneLegacy += direct.legacy;
     m_perfCpu.sceneCreated += direct.created;
@@ -1299,7 +1368,6 @@ namespace dxvk {
     m_perfCpu.sceneOmmPending += direct.ommPending;
     m_perfCpu.sceneServiced += direct.serviced;
     m_perfCpu.retainedMoved += direct.moved;
-    sceneManager.setRetainedSceneOrigin(sceneOrigin);
     sceneManager.submitRetainedExternalDraws(this, m_perfCpuActive ? &stats : nullptr);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (m_perfWindow.started) {
@@ -1741,11 +1809,15 @@ namespace dxvk {
     const uint32_t frameIdx = m_device->getCurrentFrameId();
 
     constants.camera = camera.getShaderConstants();
+    constants.renderToCacheOffset = Vector3 { getSceneManager().renderOrigin().renderToCacheOffset() };
+    constants.renderOrigin = Vector3 { getSceneManager().renderOrigin().origin() };
 
     // Set the Raytraced Render Target camera matrices
     auto const& renderTargetCamera { getSceneManager().getCameraManager().getCamera(CameraType::RenderToTexture) };
     constants.renderTargetCamera = renderTargetCamera.getShaderConstants(/*freecam =*/ false);
     constants.enableRaytracedRenderTarget = renderTargetCamera.isValid(m_device->getCurrentFrameId()) && RtxOptions::RaytracedRenderTarget::enable();
+
+    getSceneManager().getLensManager().writeShaderConstants(constants, camera, frameIdx);
     const CameraManager& cameraManager = getSceneManager().getCameraManager();
 
     const bool enablePortalVolumes = RtxGlobalVolumetrics::enableInPortals() &&
@@ -1765,6 +1837,8 @@ namespace dxvk {
     constants.psrRayMaxInteractions = RtxOptions::psrRayMaxInteractions();
     constants.secondaryRayMaxInteractions = RtxOptions::secondaryRayMaxInteractions();
     constants.resolveFinalInteractionSkipsNonOpaque = RtxOptions::resolveFinalInteractionSkipsNonOpaque() ? 1u : 0u;
+    constants.resolveKeepsCoplanarSurfaces = RtxOptions::resolveKeepsCoplanarSurfaces();
+    constants.terrainMaxLayers = std::min(RtxOptions::Displacement::terrainMaxLayers(), uint32_t(TERRAIN_LAYERS_MATERIAL_MAX_LAYERS));
     // Cheaper foliage in secondary rays (rtx.foliageRays.*).
     constants.foliageRaysCullNonOpaqueFromBounce =
       RtxOptions::cullNonOpaqueFromBounce() < 0 ? 0xFFu : static_cast<uint32_t>(RtxOptions::cullNonOpaqueFromBounce());
@@ -1815,6 +1889,7 @@ namespace dxvk {
     constants.emissiveBlendOverrideEmissiveIntensity = glm::packHalf1x16(RtxOptions::emissiveBlendOverrideEmissiveIntensity());
     constants.emissiveIntensity = glm::packHalf1x16(RtxOptions::emissiveIntensity());
     constants.particleSoftnessFactor = glm::packHalf1x16(RtxOptions::particleSoftnessFactor());
+    constants.particleSoftnessMaxDistance = std::max(RtxOptions::particleSoftnessMaxMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale();
 
     constants.psrrMaxBounces = RtxOptions::psrrMaxBounces();
     constants.pstrMaxBounces = RtxOptions::pstrMaxBounces();
@@ -1829,6 +1904,9 @@ namespace dxvk {
     constants.enablePSRR = RtxOptions::enablePSRR();
     constants.enablePSTR = RtxOptions::enablePSTR();
     constants.psrMaxDistance = std::max(RtxOptions::psrMaxDistanceMeters(), 0.0f) * RtxOptions::getMeterToWorldUnitScale();
+    constants.psrFadeStart = RtxOptions::psrFadeStartMeters() > 0.0f
+      ? std::min(RtxOptions::psrFadeStartMeters() * RtxOptions::getMeterToWorldUnitScale(), constants.psrMaxDistance)
+      : constants.psrMaxDistance;
     constants.coreMaterialTable = getSceneManager().getCoreMaterialTableIndex();
     constants.coreMaterialExtTable = getSceneManager().getCoreMaterialExtTableIndex();
     constants.legacySurfaceTable = getSceneManager().getLegacySurfaceTableIndex();
@@ -1983,6 +2061,8 @@ namespace dxvk {
     constants.enableTransmissionDiffusionProfileCorrection = RtxOptions::SubsurfaceScattering::enableTransmissionDiffusionProfileCorrection();
     constants.metersToWorldUnitScale = RtxOptions::getMeterToWorldUnitScale();
     constants.viewModelDistanceScale = getSceneManager().getInstanceManager().getViewModelDistanceScale();
+    constants.viewModelArgs.viewModelToWorld = getSceneManager().getInstanceManager().getViewModelToWorld();
+    constants.viewModelArgs.worldToViewModel = getSceneManager().getInstanceManager().getWorldToViewModel();
     constants.viewModelMinLightDistance = std::max(RtxOptions::ViewModel::minLightDistance(), 0.0f);
     constants.enableHeuristicSingleScatteringTransmission = RtxOptions::SubsurfaceScattering::enableHeuristicSingleScatteringTransmission();
     constants.sssArgs.diffusionProfileDebuggingPixel = u16vec2 {
@@ -2028,6 +2108,7 @@ namespace dxvk {
     constants.reSTIRGIHistoryDiscardStrength = restirGI.historyDiscardStrength();
     constants.enableReSTIRGITemporalJacobian = restirGI.useTemporalJacobian();
     constants.reSTIRGIFireflyThreshold = restirGI.fireflyThreshold();
+    constants.indirectSpecularFireflyFilter = DxvkPathtracerIntegrateIndirect::getIndirectSpecularFireflyFilter(restirGI.isActive());
     constants.reSTIRGIRoughnessClamp = restirGI.roughnessClamp();
     constants.reSTIRGIMISRoughness = restirGI.misRoughness();
     constants.reSTIRGIMISParallaxAmount = restirGI.parallaxAmount();
@@ -2049,9 +2130,10 @@ namespace dxvk {
 
     m_common->metaNeeCache().setRaytraceArgs(constants, m_resetHistory);
     constants.surfaceCount = getSceneManager().getAccelManager().getSurfaceCount();
+    constants.neeCacheArgs.previousSurfaceCount = getSceneManager().getAccelManager().getLastFramePrimitiveIDPrefixSumSurfaceCount();
 
     m_common->metaSparseRendering().setSparseRenderingArgs(*this, constants.sparseRenderingArgs);
-    constants.ptPerformanceCounters = PtPerformance::active();
+    constants.ptPerformanceCounters = PtPerformance::active() || RtxPerfLog::countIndirectMisses();
 
     // The cheaper rays after the primary hit, set by performance mode's indirect options.
     uint32_t secondaryRayFlags = 0;
@@ -2143,6 +2225,9 @@ namespace dxvk {
     OpaqueMaterialOptions::fillShaderParams(constants.opaqueMaterialArgs);
     constants.opaqueMaterialArgs.legacySpecularLevel = std::clamp(LegacyMaterialDefaults::specularLevel(), 0.0f, 1.0f);
     constants.opaqueMaterialArgs.legacyFresnelGrazing = std::clamp(LegacyMaterialDefaults::fresnelGrazing(), 0.0f, 1.0f);
+    constants.opaqueMaterialArgs.matchThinOpaqueLighting = RtxOptions::SubsurfaceScattering::matchThinOpaqueLighting();
+    constants.opaqueMaterialArgs.glossRoughnessMin = std::clamp(LegacyMaterialProtocolOptions::glossRoughnessMin(), 0.0f, 1.0f);
+    constants.opaqueMaterialArgs.glossRoughnessMax = std::clamp(LegacyMaterialProtocolOptions::glossRoughnessMax(), 0.0f, 1.0f);
     TranslucentMaterialOptions::fillShaderParams(constants.translucentMaterialArgs);
     ViewDistanceOptions::fillShaderParams(constants.viewDistanceArgs, RtxOptions::getMeterToWorldUnitScale());
     constants.alphaBlendSurfacePackMult = RtxOptions::getMeterToWorldUnitScale();
@@ -2176,6 +2261,31 @@ namespace dxvk {
       constants.underwaterMurkAbsorbR = murk.x;
       constants.underwaterMurkAbsorbG = murk.y;
       constants.underwaterMurkAbsorbB = murk.z;
+    }
+
+    // The room's own light, see rtx/algorithm/room_light.slangh.
+    {
+      // On the same scale as a lamp's radiance (RtLight::writeGPUData): pre-exposure and the lights' calibration.
+      const float strength =
+        std::max(RtxOptions::RoomLight::strength(), 0.0f) * PreExposure::get() * HostCalibration::lightScale();
+      const float reach = RtxOptions::RoomLight::reach() > 0.0f
+        ? RtxOptions::RoomLight::reach()
+        : 1.5f * RtxOptions::getMeterToWorldUnitScale();
+      const Vector3 posX = RtxOptions::RoomLight::posX() * strength;
+      const Vector3 negX = RtxOptions::RoomLight::negX() * strength;
+      const Vector3 posY = RtxOptions::RoomLight::posY() * strength;
+      const Vector3 negY = RtxOptions::RoomLight::negY() * strength;
+      const Vector3 posZ = RtxOptions::RoomLight::posZ() * strength;
+      const Vector3 negZ = RtxOptions::RoomLight::negZ() * strength;
+      const Vector3 total = posX + negX + posY + negY + posZ + negZ;
+      constants.roomLightActive = total.x + total.y + total.z > 0.0f ? 1u : 0u;
+      constants.roomLightInverseReach = 1.0f / std::max(reach, 1e-4f);
+      constants.roomLightPosX = posX;
+      constants.roomLightNegX = negX;
+      constants.roomLightPosY = posY;
+      constants.roomLightNegY = negY;
+      constants.roomLightPosZ = posZ;
+      constants.roomLightNegZ = negZ;
     }
 
     m_common->metaRtxdiRayQuery().setRaytraceArgs(rtOutput);
@@ -2232,6 +2342,8 @@ namespace dxvk {
         constants.seenEmissiveScale = std::min(1.0f, HostCalibration::seenEmissiveDisplayLevel() / exposedIntensity);
       }
     }
+
+    constants.viewerLight = HostCalibration::viewerLightRadiance(PreExposure::averageLight());
 
     constants.skyMode = static_cast<uint32_t>(RtxOptions::skyMode());
     // Sky light on particle materials flagged OPAQUE_SURFACE_MATERIAL_FLAG_SKY_LIT_PARTICLE.
@@ -2318,7 +2430,8 @@ namespace dxvk {
     // Same sentinel to NUMOS's cloud pass, which tests it to tell a sky pixel from a surface.
     getCommonObjects()->metaNumos().setMissLinearViewZ(primaryDirectNrdArgs.missLinearViewZ);
 
-    constants.wboitEnergyLossCompensation = RtxOptions::wboitEnergyLossCompensation();
+    constants.wboitEnergyLossCompensation =
+      RtxOptions::wboitPhysicalBrightness() ? -1.0f : std::max(RtxOptions::wboitEnergyLossCompensation(), 0.0f);
     constants.wboitDepthWeightTuning = RtxOptions::wboitDepthWeightTuning();
     constants.wboitEnabled = RtxOptions::wboitEnabled();
     constants.wboitAdditiveBlending = RtxOptions::wboitEnabled() && RtxOptions::wboitAdditiveBlending();
@@ -2341,7 +2454,9 @@ namespace dxvk {
     constants.shadowTerminatorArgs.soften = RtxOptions::ShadowTerminator::soften();
 
     // Note: shadow terminator image are allocated/freed based on this RtxOption
-    constants.shadowTerminatorArgs.enableOffset = RtxOptions::ShadowTerminator::enableOffset();
+    // 1 = on, 2 = on and ended in front of the first surface it would pass through
+    constants.shadowTerminatorArgs.enableOffset = !RtxOptions::ShadowTerminator::enableOffset() ? 0u
+      : RtxOptions::ShadowTerminator::stopAtSurfaces() ? 2u : 1u;
     constants.shadowTerminatorArgs.maxArea = std::max(0.f, RtxOptions::ShadowTerminator::maxArea() * RtxOptions::getMeterToWorldUnitScale() * RtxOptions::getMeterToWorldUnitScale());
     constants.shadowTerminatorArgs.maxLength = std::max(0.f, RtxOptions::ShadowTerminator::maxLength() * RtxOptions::getMeterToWorldUnitScale());
 
@@ -2443,9 +2558,6 @@ namespace dxvk {
     
     RtxOptions::enableShaderExecutionReordering = isSERSupported;
 
-    const VkPhysicalDeviceProperties& props = m_device->adapter()->deviceProperties();
-    const NV_GPU_ARCHITECTURE_ID archId = RtxOptions::getNvidiaArch();
-
     Logger::info(str::format("[RTX info] Shader Execution Reordering: ", isSERSupported ? "supported" : "not supported"));
 
     bool isShaderExecutionReorderingEnabled = RtxOptions::isShaderExecutionReorderingInPathtracerGbufferEnabled() ||
@@ -2516,7 +2628,8 @@ namespace dxvk {
     const bool liveTraceOn = RtxPerfLog::liveTraceReadout();
     const bool sweepOn = m_common->metaSettingsSweep().isMeasuring();
     const bool firstHitAutoOn = m_common->metaRasterFirstHit().autoMeasuring();
-    if (!(gpuStages() || perfWindowOn || perfLogOn || liveTraceOn || sweepOn || firstHitAutoOn) || !m_device->adapter()->deviceProperties().limits.timestampComputeAndGraphics) {
+    const bool overlayOn = RtxPerfOverlay::enable() && RtxPerfOverlay::showPasses();
+    if (!(gpuStages() || perfWindowOn || perfLogOn || liveTraceOn || sweepOn || firstHitAutoOn || overlayOn) || !m_device->adapter()->deviceProperties().limits.timestampComputeAndGraphics) {
       return false;
     }
     // Performance mode's first hit Auto samples every frame while it measures.
@@ -2749,6 +2862,7 @@ namespace dxvk {
     const bool sweepOn = sweep.isMeasuring();
     RtxRasterFirstHit& rasterFirstHit = m_common->metaRasterFirstHit();
     const bool firstHitAutoOn = rasterFirstHit.autoMeasuring();
+    const bool overlayOn = RtxPerfOverlay::enable() && RtxPerfOverlay::showPasses();
     uint32_t samplePeriod = 1;
     if (!gpuStageSampling(samplePeriod)) {
       m_gpuStageArmedSlot = -1;
@@ -2875,7 +2989,7 @@ namespace dxvk {
         addSpan(frame.spanLabels[i], spanData[2 * i].timestamp.time, spanData[2 * i + 1].timestamp.time);
       }
       const uint32_t stageCount = uint32_t(stageLabels.size());
-      if ((perfLogOn || liveTraceOn || sweepOn) && frame.count > 1) {
+      if ((perfLogOn || liveTraceOn || sweepOn || overlayOn) && frame.count > 1) {
         const double measuredMs = double(data[frame.count - 1].timestamp.time - data[0].timestamp.time) * scale - presentGateGapMs;
         if (perfLogOn) {
           m_perfLog.onGpuSample(frame.frameId, stageLabels.data(), stageMs.data(), stageCount, measuredMs);
@@ -2885,6 +2999,9 @@ namespace dxvk {
         }
         if (sweepOn) {
           sweep.onGpuSample(frame.frameId, measuredMs);
+        }
+        if (overlayOn) {
+          m_common->metaPerfOverlay().onGpuSample(stageLabels.data(), stageMs.data(), uint32_t(sequenceStages));
         }
       }
       for (uint32_t i = 0; i < stageCount; ++i) {
@@ -2945,6 +3062,8 @@ namespace dxvk {
     }
     auto& frame = m_gpuStageFrames[m_gpuStageSlot];
     if (frame.count >= frame.queries.size()) {
+      ONCE(Logger::warn(str::format("[PerfGpu] A sampled frame took more than ", kMaxGpuStageStamps,
+                                    " GPU stage timestamps; such frames are not timed.")));
       m_gpuStageSlot = -1;
       return;
     }
@@ -3250,11 +3369,7 @@ namespace dxvk {
     }
 
     DxvkToneMapping& toneMapper = m_common->metaToneMapping();
-    DxvkAutoExposure& autoExposure = m_common->metaAutoExposure();
-    autoExposure.dispatch(this,
-      getResourceManager().getSampler(VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER),
-      rtOutput, GlobalTime::get().deltaTimeMs());
-    recordGpuStageTiming("AutoExposureHaloMeter");
+    const DxvkAutoExposure& autoExposure = m_common->metaAutoExposure();
 
     // DLSS-NR operates in SDR space; inverse tone mapping restores HDR for downstream post-processing.
     toneMapper.dispatchFastToneMapping(
@@ -3275,7 +3390,7 @@ namespace dxvk {
     return true;
   }
 
-  void RtxContext::dispatchToneMapping(const Resources::RaytracingOutput& rtOutput, bool updateAutoExposure) {
+  void RtxContext::dispatchToneMapping(const Resources::RaytracingOutput& rtOutput) {
     ScopedCpuProfileZone();
 
     if (m_common->metaDebugView().debugViewIdx() == DEBUG_VIEW_PRE_TONEMAP_OUTPUT) {
@@ -3286,16 +3401,11 @@ namespace dxvk {
     this->spillRenderPass(false);
     this->unbindComputePipeline();
 
+    // Auto exposure was dispatched before the lens overlay.
     DxvkAutoExposure& autoExposure = m_common->metaAutoExposure();
-    // [PerfGpu] stamps around auto exposure and the tonemap. Each stamp closes the interval since the
-    // previous one, so the stack effects ahead of the tonemap get their own label first.
+    // [PerfGpu] stamps around the tonemap. Each stamp closes the interval since the previous one, so the stack
+    // effects ahead of the tonemap get their own label first.
     recordGpuStageTiming("PostFxPreTonemap");
-    if (updateAutoExposure) {
-      autoExposure.dispatch(this,
-        getResourceManager().getSampler(VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER),
-        rtOutput, GlobalTime::get().deltaTimeMs());
-      recordGpuStageTiming("AutoExposureHaloMeter");
-    }
 
     setFramePassStage(RtxFramePassStage::ToneMapping);
     // Operator-only tonemapping. sRGB conversion and dithering are done by dispatchSRGBDither, so the
@@ -3749,6 +3859,9 @@ namespace dxvk {
       dlfgInfo.frameTimeMs = GlobalTime::get().realDeltaTimeMs();
     }
     m_device->setupFrameInterpolation(dlfgInfo);
+    if (RtxPerfOverlay::enable() && dlfgInfo.valid()) {
+      m_common->metaPerfOverlay().onFramesGenerated(dlfgInfo.interpolatedFrameCount);
+    }
   }
 
   // rtx.present.midFrameFlushes. Same submit path as flushCommandList, minus the
@@ -3850,6 +3963,7 @@ namespace dxvk {
 
   void RtxContext::flushCommandList() {
     ScopedCpuProfileZone();
+    const perf::TimedPart timedPart;
     const auto flushStart = std::chrono::steady_clock::now();
 
     m_cmd->perfInfo().injectRtx = m_cmd->perfInfo().injectRtx || m_submitContainsInjectRtx; // [GpuStall] context
@@ -3977,6 +4091,7 @@ namespace dxvk {
   void RtxContext::rasterizeToSkyMatte(const frontend::RasterDrawInfo& info, const std::function<void(const frontend::RasterPass&)>& draw,
                                        frontend::RasterPass& pass) {
     ScopedGpuProfileZone(this, "rasterizeToSkyMatte");
+    finishScreenResolutionReset();
 
     const RtCamera& camera = getSceneManager().getCamera();
 

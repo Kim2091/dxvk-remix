@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <unordered_set>
 #include <utility>
@@ -34,6 +35,8 @@
 #include "graph/rtx_graph_instance.h"
 #include "rtx_asset_replacer.h"
 #include "rtx_fork_hooks.h"
+#include "rtx_fork_sccr_shell.h"
+#include "rtx_geometry_utils.h"
 #include "rtx_game_capturer.h"
 #include "rtx_objectpicking.h"
 #include "rtx_opacity_micromap_manager.h"
@@ -49,8 +52,8 @@ namespace dxvk {
       return std::memcmp(&a, &b, sizeof(Matrix4)) == 0;
     }
 
-    bool sameBits(const Vector3& a, const Vector3& b) {
-      return std::memcmp(&a, &b, sizeof(Vector3)) == 0;
+    bool sameBits(const Vector3d& a, const Vector3d& b) {
+      return std::memcmp(&a, &b, sizeof(Vector3d)) == 0;
     }
 
     // The render-space box a draw's geometry covers, from its object-space bounds.
@@ -180,20 +183,32 @@ namespace dxvk {
   RetainedScene::~RetainedScene() {
   }
 
-  Matrix4 RetainedScene::rebase(const Matrix4& absolute) const {
-    Matrix4 result = absolute;
-    result[3].x -= m_origin.x;
-    result[3].y -= m_origin.y;
-    result[3].z -= m_origin.z;
-    return result;
+  render_origin::Base RetainedScene::sendBase() const {
+    return render_origin::Base { m_origin, m_scene.device()->getCurrentFrameId() };
   }
 
-  Matrix4 RetainedScene::submeshTransform(const ExternalDrawState& desc, size_t i, const Matrix4& objectToWorld) const {
+  Matrix4 RetainedScene::rebase(const Matrix4& transform, const render_origin::Base& base) const {
+    return render_origin::rebase(transform, m_absoluteTransforms ? Vector3d(0.0) : base.origin, m_origin);
+  }
+
+  bool RetainedScene::isAbsolute(const Entry& entry) const {
+    return m_absoluteTransforms && !entry.frontend;
+  }
+
+  Matrix4 RetainedScene::rebase(const Entry& entry) const {
+    return render_origin::rebase(entry.desc.drawCall.getTransformData().objectToWorld,
+                                 isAbsolute(entry) ? Vector3d(0.0) : entry.base.origin, m_origin);
+  }
+
+  Matrix4 RetainedScene::submeshTransform(const Entry& entry, const ExternalDrawState& desc, size_t i, const Matrix4& objectToWorld) const {
     const ExternalDrawState::SubmeshPart* part = submeshPart(desc, i);
     if (part == nullptr) {
       return objectToWorld;
     }
-    return part->inWorld ? rebase(part->submeshToObject) : objectToWorld * part->submeshToObject;
+    if (part->inWorld) {
+      return render_origin::rebase(part->submeshToObject, isAbsolute(entry) ? Vector3d(0.0) : entry.base.origin, m_origin);
+    }
+    return objectToWorld * part->submeshToObject;
   }
 
   RetainedScene::Entry& RetainedScene::entryFor(uint64_t handle) {
@@ -209,6 +224,28 @@ namespace dxvk {
     }
   }
 
+  void RetainedScene::queueBuildsOutOfMemory() {
+    // The allocator keeps the attempts apart. It lets sizes below the refused ones through at once, so this asks for
+    // the largest size.
+    constexpr VkDeviceSize kAnySize = std::numeric_limits<VkDeviceSize>::max();
+    if (m_outOfMemory.empty() ||
+        !m_scene.device()->getCommon()->memoryManager().mayTryAlloc(DxvkMemoryStats::Category::RTXSceneGeometry, kAnySize,
+                                                                    DxvkMemoryDemand::MayWait)) {
+      return;
+    }
+    // They go before the new builds. Otherwise a stream of new objects could take all the memory that comes free.
+    std::vector<uint64_t> waiting;
+    for (const uint64_t handle : m_outOfMemory) {
+      const auto found = m_entries.find(handle);
+      if (found != m_entries.end() && found->second.isOutOfMemory && !found->second.queued) {
+        found->second.queued = true;
+        waiting.push_back(handle);
+      }
+    }
+    m_pending.insert(m_pending.begin(), waiting.begin(), waiting.end());
+    m_outOfMemory.clear();
+  }
+
   // ---- host commands --------------------------------------------------------------------------------------------
 
   void RetainedScene::describe(uint64_t handle, ExternalDrawState&& state) {
@@ -218,28 +255,32 @@ namespace dxvk {
       m_frontendEntries = entry.frontend ? m_frontendEntries + 1 : m_frontendEntries - 1;
     }
     entry.desc = std::move(state);
+    entry.base = sendBase();
     entry.hasDesc = true;
     queueBuild(entry);
   }
 
-  void RetainedScene::setTransform(uint64_t handle, const Matrix4& absolute, bool lightsFollow) {
+  void RetainedScene::setTransform(uint64_t handle, const Matrix4& transform, bool lightsFollow) {
     const auto found = m_entries.find(handle);
     if (found == m_entries.end()) {
       return;
     }
     Entry& entry = found->second;
+    const render_origin::Base base = sendBase();
     if (entry.hasDesc) {
       // An identical transform changes nothing, so the instances stay on the preserve path.
-      if (sameBits(entry.desc.drawCall.getTransformData().objectToWorld, absolute)) {
+      const bool sameBase = isAbsolute(entry) || sameBits(entry.base.origin, base.origin);
+      entry.base = base;
+      if (sameBase && sameBits(entry.desc.drawCall.getTransformData().objectToWorld, transform)) {
         return;
       }
-      entry.desc.drawCall.modifyTransformData().objectToWorld = absolute;
+      entry.desc.drawCall.modifyTransformData().objectToWorld = transform;
     }
     if (lightsFollow && entry.expansion != nullptr && entry.expansion->lightsCreated) {
       moveExpansionLights(entry, *entry.expansion);
     }
     if (entry.lane == Lane::Legacy) {
-      m_scene.setRetainedExternalDrawTransformLegacy(handle, absolute);
+      m_scene.setRetainedExternalDrawTransformLegacy(handle, transform, base);
       return;
     }
     if (entry.lane != Lane::Direct || !entry.built || entry.queued) {
@@ -250,7 +291,7 @@ namespace dxvk {
       queueBuild(entry);
       return;
     }
-    const Matrix4 target = rebase(absolute);
+    const Matrix4 target = rebase(entry);
     const float uiOffset = RtxOptions::worldSpaceUiBackgroundOffset();
     InstanceManager& instances = m_scene.m_instanceManager;
     Rc<GameCapturer> capturer = m_scene.device()->getCommon()->capturer();
@@ -260,7 +301,7 @@ namespace dxvk {
         continue;
       }
       bool moved = false;
-      const Matrix4 subTarget = submeshTransform(entry.desc, i, target);  // Per-part transform
+      const Matrix4 subTarget = submeshTransform(entry, entry.desc, i, target);  // Per-part transform
 
       // Rebasing can round two host transforms to the same bits.
       if (sameBits(sub.instance->surface.objectToWorld, subTarget)) {
@@ -402,6 +443,7 @@ namespace dxvk {
     } else if (entry.lane == Lane::Legacy) {
       --m_legacyCount;
     }
+    trackHiddenDraw(entry, false);
     if (entry.frontend) {
       --m_frontendEntries;
     }
@@ -415,9 +457,11 @@ namespace dxvk {
     // The resolver's mesh replacement for the description's asset keys. A replacement it cannot expand leaves an
     // existing entry as it was.
     std::unique_ptr<Entry::Expansion> expansion;
+    std::shared_ptr<const ReplacementBucket> bucket;
     if (state.frontendResolved && state.assetKeys.has_value()) {
       uint32_t matchedKey = 0;
-      if (const std::shared_ptr<const ReplacementBucket> bucket = m_scene.findMeshReplacements(*state.assetKeys, &matchedKey)) {
+      bucket = m_scene.findMeshReplacements(*state.assetKeys, &matchedKey);
+      if (bucket != nullptr) {
         expansion = std::make_unique<Entry::Expansion>();
         if (const char* reason = expandReplacement(state, *bucket, *expansion, result.bounds, result.lightBounds)) {
           result.kind = frontend::InstanceFeedback::Kind::Rejected;
@@ -444,12 +488,35 @@ namespace dxvk {
         }
       }
       adoptExpansion(ctx, entry, std::move(expansion), result);
+      if (bucket != nullptr && bucket->isUnread()) {
+        m_unreadExpansions.emplace_back(handle, std::move(bucket));
+      }
     } else {
       result.kind = frontend::InstanceFeedback::Kind::Rejected;
       result.reason = entry.legacyReason;
       result.replaced = false;
     }
     m_feedback.push_back(result);
+  }
+
+  // Hands back the entries whose mesh replacement has been read, so that their frontend describes them again.
+  void RetainedScene::releaseReadExpansions() {
+    const auto isSettled = [this](const std::pair<uint64_t, std::shared_ptr<const ReplacementBucket>>& expansion) {
+      const auto found = m_entries.find(expansion.first);
+      if (found == m_entries.end()) {
+        return true;
+      }
+      if (!expansion.second->stale.load(std::memory_order_acquire)) {
+        return false;
+      }
+      frontend::InstanceFeedback result;
+      result.handle = expansion.first;
+      result.kind = frontend::InstanceFeedback::Kind::Released;
+      result.reason = "replacement: read";
+      m_feedback.push_back(result);
+      return true;
+    };
+    m_unreadExpansions.erase(std::remove_if(m_unreadExpansions.begin(), m_unreadExpansions.end(), isSettled), m_unreadExpansions.end());
   }
 
   bool RetainedScene::inheritHistory(const Rc<DxvkContext>& ctx, uint64_t handle, uint64_t from) {
@@ -539,6 +606,7 @@ namespace dxvk {
         part.tint = vertex_color_tint::between(replacement.madeForVertexColor, original.hashes.meanVertexColor);
         if (replacement.instancesToObject != nullptr && !replacement.instancesToObject->empty()) {
           part.instancesToObject = replacement.instancesToObject;
+          part.instancerDistances = replacement.instancerDistances;
         }
         out.primSlots[prim] = { PrimInstance::Type::Instance, uint32_t(submeshes.size()) };
         RasterGeometry geometry = replacement.geometry->data;
@@ -609,7 +677,7 @@ namespace dxvk {
     if (!adopted.lightsCreated) {
       // As SceneManager::processReplacementLights places them: at the object's transform.
       LightManager& lightManager = m_scene.getLightManager();
-      const Matrix4& objectToWorld = entry.desc.drawCall.getTransformData().objectToWorld;
+      const Matrix4 objectToWorld = rebase(entry);
       for (const RtLight& objectSpace : adopted.lightTemplates) {
         RtLight light = objectSpace;
         light.applyTransform(objectToWorld);
@@ -624,7 +692,7 @@ namespace dxvk {
 
   void RetainedScene::moveExpansionLights(const Entry& entry, Entry::Expansion& expansion) {
     LightManager& lightManager = m_scene.getLightManager();
-    const Matrix4& objectToWorld = entry.desc.drawCall.getTransformData().objectToWorld;
+    const Matrix4 objectToWorld = rebase(entry);
     for (size_t i = 0; i < expansion.lights.size() && i < expansion.lightTemplates.size(); ++i) {
       RtLight light = expansion.lightTemplates[i];
       light.applyTransform(objectToWorld);
@@ -714,30 +782,32 @@ namespace dxvk {
     return events;
   }
 
-  void RetainedScene::frontendFrame(const Rc<DxvkContext>& ctx, const std::optional<Vector3>& origin) {
+  void RetainedScene::frontendFrame(const Rc<DxvkContext>& ctx) {
     if (m_lastFrameRun == m_scene.device()->getCurrentFrameId()) {
       return;
     }
     FrameStats stats;
-    frame(ctx, origin.value_or(m_origin), stats);
+    frame(ctx, stats);
   }
 
   // ---- lanes ----------------------------------------------------------------------------------------------------
 
   void RetainedScene::applyVisibility(Entry& entry) {
     if (!entry.built) {
-      // Released while hidden (policy 0): shown again means built again.
+      // Released while hidden (policy 0, or for its memory): shown again means built again.
       if (entry.visible) {
         queueBuild(entry);
       }
       return;
     }
-    const uint32_t policy = RtxOptions::retainedHiddenPolicy();
+    const uint32_t policy = hiddenPolicy();
     if (!entry.visible && policy == 0) {
       releaseDirect(entry);
       return;
     }
     const bool hide = !entry.visible && policy == 2;
+    const bool hasGraphs = entry.expansion != nullptr && !entry.expansion->graphTemplates.empty();
+    setOutOfView(entry, hide && !entry.hasEffects && !hasGraphs);
     if (hide == entry.hiddenApplied) {
       return;
     }
@@ -760,6 +830,7 @@ namespace dxvk {
   }
 
   void RetainedScene::releaseDirect(Entry& entry) {
+    trackHiddenDraw(entry, false);
     releaseReplacement(entry);
     for (Submesh& sub : entry.subs) {
       if (sub.instance != nullptr) {
@@ -767,12 +838,13 @@ namespace dxvk {
         sub.instance->markForGarbageCollection();
       }
       if (sub.geometry != nullptr) {
-        releaseGeometry(sub.geometry);
+        releaseGeometry(sub.geometry, entry.isOutOfView);
       }
     }
     entry.subs.clear();
     entry.built = false;
     entry.hiddenApplied = false;
+    entry.isOutOfView = false;
     unindexAssets(entry);
   }
 
@@ -787,7 +859,7 @@ namespace dxvk {
     entry.lane = Lane::Legacy;
     // The legacy lane replays it later this frame, so the released instances (collected before the TLAS is built)
     // leave no gap.
-    m_scene.setRetainedExternalDrawLegacy(entry.handle, std::move(entry.desc));
+    m_scene.setRetainedExternalDrawLegacy(entry.handle, std::move(entry.desc), entry.base);
     m_scene.setRetainedExternalDrawVisibleLegacy(entry.handle, entry.visible);
     entry.inLegacy = true;
     entry.hasDesc = false;
@@ -828,6 +900,7 @@ namespace dxvk {
 
   void RetainedScene::build(const Rc<DxvkContext>& ctx, Entry& entry, FrameStats& stats) {
     entry.queued = false;
+    entry.isOutOfMemory = false;
     if (!entry.hasDesc) {
       return;
     }
@@ -841,8 +914,13 @@ namespace dxvk {
       sendToLegacy(entry);
       return;
     }
-    if (!entry.visible && RtxOptions::retainedHiddenPolicy() == 0) {
-      // Hidden under "release": nothing is built until it is shown (setVisible queues the build then).
+    const uint32_t policy = hiddenPolicy();
+    if (entry.isDropped && entry.visible) {
+      entry.isDropped = false;
+      m_hiddenDrawReturns.noteMade(entry.handle, m_useClock.now());
+    }
+    if (!entry.visible && (policy == 0 || (policy == 2 && entry.isDropped))) {
+      // Hidden and released: nothing is built until it is shown (setVisible queues the build then).
       releaseDirect(entry);
     } else if (!buildDirect(ctx, entry)) {
       entry.legacyReason = m_buildFailure;
@@ -852,6 +930,9 @@ namespace dxvk {
       }
       sendToLegacy(entry);
       return;
+    }
+    if (entry.isOutOfMemory) {
+      m_outOfMemory.push_back(entry.handle);
     }
     entry.legacyReason = nullptr;
     if (entry.lane != Lane::Direct) {
@@ -898,15 +979,18 @@ namespace dxvk {
       return buildReplaced(ctx, entry, bucket, submeshesRef);
     }
     // No (longer a) replacement: its replacement instance goes, the plain build below replaces it.
+    trackHiddenDraw(entry, false);
     releaseReplacement(entry);
     ++entry.serviceBuild;
     const bool layersChanged = std::exchange(entry.layersChanged, false);
 
     // Instances of the previous build are reused per submesh, so a re-describe updates them in place.
     std::vector<Submesh> previous = std::move(entry.subs);
+    const bool wasOutOfView = entry.isOutOfView;
     entry.subs.clear();
     unindexAssets(entry);
     entry.hiddenApplied = false;
+    entry.isOutOfView = false;
 
     const auto dropPrevious = [&](size_t from) {
       for (size_t i = from; i < previous.size(); ++i) {
@@ -915,7 +999,7 @@ namespace dxvk {
           previous[i].instance->markForGarbageCollection();
         }
         if (previous[i].geometry != nullptr) {
-          releaseGeometry(previous[i].geometry);
+          releaseGeometry(previous[i].geometry, wasOutOfView);
         }
       }
       previous.clear();
@@ -932,11 +1016,12 @@ namespace dxvk {
 
     // The registered description stays as it is; the build works on a copy, as the replay did.
     ExternalDrawState state = entry.desc;
-    state.drawCall.modifyTransformData().objectToWorld = rebase(entry.desc.drawCall.getTransformData().objectToWorld);
+    state.drawCall.modifyTransformData().objectToWorld = rebase(entry);
     m_scene.prepareExternalDrawCall(state);
 
     const float uiOffset = RtxOptions::worldSpaceUiBackgroundOffset();
     entry.stamped = false;
+    entry.hasEffects = false;
     const uint32_t frame = m_scene.device()->getCurrentFrameId();
     InstanceManager& instances = m_scene.m_instanceManager;
     const size_t count = submeshesRef->size();
@@ -955,13 +1040,14 @@ namespace dxvk {
         // categories and its material. Mesh replacements have no texture transform or texgen.
         DrawCallTransforms& transforms = state.drawCall.modifyTransformData();
         transforms = baseTransforms;
-        transforms.objectToWorld = submeshTransform(state, i, baseTransforms.objectToWorld);
+        transforms.objectToWorld = submeshTransform(entry, state, i, baseTransforms.objectToWorld);
         transforms.objectToView = transforms.worldToView * transforms.objectToWorld;
         if (part->meshReplacement) {
           transforms.textureTransform = Matrix4();
           transforms.texgenMode = TexGenMode::None;
           transforms.instancesToObject = part->instancesToObject;
           transforms.instancesFromHost = false;
+          transforms.instancerDistances = part->instancerDistances;
         }
         state.drawCall.modifyCategoryFlags() = part->categories;
         if (part->material != nullptr) {
@@ -1028,8 +1114,10 @@ namespace dxvk {
       } else {
         key.material = drawCall.materialIndependentGeometry ? drawCall.geometryShareKey : drawCall.getMaterialData().getHash();
       }
-      bool jumped = false;
-      sub.geometry = acquireGeometry(ctx, key, drawCall, &jumped);
+      const bool isOnScreen = i < previous.size() && previous[i].instance != nullptr;
+      AcquireNotes notes;
+      sub.geometry = acquireGeometry(ctx, key, drawCall, isOnScreen, notes);
+      entry.isOutOfMemory |= notes.isOutOfMemory;
       if (sub.geometry != nullptr && deforming) {
         // Deforming geometry gets its own BLAS at once (the accel manager's promotion for in-place rebuilt geometry).
         sub.geometry->blas.deforming = true;
@@ -1069,7 +1157,7 @@ namespace dxvk {
       } else {
         ++m_instancesMade;
       }
-      if (jumped) {
+      if (notes.jumped) {
         instance->teleport(instance->surface.objectToWorld, instance->surface.objectToWorld);
       }
       if (entry.mergedPass != nullptr && !hasParts) {
@@ -1134,6 +1222,7 @@ namespace dxvk {
           material.getParticleSystemDesc() != nullptr || drawCall.getCategoryFlags().test(InstanceCategories::ParticleEmitter)) {
         service.flags |= kServiceParticles;
       }
+      entry.hasEffects |= service.flags != 0;
       if (service.flags != 0) {
         m_services.push_back(service);
       }
@@ -1158,7 +1247,7 @@ namespace dxvk {
         old.instance->markForGarbageCollection();
       }
       if (old.geometry != nullptr) {
-        releaseGeometry(old.geometry);
+        releaseGeometry(old.geometry, wasOutOfView);
       }
     }
     (void) frame;
@@ -1172,6 +1261,10 @@ namespace dxvk {
   // own replacement instance, which no tracker knows; per frame the D3D9 preserve path keeps them alive.
   bool RetainedScene::buildReplaced(const Rc<DxvkContext>& ctx, Entry& entry, const std::shared_ptr<const ReplacementBucket>& bucket,
                                     const std::shared_ptr<const std::vector<RasterGeometry>>& submeshesRef) {
+    // Every draw shows its instances again, so applyVisibility has to hide those of a hidden entry.
+    entry.hiddenApplied = false;
+    entry.hasEffects = false;
+
     // A plain build of this entry goes first.
     for (Submesh& sub : entry.subs) {
       if (sub.instance != nullptr) {
@@ -1179,14 +1272,15 @@ namespace dxvk {
         sub.instance->markForGarbageCollection();
       }
       if (sub.geometry != nullptr) {
-        releaseGeometry(sub.geometry);
+        releaseGeometry(sub.geometry, entry.isOutOfView);
       }
     }
     entry.subs.clear();
+    entry.isOutOfView = false;
     unindexAssets(entry);
 
     ExternalDrawState state = entry.desc;
-    state.drawCall.modifyTransformData().objectToWorld = rebase(entry.desc.drawCall.getTransformData().objectToWorld);
+    state.drawCall.modifyTransformData().objectToWorld = rebase(entry);
     m_scene.prepareExternalDrawCall(state);
     const std::vector<RasterGeometry>& submeshes = *submeshesRef;
 
@@ -1216,7 +1310,9 @@ namespace dxvk {
       // The first build, or the mod changed: the old prims go, and every slot exists before a prim attaches.
       entry.replacement->setup({}, bucket->replacements.size(), bucket);
     }
+    entry.replacement->dirtyFlags.clr(ReplacementInstance::DirtyFlag::OutOfMemory);
     m_scene.drawReplacements(ctx, &replacementDrawCall, bucket, renderMaterialData, entry.replacement.get());
+    entry.isOutOfMemory = entry.replacement->dirtyFlags.test(ReplacementInstance::DirtyFlag::OutOfMemory);
     entry.bucket = bucket;
     entry.replacementInput = std::move(replacementDrawCall);
     entry.built = true;
@@ -1245,7 +1341,7 @@ namespace dxvk {
   // ---- geometry -------------------------------------------------------------------------------------------------
 
   RetainedScene::Geometry* RetainedScene::acquireGeometry(const Rc<DxvkContext>& ctx, const GeomKey& key, const SceneDraw& drawCall,
-                                                          bool* jumped) {
+                                                          bool isOnScreen, AcquireNotes& notes) {
     const uint32_t frame = m_scene.device()->getCurrentFrameId();
     Geometry* geometry = nullptr;
     auto found = m_geometry.find(key);
@@ -1280,7 +1376,11 @@ namespace dxvk {
       const RasterGeometry& input = drawCall.getGeometryData();
       const RasterGeometry& built = blas.input.getGeometryData();
       if (input.getHashForRule<rules::FullGeometryHash>() == built.getHashForRule<rules::FullGeometryHash>() &&
+          input.contentSerial == blas.modifiedGeometryData.contentSerial &&
           drawCall.getSkinningState().boneHash == blas.input.getSkinningState().boneHash) {
+        if (geometry->isStripped) {
+          useAgain(*geometry, drawCall);
+        }
         if (key.owner != 0) {
           // Same geometry of the same object, possibly with another material.
           blas.clearMaterialCache();
@@ -1306,8 +1406,14 @@ namespace dxvk {
           blas.frameLastUpdated = frame;
           m_scene.m_instanceManager.notifySceneChanged();
         }
-        blas.clearMaterialCache();
-        blas.input = drawCall;
+        if (result == SceneManager::ObjectCacheState::kOutOfMemory) {
+          // The input stays that of the vertices the geometry has, so the next build finds the difference again.
+          notes.isOutOfMemory = true;
+          blas.cacheMaterial(drawCall.getMaterialData());
+        } else {
+          blas.clearMaterialCache();
+          blas.input = drawCall;
+        }
         blas.frameLastTouched = frame;
         geometry->frameUpdated = frame;
         finishGeometry(ctx, drawCall, blas, result == SceneManager::ObjectCacheState::kUpdateBVH);
@@ -1320,6 +1426,10 @@ namespace dxvk {
         {
           const perf::WorkScope buildScope { perf::Work::GeometryBuild };
           result = m_scene.onSceneObjectUpdated(ctx, drawCall, &blas, true, jump.jumped);
+        }
+        if (result == SceneManager::ObjectCacheState::kOutOfMemory) {
+          notes.isOutOfMemory = true;
+          blas.cacheMaterial(drawCall.getMaterialData());
         }
         if (result == SceneManager::ObjectCacheState::KBuildBVH && !jump.jumped) {
           // A draw that continues the geometry's last one with another topology (a level of detail, a batch with
@@ -1337,32 +1447,51 @@ namespace dxvk {
                                              result == SceneManager::ObjectCacheState::KBuildBVH);
         settleLinked(blas);
       } else {
-        // A new topology under the same key: a new entry; the old one goes once nothing links it.
-        if (key.owner != 0 && !jump.jumped) {
-          ++m_history.resets;
-        }
-        std::unique_ptr<Geometry> old = std::move(found->second);
-        m_geometry.erase(found);
-        if (old->users == 0 && !old->queuedForFree) {
-          old->queuedForFree = true;
-          old->unusedSince = frame;
-          m_geometryFree.push_back(old.get());
-        }
-        old->retired = true;
-        m_retiredGeometry.push_back(std::move(old));
+        // A new topology under the same key: a new entry.
         geometry = nullptr;
       }
     }
     if (geometry == nullptr) {
       auto created = std::make_unique<Geometry>(drawCall);
       created->key = key;
-      geometry = created.get();
-      BlasEntry& blas = geometry->blas;
+      m_geometryReturns.noteMade(GeomKeyHash()(key), m_useClock.now());
+      BlasEntry& blas = created->blas;
       blas.frameCreated = frame;
+      blas.mustStayVisible = isOnScreen;
+      SceneManager::ObjectCacheState result;
       {
         const perf::WorkScope buildScope { perf::Work::GeometryBuild };
-        m_scene.onSceneObjectAdded(ctx, drawCall, &blas);
+        result = m_scene.onSceneObjectAdded(ctx, drawCall, &blas);
       }
+      if (result == SceneManager::ObjectCacheState::kOutOfMemory) {
+        notes.isOutOfMemory = true;
+        if (found == m_geometry.end() || found->second->isStripped) {
+          return nullptr;
+        }
+        // The geometry with the last topology stays until there is room for the new one.
+        geometry = found->second.get();
+        geometry->blas.cacheMaterial(drawCall.getMaterialData());
+        ++geometry->users;
+        noteChangedUse(*geometry);
+        return geometry;
+      }
+      if (found != m_geometry.end()) {
+        // The old entry goes once nothing links it.
+        if (key.owner != 0 && !jump.jumped) {
+          ++m_history.resets;
+        }
+        std::unique_ptr<Geometry> old = std::move(found->second);
+        m_geometry.erase(found);
+        old->retired = true;
+        if (old->isStripped) {
+          freeKept(*old);
+        } else if (old->users == 0) {
+          queueForFree(*old);
+          noteChangedUse(*old);
+        }
+        m_retiredGeometry.push_back(std::move(old));
+      }
+      geometry = created.get();
       blas.frameLastTouched = frame;
       geometry->frameUpdated = frame;
       finishGeometry(ctx, drawCall, blas, true);
@@ -1372,15 +1501,16 @@ namespace dxvk {
       geometry->placed = placed;
       geometry->placedOrigin = m_origin;
     }
-    if (jumped != nullptr) {
-      *jumped = jump.jumped;
-    }
+    notes.jumped = jump.jumped;
     ++geometry->users;
+    geometry->isDropped = false;
+    noteChangedUse(*geometry);
     return geometry;
   }
 
   void RetainedScene::rebuildForOpacity(BlasEntry& blas, const RtInstance& instance) {
-    if (blas.buildGeometries.empty() || blas.buildGeometries[0].flags == instance.getGeometryFlags()) {
+    // A merged BLAS takes the flags of each instance by itself.
+    if (blas.dynamicBlas.ptr() == nullptr || blas.dynamicBlas->geometryFlags == instance.getGeometryFlags()) {
       return;
     }
     const uint32_t frame = m_scene.device()->getCurrentFrameId();
@@ -1433,14 +1563,110 @@ namespace dxvk {
     }
   }
 
-  void RetainedScene::releaseGeometry(Geometry* geometry) {
+  bool RetainedScene::windInPlaceReady(const Geometry& geometry, uint32_t frame) const {
+    const BlasEntry& blas = geometry.blas;
+    const RaytraceGeometry& geo = blas.modifiedGeometryData;
+    const SkinningData& skinning = blas.input.getSkinningState();
+    if (geometry.retired || geometry.key.owner == 0 || geometry.frameUpdated == frame || !skinning.wind.has_value() ||
+        skinning.numBones != 0 || blas.frameLastUpdated == kInvalidFrameIndex || blas.frameTopologyChanged == frame ||
+        blas.dynamicBlas.ptr() == nullptr || blas.input.getCategoryFlags().test(InstanceCategories::SmoothNormals)) {
+      return false;
+    }
+    const Rc<DxvkBuffer>& current = geo.historyBuffer[0];
+    const Rc<DxvkBuffer>& previous = geo.historyBuffer[1];
+    if (current == nullptr || previous == nullptr || isAliasableGeometryBuffer(*current) || isAliasableGeometryBuffer(*previous) ||
+        current->info().size != previous->info().size || geo.positionBuffer.buffer().ptr() != current.ptr()) {
+      return false;
+    }
+    WindDeformArgs args;
+    return RtxGeometryUtils::windDeformArgs(blas.input, geo, args) &&
+           RtxGeometryUtils::canReadRestPose(blas.input.getGeometryData(), geo);
+  }
+
+  bool RetainedScene::updateWindInPlace(Geometry& geometry, const WindDeformState& wind) {
+    const uint32_t frame = m_scene.device()->getCurrentFrameId();
+    BlasEntry& blas = geometry.blas;
+    RaytraceGeometry& geo = blas.modifiedGeometryData;
+    // Drawn last frame: its current positions are last frame's pose and become the previous ones. Otherwise they hold
+    // some older pose, and no motion is better than motion from it (as processGeometryInfo does).
+    const bool continues = blas.frameLastTouched == frame || blas.frameLastTouched + 1 == frame;
+    blas.input.replaceWind(wind);
+    RtxGeometryUtils& geometryUtils = m_scene.device()->getCommon()->metaGeometryUtils();
+    if (!geometryUtils.queueWindDeform(blas.input, geo, &blas.input.getGeometryData(),
+                                       continues ? WIND_DEFORM_PREVIOUS_COPY : WIND_DEFORM_PREVIOUS_RESET)) {
+      ONCE(Logger::warn("[WindDeform] the wind-only update could not queue a geometry; it keeps its pose"));
+      return false;
+    }
+    geo.lastBoneHash = blas.input.getSkinningState().boneHash;
+    // As processGeometryInfo on a vertex update: new vertices are a new SCCR shell cache key.
+    SccrShellManager::onGeometryVerticesChanged(geo);
+    // The preserve path releases the previous positions of geometry it did not see updated; they are needed again.
+    if (!geo.previousPositionBuffer.defined()) {
+      geo.previousPositionBuffer = RaytraceBuffer(DxvkBufferSlice(geo.historyBuffer[1], 0, geo.positionBuffer.length()),
+                                                  geo.positionBuffer.offsetFromSlice(), geo.positionBuffer.stride(),
+                                                  geo.positionBuffer.vertexFormat());
+      m_scene.updateBufferCache(&blas);
+      // A new bindless slot for the instance's surface, which only the full path uploads.
+      m_scene.m_instanceManager.notifySceneChanged();
+    }
+    // Updated this frame: the BLAS is refit (AccelManager), the instance's motion vectors read the previous positions,
+    // and the preserve stamp of this frame (the transient lane's keep) leaves them in place.
+    blas.frameLastUpdated = frame;
+    blas.frameLastTouched = frame;
+    geometry.frameUpdated = frame;
+    m_scene.m_accelManager.queueWindRefit(&blas);
+    ++m_scene.m_windRetainedUpdates;
+    return true;
+  }
+
+  bool RetainedScene::contentInPlaceReady(const Geometry& geometry, const RasterGeometry& submesh, uint32_t frame) const {
+    const BlasEntry& blas = geometry.blas;
+    const RasterGeometry& built = blas.input.getGeometryData();
+    // Another material on the mesh may read the vertex colors in another way.
+    if (geometry.retired || geometry.key.owner != 0 || submesh.externalMaterial != built.externalMaterial ||
+        submesh.getHashForRule<rules::FullGeometryHash>() != built.getHashForRule<rules::FullGeometryHash>()) {
+      return false;
+    }
+    if (submesh.contentSerial == blas.modifiedGeometryData.contentSerial) {
+      return true;
+    }
+    // A second version of the mesh in one frame: the draws before it keep the first one.
+    return geometry.frameUpdated != frame && m_scene.canCopyVerticesInPlace(blas.input, submesh, blas.modifiedGeometryData);
+  }
+
+  void RetainedScene::updateContentInPlace(const Rc<DxvkContext>& ctx, Geometry& geometry,
+                                           const std::shared_ptr<const std::vector<RasterGeometry>>& submeshes, size_t index) {
+    BlasEntry& blas = geometry.blas;
+    const RasterGeometry& submesh = (*submeshes)[index];
+    if (submesh.contentSerial == blas.modifiedGeometryData.contentSerial) {
+      return;
+    }
+    // The hashes, the layout and the buffers stay, so neither the BLAS nor a surface sees a change.
+    m_scene.copyVerticesInPlace(ctx, submesh, blas.modifiedGeometryData);
+    blas.input.overrideGeometryData(std::shared_ptr<const RasterGeometry>(submeshes, &submesh));
+    geometry.frameUpdated = m_scene.device()->getCurrentFrameId();
+  }
+
+  void RetainedScene::notifySceneChanged() {
+    m_scene.m_instanceManager.notifySceneChanged();
+  }
+
+  void RetainedScene::releaseGeometry(Geometry* geometry, bool wasOutOfView) {
     if (geometry->users > 0) {
       --geometry->users;
+      geometry->hiddenUsers -= wasOutOfView ? 1 : 0;
     }
-    if (geometry->users == 0 && !geometry->queuedForFree) {
-      geometry->queuedForFree = true;
-      geometry->unusedSince = m_scene.device()->getCurrentFrameId();
-      m_geometryFree.push_back(geometry);
+    noteChangedUse(*geometry);
+    if (geometry->users == 0) {
+      queueForFree(*geometry);
+    }
+  }
+
+  void RetainedScene::queueForFree(Geometry& geometry) {
+    if (!geometry.queuedForFree) {
+      geometry.queuedForFree = true;
+      geometry.unusedSince = m_scene.device()->getCurrentFrameId();
+      m_geometryFree.push_back(&geometry);
     }
   }
 
@@ -1470,9 +1696,17 @@ namespace dxvk {
         continue;
       }
       const uint32_t keep = geometry->blas.sharedModel && !geometry->retired ? keepModelFrames : keepFrames;
-      if (!geometry->blas.getLinkedInstances().empty() || frame - geometry->unusedSince < keep) {
+      if (!geometry->blas.getLinkedInstances().empty() || (!geometry->isDropped && frame - geometry->unusedSince < keep)) {
         m_geometryFree[kept++] = geometry;
         continue;
+      }
+      if (mayKeep(*geometry)) {
+        geometry->queuedForFree = false;
+        keepUnused(*geometry);
+        continue;
+      }
+      if (geometry->outOfView.has_value()) {
+        m_outOfViewGeometry.erase(*geometry->outOfView);
       }
       m_scene.unregisterGeometryBuffers(geometry->blas.modifiedGeometryData);
       if (ctx != nullptr) {
@@ -1490,6 +1724,221 @@ namespace dxvk {
       }
     }
     m_geometryFree.resize(kept);
+  }
+
+  // ---- what is only out of view (rtx.memory.keepOutOfView) ------------------------------------------------------
+
+  uint32_t RetainedScene::hiddenPolicy() const {
+    const uint32_t policy = RtxOptions::retainedHiddenPolicy();
+    return policy == 0 && m_scene.device()->getCommon()->metaOutOfViewMemory().isActive() ? 2 : policy;
+  }
+
+  void RetainedScene::setOutOfView(Entry& entry, bool isOutOfView) {
+    trackHiddenDraw(entry, isOutOfView && entry.replacement != nullptr);
+    if (isOutOfView == entry.isOutOfView) {
+      return;
+    }
+    entry.isOutOfView = isOutOfView;
+    for (const Submesh& sub : entry.subs) {
+      if (sub.geometry != nullptr) {
+        sub.geometry->hiddenUsers += isOutOfView ? 1 : -1;
+        noteChangedUse(*sub.geometry);
+      }
+    }
+  }
+
+  void RetainedScene::noteChangedUse(Geometry& geometry) {
+    if (!geometry.isUseChanged) {
+      geometry.isUseChanged = true;
+      m_changedUse.push_back(&geometry);
+    }
+  }
+
+  bool RetainedScene::mayKeep(const Geometry& geometry) const {
+    // Geometry that an entry owns has that entry's pose or shape.
+    return !geometry.isDropped && !geometry.retired && geometry.key.owner == 0 &&
+           m_scene.mayKeepGeometry(geometry.blas, geometry.unusedSince);
+  }
+
+  void RetainedScene::keepUnused(Geometry& geometry) {
+    m_scene.unregisterGeometryBuffers(geometry.blas.modifiedGeometryData);
+    geometry.blas.releaseInput();
+    geometry.isStripped = true;
+    m_keptByMesh.emplace(geometry.key.mesh, &geometry);
+    if (!geometry.outOfView.has_value()) {
+      geometry.outOfView = m_outOfViewGeometry.add(&geometry, m_useClock.now());
+    }
+  }
+
+  void RetainedScene::useAgain(Geometry& geometry, const SceneDraw& drawCall) {
+    forgetKept(geometry);
+    geometry.isStripped = false;
+    geometry.blas.input = drawCall;
+    m_scene.updateBufferCache(&geometry.blas);
+  }
+
+  // Does nothing after freeKept.
+  void RetainedScene::forgetKept(Geometry& geometry) {
+    const auto ofMesh = m_keptByMesh.equal_range(geometry.key.mesh);
+    for (auto it = ofMesh.first; it != ofMesh.second; ++it) {
+      if (it->second == &geometry) {
+        m_keptByMesh.erase(it);
+        break;
+      }
+    }
+  }
+
+  void RetainedScene::freeKept(Geometry& geometry) {
+    forgetKept(geometry);
+    geometry.isDropped = true;
+    noteChangedUse(geometry);
+    queueForFree(geometry);
+  }
+
+  void RetainedScene::freeKeptOfMesh(uintptr_t mesh) {
+    for (auto it = m_keptByMesh.find(mesh); it != m_keptByMesh.end(); it = m_keptByMesh.find(mesh)) {
+      freeKept(*it->second);
+    }
+  }
+
+  void RetainedScene::freeAllKept() {
+    while (!m_keptByMesh.empty()) {
+      freeKept(*m_keptByMesh.begin()->second);
+    }
+  }
+
+  void RetainedScene::trackChangedUse() {
+    for (Geometry* geometry : m_changedUse) {
+      geometry->isUseChanged = false;
+      const bool isOutOfView = geometry->users != 0 ? geometry->hiddenUsers == geometry->users : mayKeep(*geometry);
+      if (isOutOfView == geometry->outOfView.has_value()) {
+        continue;
+      }
+      if (isOutOfView) {
+        geometry->outOfView = m_outOfViewGeometry.add(geometry, m_useClock.now());
+      } else {
+        m_outOfViewGeometry.erase(*geometry->outOfView);
+        geometry->outOfView.reset();
+      }
+    }
+    m_changedUse.clear();
+  }
+
+  void RetainedScene::trackHiddenDraw(Entry& entry, bool isHidden) {
+    if (isHidden == entry.hiddenDraw.has_value()) {
+      return;
+    }
+    if (isHidden) {
+      entry.hiddenDraw = m_hiddenDraws.add(entry.handle, m_useClock.now());
+    } else {
+      m_hiddenDraws.erase(*entry.hiddenDraw);
+      entry.hiddenDraw.reset();
+    }
+  }
+
+  void RetainedScene::noteLegacyHidden(uint64_t handle, bool hidden) {
+    const auto found = m_entries.find(handle);
+    if (found == m_entries.end()) {
+      return;
+    }
+    trackHiddenDraw(found->second, hidden);
+    if (!hidden) {
+      m_hiddenDrawReturns.noteMade(handle, m_useClock.now());
+    }
+  }
+
+  void RetainedScene::dropOutOfView() {
+    constexpr uint32_t kMaxDropsPerFrame = 32;
+    OutOfViewMemory& outOfView = m_scene.device()->getCommon()->metaOutOfViewMemory();
+    if (!outOfView.isActive()) {
+      freeAllKept();
+      trackChangedUse();
+      return;
+    }
+    OutOfViewBudget& budget = outOfView.budget();
+    const uint64_t nowMs = m_useClock.now();
+
+    m_outOfViewGeometry.update(nowMs, m_geometryReturns.waitMs(nowMs, outOfView.isPressing()), [](const Geometry* geometry) {
+      return geometry->blas.getMemorySize().total();
+    });
+    outOfView.note(OutOfViewBudget::RetainedGeometry, m_outOfViewGeometry, m_geometryReturns, nowMs);
+    for (uint32_t i = 0; i < kMaxDropsPerFrame && m_outOfViewGeometry.hasDue(); i++) {
+      const auto oldest = m_outOfViewGeometry.begin();
+      if (!budget.mayDrop(OutOfViewBudget::RetainedGeometry, nowMs - oldest->lastUsedMs, oldest->bytes)) {
+        break;
+      }
+      Geometry& geometry = *oldest->key;
+      m_geometryReturns.noteDropped(GeomKeyHash()(geometry.key), oldest->bytes, nowMs);
+      dropGeometry(geometry);
+      trackChangedUse();
+      if (geometry.outOfView.has_value()) {
+        // An entry that uses it has no instance to be found by. The next geometry has its turn.
+        m_outOfViewGeometry.touch(*geometry.outOfView, nowMs);
+      }
+    }
+
+    const auto drawBytes = [this](uint64_t handle) {
+      const Entry& entry = m_entries.at(handle);
+      return entry.replacement != nullptr ? SceneManager::droppableBytes(*entry.replacement)
+                                          : m_scene.hiddenExternalDrawBytesLegacy(handle);
+    };
+    m_hiddenDraws.update(nowMs, m_hiddenDrawReturns.waitMs(nowMs, outOfView.isPressing()), drawBytes);
+    outOfView.note(OutOfViewBudget::HiddenDraws, m_hiddenDraws, m_hiddenDrawReturns, nowMs);
+    for (uint32_t i = 0; i < kMaxDropsPerFrame && m_hiddenDraws.hasDue(); i++) {
+      const auto oldest = m_hiddenDraws.begin();
+      const uint64_t handle = oldest->key;
+      const uint64_t bytes = drawBytes(handle);
+      if (bytes == 0) {
+        // It would free nothing now, so it is looked at again later.
+        m_hiddenDraws.touch(oldest, nowMs);
+        continue;
+      }
+      if (!budget.mayDrop(OutOfViewBudget::HiddenDraws, nowMs - oldest->lastUsedMs, bytes)) {
+        break;
+      }
+      m_hiddenDrawReturns.noteDropped(handle, bytes, nowMs);
+      Entry& entry = m_entries.at(handle);
+      if (entry.replacement != nullptr) {
+        SceneManager::dropHiddenInstances(*entry.replacement);
+        releaseDirect(entry);
+        entry.isDropped = true;
+      } else {
+        trackHiddenDraw(entry, false);
+        m_scene.dropHiddenExternalDrawLegacy(handle);
+      }
+    }
+    trackChangedUse();
+  }
+
+  // Releases the hidden entries that use it. Their other geometry stays while something else uses it.
+  void RetainedScene::dropGeometry(Geometry& geometry) {
+    if (geometry.isStripped) {
+      freeKept(geometry);
+      return;
+    }
+    if (geometry.users == 0) {
+      geometry.isDropped = true;
+      noteChangedUse(geometry);
+      return;
+    }
+    std::vector<uint64_t> handles;
+    handles.reserve(geometry.blas.getLinkedInstances().size());
+    for (const RtInstance* instance : geometry.blas.getLinkedInstances()) {
+      handles.push_back(instance->getSceneOwnedHandle());
+    }
+    for (const uint64_t handle : handles) {
+      const auto found = m_entries.find(handle);
+      if (found != m_entries.end() && found->second.isOutOfView) {
+        const std::vector<Submesh> released = found->second.subs;
+        releaseDirect(found->second);
+        found->second.isDropped = true;
+        for (const Submesh& sub : released) {
+          if (sub.geometry != nullptr) {
+            sub.geometry->isDropped = sub.geometry->users == 0;
+          }
+        }
+      }
+    }
   }
 
   // ---- asset index ----------------------------------------------------------------------------------------------
@@ -1526,7 +1975,7 @@ namespace dxvk {
 
   // ---- frame ----------------------------------------------------------------------------------------------------
 
-  void RetainedScene::consumeInvalidations() {
+  void RetainedScene::consumeInvalidations(const Rc<DxvkContext>& ctx) {
     AssetReplacer& replacer = *m_scene.m_pReplacer;
     // Mods, reloads, variants: everything direct is rebuilt.
     bool all = false;
@@ -1557,13 +2006,16 @@ namespace dxvk {
         RtxOptionManager::isDrawcallTranslationInvalid()) {
       all = true;
     }
-    const uint32_t policy = RtxOptions::retainedHiddenPolicy();
+    const uint32_t policy = hiddenPolicy();
     const bool policyChanged = policy != m_hiddenPolicy && m_hiddenPolicy != ~0u;
     m_hiddenPolicy = policy;
 
-    // API meshes and materials registered, refreshed or destroyed: their users are rebuilt. The list is handed back
-    // for the first implementation's own use.
-    replacer.takeChangedExternalAssets(m_changedAssets);
+    // API meshes and materials registered, refreshed or destroyed: their users are rebuilt.
+    if (!replacer.changedExternalAssets().take(ChangedAssets::Reader::RetainedScene, m_changedAssets)) {
+      all = true;
+      freeAllKept();
+      m_scene.dropKeptGeometryOfMeshes(ctx);
+    }
     if (!all) {
       for (const uint64_t asset : m_changedAssets) {
         auto range = m_assetUsers.equal_range(asset);
@@ -1576,7 +2028,8 @@ namespace dxvk {
       }
     }
     for (const uint64_t asset : m_changedAssets) {
-      replacer.noteChangedExternalAsset(asset);
+      freeKeptOfMesh(uintptr_t(asset));
+      m_scene.dropKeptGeometryOfMesh(ctx, asset);
     }
     m_changedAssets.clear();
 
@@ -1692,12 +2145,11 @@ namespace dxvk {
           continue;
         }
         if (entry.bucket != nullptr && entry.bucket->stale.load(std::memory_order_acquire)) {
-          queueBuild(entry);
-          continue;
+          queueBuild(entry);  // The next frame builds it, so this one still shows what is there.
         }
         m_services[kept++] = service;
         ++stats.serviced;
-        m_scene.preserveReplacementInstance(ctx, entry.replacementInput, entry.bucket, entry.replacement.get());
+        m_scene.preserveReplacementInstance(ctx, entry.replacementInput, entry.bucket, entry.replacement.get(), true);
         continue;
       }
       RtInstance* instance = service.instance;
@@ -1717,8 +2169,7 @@ namespace dxvk {
         // rtx.playerModel.backwardOffset each frame. An instance that is stamped, not rebuilt, still carries last frame's
         // offset, so it goes back to its entry's transform first, history included, as a rebuild would put it.
         if (instance->isPlayerModelInstance() && owner->second.hasDesc) {
-          const Matrix4 base = submeshTransform(owner->second.desc, service.submesh,
-                                                rebase(owner->second.desc.drawCall.getTransformData().objectToWorld));
+          const Matrix4 base = submeshTransform(owner->second, owner->second.desc, service.submesh, rebase(owner->second));
           if (std::memcmp(&base, &instance->surface.objectToWorld, sizeof(Matrix4)) != 0) {
             instance->teleportWithHistory(base * inverse(instance->surface.objectToWorld));
           }
@@ -1844,70 +2295,77 @@ namespace dxvk {
     }
   }
 
-  void RetainedScene::applyOrigin(const Vector3& origin) {
-    if (sameBits(origin, m_origin)) {
+  void RetainedScene::setAbsoluteOrigin(const Vector3d& origin) {
+    if (m_absoluteTransforms && sameBits(origin, m_absoluteOrigin) && sameBits(origin, m_origin)) {
       return;
     }
-    const Vector3 delta = m_origin - origin;
-    m_origin = origin;
-    const bool asEvent = scene::Options::originShiftEvent();
-    const float uiOffset = RtxOptions::worldSpaceUiBackgroundOffset();
-    InstanceManager& instances = m_scene.m_instanceManager;
-    bool changed = false;
-    // rtx.accel.originTranslation: the merged BLASes follow through their TLAS instance, so shifted instances keep a
-    // clean BLAS. Registered before any instance moves, in the same frame.
-    const bool translate = asEvent && RtxOptions::originTranslation();
-    if (translate) {
-      m_scene.m_accelManager.onOriginShift(delta);
+    m_absoluteOrigin = origin;
+    // An entry whose place changes is built again, as after a change by the host. Its transform had another meaning
+    // before, or this origin is not the render origin so far (adoptOrigin).
+    const bool sameOrigin = render_origin::isSameWithinRounding(origin, m_origin, origin);
+    for (auto& [handle, entry] : m_entries) {
+      const bool sameMeaning = m_absoluteTransforms || entry.frontend || entry.base.origin == Vector3d(0.0);
+      if (entry.lane == Lane::Direct && entry.built && !(sameOrigin && sameMeaning)) {
+        queueBuild(entry);
+      }
     }
+    m_absoluteTransforms = true;
+    m_origin = origin;
+    ++m_placementEpoch;
+    placeEntries();
+  }
+
+  void RetainedScene::shiftOrigin(const Vector3d& delta) {
+    const uint32_t frame = m_scene.device()->getCurrentFrameId();
+    m_origin = m_origin - delta;
+    ++m_placementEpoch;
+    for (auto& [handle, entry] : m_entries) {
+      entry.base.onShift(m_origin, frame);
+      if (entry.replacement != nullptr) {
+        entry.replacement->shiftOrigin(delta);
+      }
+    }
+    placeEntries();
+    m_transient->shiftOrigin(delta);
+  }
+
+  void RetainedScene::adoptOrigin(const Vector3d& correction) {
+    for (auto& [handle, entry] : m_entries) {
+      entry.base.origin += correction;
+    }
+    if (m_absoluteTransforms) {
+      return;  // setAbsoluteOrigin places them.
+    }
+    m_origin += correction;
+    ++m_placementEpoch;
+  }
+
+  // Sets the exact transforms of the built entries, so that repeated shifts of the origin add no rounding. The instances
+  // are there already except for that rounding, so this is no motion.
+  void RetainedScene::placeEntries() {
+    const float uiOffset = RtxOptions::worldSpaceUiBackgroundOffset();
     for (auto& [handle, entry] : m_entries) {
       if (entry.lane != Lane::Direct || !entry.built || entry.queued) {
-        continue;
+        continue;  // The pending build places it.
       }
-      const Matrix4 target = rebase(entry.desc.drawCall.getTransformData().objectToWorld);
-      if ((entry.stamped && !asEvent) || entry.replacement != nullptr) {
-        queueBuild(entry);
+      const Matrix4 target = rebase(entry);
+      if (entry.replacement != nullptr) {
+        entry.replacement->objectToWorld = target;
+        entry.replacementInput.modifyTransformData().objectToWorld = target;
         continue;
       }
       for (size_t i = 0; i < entry.subs.size(); ++i) {
-        const Submesh& sub = entry.subs[i];
-        if (sub.instance == nullptr) {
+        RtInstance* instance = entry.subs[i].instance;
+        // These two have an offset on top of the entry's transform.
+        if (instance == nullptr || instance->isPlayerModelInstance() ||
+            (uiOffset != 0.f && instance->testCategoryFlags(InstanceCategories::WorldMatte))) {
           continue;
         }
-        const Matrix4 subTarget = submeshTransform(entry.desc, i, target);  // Per-part transform
-        if (asEvent) {
-          // One translation for the whole scene: current and previous transforms both move, so it is neither
-          // motion nor a change that demotes the geometry to its own BLAS. The current transform is set exactly
-          // (host transform minus the origin), so repeated shifts accumulate no rounding.
-          Matrix4 previous = sub.instance->surface.prevObjectToWorld;
-          previous[3].x += delta.x;
-          previous[3].y += delta.y;
-          previous[3].z += delta.z;
-          if (translate) {
-            sub.instance->shiftOrigin(subTarget, previous);
-          } else {
-            sub.instance->teleport(subTarget, previous);
-          }
-          changed = true;
-          continue;
-        }
-        if (sameBits(sub.instance->surface.objectToWorld, subTarget)) {
-          continue;
-        }
-        bool moved = false;
-        if (!instances.relocateExternally(*sub.instance, subTarget, CameraType::Main, uiOffset, false, &moved)) {
-          queueBuild(entry);
-          break;
-        }
-        if (moved) {
-          changed = true;
-          ++m_moved;
-          m_settle.push_back(sub.instance);
-        }
+        const Matrix4 subTarget = submeshTransform(entry, entry.desc, i, target);  // Per-part transform
+        const Matrix4& previous = instance->surface.prevObjectToWorld;
+        const bool still = sameBits(previous, instance->surface.objectToWorld);
+        instance->shiftOrigin(subTarget, still ? subTarget : Matrix4(previous));
       }
-    }
-    if (changed) {
-      instances.notifySceneChanged();
     }
   }
 
@@ -1956,6 +2414,10 @@ namespace dxvk {
       }
     }
     m_settle.resize(kept);
+
+    if (omm != nullptr) {
+      omm->takeRerequestedInstances([&](RtInstance* instance) { m_ommPending.push_back(instance); });
+    }
 
     kept = 0;
     for (size_t i = 0; i < m_ommPending.size(); ++i) {
@@ -2027,7 +2489,7 @@ namespace dxvk {
 
   void RetainedScene::selfCheck(const Rc<DxvkContext>& ctx) {
     const uint32_t frame = m_scene.device()->getCurrentFrameId();
-    const uint32_t policy = RtxOptions::retainedHiddenPolicy();
+    const uint32_t policy = hiddenPolicy();
 
     // runServices hides an emitter whose particle system sets hideEmitter, so those instances are expected hidden too.
     std::unordered_set<const RtInstance*> particleServiced;
@@ -2056,7 +2518,7 @@ namespace dxvk {
       if (entry.lane != Lane::Direct || !entry.built || entry.queued || entry.replacement != nullptr) {
         continue;
       }
-      const Matrix4 target = rebase(entry.desc.drawCall.getTransformData().objectToWorld);
+      const Matrix4 target = rebase(entry);
       const char* what = nullptr;
       auto submeshes = m_scene.externalSubmeshes(entry.desc);
       if (submeshes != nullptr && submeshes->size() != entry.subs.size()) {
@@ -2076,7 +2538,7 @@ namespace dxvk {
                    (*submeshes)[i].getHashForRule<rules::FullGeometryHash>() !=
                    sub.geometry->blas.input.getGeometryData().getHashForRule<rules::FullGeometryHash>()) {
           what = "geometry differs from the description's mesh";
-        } else if (!sameBits(sub.instance->surface.objectToWorld, submeshTransform(entry.desc, i, target))) {
+        } else if (!sameBits(sub.instance->surface.objectToWorld, submeshTransform(entry, entry.desc, i, target))) {
           what = "transform differs from the host transform minus the scene origin";
         } else if (sub.instance->isHidden() != expectHidden(entry, i, *sub.instance)) {
           what = "hidden state differs";
@@ -2115,22 +2577,25 @@ namespace dxvk {
     (void) ctx;
   }
 
-  void RetainedScene::frame(const Rc<DxvkContext>& ctx, const Vector3& origin, FrameStats& stats) {
+  void RetainedScene::frame(const Rc<DxvkContext>& ctx, FrameStats& stats) {
     ScopedCpuProfileZone();
     const uint32_t frame = m_scene.device()->getCurrentFrameId();
     m_lastFrameRun = frame;
     stats.moved = m_moved;
     m_moved = 0;
 
+    m_useClock.advance(OutOfViewMemory::steadyMs());
+    trackChangedUse();
+    dropOutOfView();
     freeUnusedGeometry(ctx, frame);
-    consumeInvalidations();
-    applyOrigin(origin);
+    consumeInvalidations(ctx);
 
     const uint32_t checkFrames = scene::Options::selfCheckFrames();
     if (checkFrames != 0 && frame % checkFrames == 0) {
       selfCheck(ctx);
     }
 
+    queueBuildsOutOfMemory();
     // Builds can queue nothing new for an entry already built this frame, so one pass suffices.
     std::vector<uint64_t> pending;
     pending.swap(m_pending);
@@ -2143,6 +2608,7 @@ namespace dxvk {
 
     settle(frame, stats);
     runServices(ctx, frame, stats);
+    releaseReadExpansions();
     refreshBillboards(frame);
     trackPickingMeta();
     logLanes(frame);
@@ -2247,6 +2713,10 @@ namespace dxvk {
     }
     m_retiredGeometry.clear();
     m_geometryFree.clear();
+    m_outOfViewGeometry.clear();
+    m_keptByMesh.clear();
+    m_changedUse.clear();
+    m_hiddenDraws.clear();
     m_settle.clear();
     m_ommPending.clear();
     m_billboardRefresh.clear();
@@ -2262,6 +2732,8 @@ namespace dxvk {
       entry.subs.clear();
       entry.built = false;
       entry.hiddenApplied = false;
+      entry.isOutOfView = false;
+      entry.hiddenDraw.reset();
       if (entry.lane == Lane::Direct) {
         queueBuild(entry);
       }

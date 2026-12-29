@@ -18,6 +18,8 @@ namespace dxvk {
 
     const uint32_t targetResolution = std::clamp(alphaMipTargetResolution(), 4u, 4096u);
     args.shadowRayAlphaGradient = coarseAlphaMip() ? 1.0f / static_cast<float>(targetResolution) : 0.0f;
+
+    args.shadowRayStartFootprints = std::clamp(startFootprints(), 0.0f, 16.0f);
   }
 
   void ShadowRays::showImguiSettings() {
@@ -31,6 +33,7 @@ namespace dxvk {
       ImGui::BeginDisabled(!coarseAlphaMip());
       RemixGui::DragInt("Alpha Test Mip Resolution (texels)", &alphaMipTargetResolutionObject(), 1.f, 4, 4096);
       ImGui::EndDisabled();
+      RemixGui::DragFloat("Shadow Rays Start This Many Pixels Away", &startFootprintsObject(), 0.1f, 0.f, 16.f, "%.1f");
 
       ImGui::PopID();
       ImGui::Unindent();

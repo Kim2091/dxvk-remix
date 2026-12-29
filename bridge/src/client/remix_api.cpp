@@ -20,14 +20,17 @@
  * DEALINGS IN THE SOFTWARE.
  */
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
 #include <intrin.h>
+#include <cwchar>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "d3d9_indexbuffer.h"
 #include "d3d9_texture.h"
@@ -375,6 +378,113 @@ void sendInstanceExtension(ClientMessage& c, const void* pStruct) {
 }
 
 
+// Sends a material's description with the chained structs that the bridge forwards.
+static void sendMaterialInfo(ClientMessage& c, const remixapi_MaterialInfo& info, const char* function) {
+  serializeAndSend<serialize::MaterialInfo>(c, info);
+
+  // For each valid pNext, we will send a true-valued bool to indicate that
+  // server must read another extension. If it reads false, it knows that it
+  // is done reading.
+  // send(c, Bool::True); -> CONTINUE
+  // send(c, Bool::False); -> STOP
+  const void* infoItr = &info;
+  uint32_t walked = 0;
+  while (auto* const pNext = getPNext(infoItr)) {
+    if (walked++ == remixapi_discovery::kMaxChainLength) {
+      static std::atomic<bool> s_warned { false };
+      warnChainTooLong(s_warned, function);
+      break;
+    }
+    infoItr = pNext;
+    switch (getSType(pNext)) {
+      case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT:
+      {
+        auto* pOpaqueMat = static_cast<const remixapi_MaterialInfoOpaqueEXT* const>(infoItr);
+        remixapi_MaterialInfoOpaqueEXT opaqueMat = { };
+        // Upstream grew the struct at 0.6.5; on the Remix Plus ABI line that is 0.1000.1.
+        // 0.1000.0 shares the 0.6.4 layout, so the same 92-byte (x86) prefix copy applies. The client cannot tell
+        // callers apart, so a 0.1000.0 caller anywhere in the process gets every caller this copy: no caller's
+        // struct is read past its end.
+        if (layoutVersion() < REMIXAPI_VERSION_MAKE(0, 1000, 1)) {
+          constexpr size_t kOpaqueMaterialInfoSizeAtVersion064 = 92;
+          std::memcpy(&opaqueMat, pOpaqueMat, kOpaqueMaterialInfoSizeAtVersion064);
+          opaqueMat.enableDlssControlMask = true;
+          opaqueMat.dlssControlMaskIntensity = 1.f;
+          opaqueMat.dlssControlMaskToneStrength = 1.f;
+          opaqueMat.dlssControlMaskStructuralStrength = 1.f;
+        } else {
+          opaqueMat = *pOpaqueMat;
+        }
+        send(c, Bool::True); 
+        serializeAndSend<serialize::MaterialInfoOpaque>(c, opaqueMat);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SUBSURFACE_EXT:
+      {
+        auto* pOpaqueSubsurfaceMat = static_cast<const remixapi_MaterialInfoOpaqueSubsurfaceEXT* const>(infoItr);
+        send(c, Bool::True);
+        serializeAndSend<serialize::MaterialInfoOpaqueSubsurface>(c, *pOpaqueSubsurfaceMat);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT:
+      {
+        auto* pTranslucentMat = static_cast<const remixapi_MaterialInfoTranslucentEXT* const>(infoItr);
+        send(c, Bool::True);
+        serializeAndSend<serialize::MaterialInfoTranslucent>(c, *pTranslucentMat);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PORTAL_EXT:
+      {
+        auto* pPortalMat = static_cast<const remixapi_MaterialInfoPortalEXT* const>(infoItr);
+        send(c, Bool::True);
+        serializeAndSend<serialize::MaterialInfoPortal>(c, *pPortalMat);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SKY_LIT_PARTICLE_EXT:
+      {
+        auto* pSkyLitParticle = static_cast<const remixapi_MaterialInfoOpaqueSkyLitParticleEXT* const>(infoItr);
+        send(c, Bool::True);
+        serializeAndSend<serialize::MaterialInfoOpaqueSkyLitParticle>(c, *pSkyLitParticle);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_ALBEDO_TINT_EXT:
+      {
+        static std::atomic<bool> s_logged { false };
+        logForwardedOnce(s_logged, "[remixapi_CreateMaterial] Forwarding MaterialInfoOpaqueAlbedoTintEXT");
+        auto* pAlbedoTint = static_cast<const remixapi_MaterialInfoOpaqueAlbedoTintEXT* const>(infoItr);
+        send(c, Bool::True);
+        serializeAndSend<serialize::MaterialInfoOpaqueAlbedoTint>(c, *pAlbedoTint);
+        break;
+      }
+      case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT:
+      {
+        if (!chainedStructForwarded(REMIXAPI_FUNCTION_CREATE_MATERIAL, pNext)) {
+          g_ignoredStructs.note(REMIXAPI_FUNCTION_CREATE_MATERIAL, getSType(pNext), true);
+          break;
+        }
+        auto* pTerrainLayers = static_cast<const remixapi_MaterialInfoTerrainLayersEXT* const>(infoItr);
+        send(c, Bool::True);
+        serializeAndSend<serialize::MaterialInfoTerrainLayers>(c, *pTerrainLayers);
+        break;
+      }
+      default:
+      {
+        // Flat structs (remixapi_MaterialInfoMappingEXT among them) cross as their bytes for clients of 1.6 or later.
+        if (remixapi_discovery::isFlatStruct(getSType(pNext)) &&
+            chainedStructForwarded(REMIXAPI_FUNCTION_CREATE_MATERIAL, pNext)) {
+          sendFlatStruct(c, pNext);
+          break;
+        }
+        Logger::warn(std::string("[") + function + "] Unknown sType. Skipping.");
+        g_ignoredStructs.note(REMIXAPI_FUNCTION_CREATE_MATERIAL, getSType(pNext), true);
+        break;
+      }
+    }
+    infoItr = pNext;
+  }
+  send(c, Bool::False);
+}
+
 remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateMaterial(
   const remixapi_MaterialInfo* info,
   remixapi_MaterialHandle*     out_handle) {
@@ -386,98 +496,7 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateMaterial(
   {
     ClientMessage c(Commands::RemixApi_CreateMaterial);
 
-    serializeAndSend<serialize::MaterialInfo>(c, *info);
-
-    // For each valid pNext, we will send a true-valued bool to indicate that
-    // server must read another extension. If it reads false, it knows that it
-    // is done reading.
-    // send(c, Bool::True); -> CONTINUE
-    // send(c, Bool::False); -> STOP
-    const void* infoItr = info;
-    uint32_t walked = 0;
-    while (auto* const pNext = getPNext(infoItr)) {
-      if (walked++ == remixapi_discovery::kMaxChainLength) {
-        static std::atomic<bool> s_warned { false };
-        warnChainTooLong(s_warned, "remixapi_CreateMaterial");
-        break;
-      }
-      infoItr = pNext;
-      switch (getSType(pNext)) {
-        case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT:
-        {
-          auto* pOpaqueMat = static_cast<const remixapi_MaterialInfoOpaqueEXT* const>(infoItr);
-          remixapi_MaterialInfoOpaqueEXT opaqueMat = { };
-          // Upstream grew the struct at 0.6.5; on the Remix Plus ABI line that is 0.1000.1.
-          // 0.1000.0 shares the 0.6.4 layout, so the same 92-byte (x86) prefix copy applies. The client cannot tell
-          // callers apart, so a 0.1000.0 caller anywhere in the process gets every caller this copy: no caller's
-          // struct is read past its end.
-          if (layoutVersion() < REMIXAPI_VERSION_MAKE(0, 1000, 1)) {
-            constexpr size_t kOpaqueMaterialInfoSizeAtVersion064 = 92;
-            std::memcpy(&opaqueMat, pOpaqueMat, kOpaqueMaterialInfoSizeAtVersion064);
-            opaqueMat.enableDlssControlMask = true;
-            opaqueMat.dlssControlMaskIntensity = 1.f;
-            opaqueMat.dlssControlMaskToneStrength = 1.f;
-            opaqueMat.dlssControlMaskStructuralStrength = 1.f;
-          } else {
-            opaqueMat = *pOpaqueMat;
-          }
-          send(c, Bool::True); 
-          serializeAndSend<serialize::MaterialInfoOpaque>(c, opaqueMat);
-          break;
-        }
-        case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SUBSURFACE_EXT:
-        {
-          auto* pOpaqueSubsurfaceMat = static_cast<const remixapi_MaterialInfoOpaqueSubsurfaceEXT* const>(infoItr);
-          send(c, Bool::True);
-          serializeAndSend<serialize::MaterialInfoOpaqueSubsurface>(c, *pOpaqueSubsurfaceMat);
-          break;
-        }
-        case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT:
-        {
-          auto* pTranslucentMat = static_cast<const remixapi_MaterialInfoTranslucentEXT* const>(infoItr);
-          send(c, Bool::True);
-          serializeAndSend<serialize::MaterialInfoTranslucent>(c, *pTranslucentMat);
-          break;
-        }
-        case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PORTAL_EXT:
-        {
-          auto* pPortalMat = static_cast<const remixapi_MaterialInfoPortalEXT* const>(infoItr);
-          send(c, Bool::True);
-          serializeAndSend<serialize::MaterialInfoPortal>(c, *pPortalMat);
-          break;
-        }
-        case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SKY_LIT_PARTICLE_EXT:
-        {
-          auto* pSkyLitParticle = static_cast<const remixapi_MaterialInfoOpaqueSkyLitParticleEXT* const>(infoItr);
-          send(c, Bool::True);
-          serializeAndSend<serialize::MaterialInfoOpaqueSkyLitParticle>(c, *pSkyLitParticle);
-          break;
-        }
-        case REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_ALBEDO_TINT_EXT:
-        {
-          static std::atomic<bool> s_logged { false };
-          logForwardedOnce(s_logged, "[remixapi_CreateMaterial] Forwarding MaterialInfoOpaqueAlbedoTintEXT");
-          auto* pAlbedoTint = static_cast<const remixapi_MaterialInfoOpaqueAlbedoTintEXT* const>(infoItr);
-          send(c, Bool::True);
-          serializeAndSend<serialize::MaterialInfoOpaqueAlbedoTint>(c, *pAlbedoTint);
-          break;
-        }
-        default:
-        {
-          // Flat structs (remixapi_MaterialInfoMappingEXT among them) cross as their bytes for clients of 1.6 or later.
-          if (remixapi_discovery::isFlatStruct(getSType(pNext)) &&
-              chainedStructForwarded(REMIXAPI_FUNCTION_CREATE_MATERIAL, pNext)) {
-            sendFlatStruct(c, pNext);
-            break;
-          }
-          Logger::warn("[remixapi_CreateMaterial] Unknown sType. Skipping.");
-          g_ignoredStructs.note(REMIXAPI_FUNCTION_CREATE_MATERIAL, getSType(pNext), true);
-          break;
-        }
-      }
-      infoItr = pNext;
-    }
-    send(c, Bool::False);
+    sendMaterialInfo(c, *info, "remixapi_CreateMaterial");
     sendHandle(c, newHandle);
   }
 
@@ -497,6 +516,38 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_DestroyMaterial(remixapi_MaterialHandl
     sendHandle(c, materialHandle);
   }
   return REMIXAPI_ERROR_CODE_SUCCESS;
+}
+
+// What UpdateTexture needs to know about a texture of CreateTexture.
+struct TextureLayout {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  // The bytes of a texel. 0 for a compressed format.
+  uint32_t elementSize = 0;
+};
+static std::mutex g_textureLayoutsMutex;
+static std::unordered_map<uint32_t, TextureLayout> g_textureLayouts;
+
+// Returns the bytes of a texel.
+// Returns 0 for a compressed format, and for a host import whose data size does not tell it.
+static uint32_t textureElementSize(const remixapi_TextureInfo& info, const remixapi_TextureInfoHostImportEXT* pHostImport) {
+  // The VkFormat values of the BC, ETC2, EAC and ASTC formats.
+  constexpr uint32_t kFirstCompressedFormat = 131;
+  constexpr uint32_t kLastCompressedFormat = 184;
+
+  if (pHostImport == nullptr || pHostImport->vkFormat == 0) {
+    return static_cast<uint32_t>(info.format) >= kFirstCompressedFormat ? 0 : 4;
+  }
+  if (pHostImport->vkFormat >= kFirstCompressedFormat && pHostImport->vkFormat <= kLastCompressedFormat) {
+    return 0;
+  }
+
+  // The data holds every mip, tightly packed.
+  uint64_t texels = 0;
+  for (uint32_t mip = 0; mip < std::min(std::max(info.mipLevels, 1u), 32u); ++mip) {
+    texels += uint64_t(std::max(info.width >> mip, 1u)) * std::max(info.height >> mip, 1u);
+  }
+  return info.dataSize % texels == 0 ? static_cast<uint32_t>(info.dataSize / texels) : 0;
 }
 
 // The public API represents uploaded textures as a byte range rather than a
@@ -536,6 +587,10 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_CreateTexture(
 
   TextureHandle newHandle;
   {
+    std::lock_guard lock(g_textureLayoutsMutex);
+    g_textureLayouts[newHandle.uid] = { info->width, info->height, textureElementSize(*info, hostImport) };
+  }
+  {
     // Plain words, exactly as the server PULLs them (sv/main.cpp RemixApi_CreateTexture). send(c, x) would write each
     // scalar as a sized blob (length word + value) and put the server's reads out of step.
     ClientMessage c(Commands::RemixApi_CreateTexture);
@@ -559,6 +614,10 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_DestroyTexture(remixapi_TextureHandle 
   TextureHandle textureHandle(handle);
   if (!textureHandle.isValid()) {
     return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  }
+  {
+    std::lock_guard lock(g_textureLayoutsMutex);
+    g_textureLayouts.erase(textureHandle.uid);
   }
   {
     ClientMessage c(Commands::RemixApi_DestroyTexture);
@@ -850,9 +909,24 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_DrawLightInstance(remixapi_LightHandle
   return REMIXAPI_ERROR_CODE_SUCCESS;
 }
 
+// The words of one CameraInfoLensEXT in a SetupCamera message: the id's low and high halves, reticle, then
+// eyepieceCenter, axis, up (xyz each), eyepieceRadius, objectiveDistance, objectiveRadius, magnification,
+// fieldStopDegrees, eyeRelief, tint (xyz), reticleColor (xyz), reticleRadiance and reticleLineWidth as float bits,
+// then kind, aperture, apertureAspect (float bits), visionMode, lensFlags and minMagnification (float bits),
+// then reticleAccentColor (xyz), reticleAccentRadiance, edgeGlowColor (xyz), edgeGlowStrength, edgeShade,
+// edgeTint (xyz), nightTint (xyz) and nightGain as float bits, then markings, referenceMagnification (float bits),
+// markingColor (xyz), markingRadiance and markingOpacity as float bits, and parallaxDistance, glareStrength and
+// dirtStrength as float bits.
+// The words are followed by the reticleTexture path's size in bytes, terminator included, and, when it is not 0, the
+// path as UTF-16.
+static constexpr uint32_t kCameraLensWords = 58;
+// The most lenses one SetupCamera message carries. The runtime traces at most 4 per frame.
+static constexpr uint32_t kMaxCameraLenses = 8;
+
 // One async message with a fixed layout, field by field (the x86 and x64 struct layouts need not agree):
 // type, view, projection, then ParameterizedEXT and FrameEventsEXT each as a presence word plus its data,
-// sent zeroed when absent. Other extensions are skipped.
+// sent zeroed when absent, then the CameraInfoLensEXT count and kCameraLensWords words per lens.
+// Other extensions are skipped.
 remixapi_ErrorCode REMIXAPI_CALL remixapi_SetupCamera(const remixapi_CameraInfo* info) {
   ASSERT_REMIXAPI_PFN_TYPE(remixapi_SetupCamera);
   if (!info || info->sType != REMIXAPI_STRUCT_TYPE_CAMERA_INFO) {
@@ -860,6 +934,8 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_SetupCamera(const remixapi_CameraInfo*
   }
   const remixapi_CameraInfoParameterizedEXT* params = nullptr;
   const remixapi_CameraInfoFrameEventsEXT* events = nullptr;
+  const remixapi_CameraInfoLensEXT* lenses[kMaxCameraLenses] = {};
+  uint32_t lensCount = 0;
   {
     const void* infoItr = info;
     uint32_t walked = 0;
@@ -877,6 +953,29 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_SetupCamera(const remixapi_CameraInfo*
         case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT:
           events = static_cast<const remixapi_CameraInfoFrameEventsEXT*>(pNext);
           break;
+        case REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT:
+        {
+          // Hosts look for the log line's text in this image to learn that lenses are forwarded. Its first
+          // parenthesized part says that the kind, aperture, vision mode and flag fields are forwarded too, and its
+          // second that the accent, edge and night tint fields are, its third that markings is, and its fourth that
+          // referenceMagnification and reticleTexture are, its fifth that the marking color fields are, and its sixth
+          // that parallaxDistance, glareStrength and dirtStrength are.
+          static bool s_loggedLenses = false;
+          if (!s_loggedLenses) {
+            s_loggedLenses = true;
+            Logger::info("[remixapi_SetupCamera] Forwarding CameraInfoLensEXT (kind, aperture, vision modes) (accent, edge, night tint) (markings) (reticle texture) (marking color) (parallax, glass)");
+          }
+          if (lensCount < kMaxCameraLenses) {
+            lenses[lensCount++] = static_cast<const remixapi_CameraInfoLensEXT*>(pNext);
+          } else {
+            static bool s_warnedLensCount = false;
+            if (!s_warnedLensCount) {
+              s_warnedLensCount = true;
+              Logger::warn("[remixapi_SetupCamera] More CameraInfoLensEXT than one message carries. Skipping the rest.");
+            }
+          }
+          break;
+        }
         default:
         {
           // Cameras come every frame, so the log names the problem once.
@@ -919,6 +1018,56 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_SetupCamera(const remixapi_CameraInfo*
     c.send_data(events ? 1u : 0u);
     c.send_data(events ? static_cast<uint32_t>(events->flags) : 0u);
     c.send_data(static_cast<uint32_t>(sizeof(originShift)), originShift);
+    c.send_data(lensCount);
+    for (uint32_t i = 0; i < lensCount; ++i) {
+      const remixapi_CameraInfoLensEXT& lens = *lenses[i];
+      const float values[] = {
+        lens.eyepieceCenter.x, lens.eyepieceCenter.y, lens.eyepieceCenter.z,
+        lens.axis.x, lens.axis.y, lens.axis.z,
+        lens.up.x, lens.up.y, lens.up.z,
+        lens.eyepieceRadius, lens.objectiveDistance, lens.objectiveRadius, lens.magnification,
+        lens.fieldStopDegrees, lens.eyeRelief,
+        lens.tint.x, lens.tint.y, lens.tint.z,
+        lens.reticleColor.x, lens.reticleColor.y, lens.reticleColor.z,
+        lens.reticleRadiance, lens.reticleLineWidth,
+      };
+      const float values2[] = {
+        lens.reticleAccentColor.x, lens.reticleAccentColor.y, lens.reticleAccentColor.z, lens.reticleAccentRadiance,
+        lens.edgeGlowColor.x, lens.edgeGlowColor.y, lens.edgeGlowColor.z, lens.edgeGlowStrength, lens.edgeShade,
+        lens.edgeTint.x, lens.edgeTint.y, lens.edgeTint.z,
+        lens.nightTint.x, lens.nightTint.y, lens.nightTint.z, lens.nightGain,
+      };
+      const float markingValues[] = {
+        lens.markingColor.x, lens.markingColor.y, lens.markingColor.z, lens.markingRadiance, lens.markingOpacity,
+        lens.parallaxDistance, lens.glareStrength, lens.dirtStrength,
+      };
+      static_assert(3 + sizeof(values) / sizeof(float) + 6 + sizeof(values2) / sizeof(float) + 2 +
+                    sizeof(markingValues) / sizeof(float) == kCameraLensWords,
+                    "The lens layout must fill kCameraLensWords.");
+      uint32_t words[kCameraLensWords] = {};
+      words[0] = static_cast<uint32_t>(lens.id);
+      words[1] = static_cast<uint32_t>(lens.id >> 32);
+      words[2] = lens.reticle;
+      memcpy(&words[3], values, sizeof(values));
+      words[26] = lens.kind;
+      words[27] = lens.aperture;
+      memcpy(&words[28], &lens.apertureAspect, sizeof(float));
+      words[29] = lens.visionMode;
+      words[30] = lens.lensFlags;
+      memcpy(&words[31], &lens.minMagnification, sizeof(float));
+      memcpy(&words[32], values2, sizeof(values2));
+      words[48] = lens.markings;
+      memcpy(&words[49], &lens.referenceMagnification, sizeof(float));
+      memcpy(&words[50], markingValues, sizeof(markingValues));
+      c.send_data(static_cast<uint32_t>(sizeof(words)), words);
+      const uint32_t pathBytes = lens.reticleTexture != nullptr
+        ? static_cast<uint32_t>((wcslen(lens.reticleTexture) + 1) * sizeof(wchar_t))
+        : 0u;
+      c.send_data(pathBytes);
+      if (pathBytes != 0) {
+        c.send_data(pathBytes, lens.reticleTexture);
+      }
+    }
   }
   return REMIXAPI_ERROR_CODE_SUCCESS;
 }
@@ -1446,6 +1595,34 @@ remixapi_ErrorCode REMIXAPI_CALL bridge_GetVramStats(remixapi_VramStats* out_sta
   return valid ? result : REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
 }
 
+// Asks the server for a struct that starts with its structSize and has the same layout on x86 and x64.
+template<typename Figures>
+static remixapi_ErrorCode getMemoryFigures(Commands::D3D9Command command, Figures* pFigures) {
+  if (!pFigures || pFigures->structSize < sizeof(Figures)) {
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  }
+  // The server starts in the game's first Direct3DCreate9. Before that there is nothing to report.
+  if (BridgeState::getServerState() != BridgeState::ProcessState::Running) {
+    return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+  }
+  DeviceBridge::ResponseTransaction responseTransaction;
+  UID currentUID = 0;
+  {
+    ClientMessage c(command);
+    currentUID = c.get_uid();
+  }
+  WAIT_FOR_SERVER_RESPONSE("remixapi_GetMemoryPressure or remixapi_GetMemoryReport", REMIXAPI_ERROR_CODE_GENERAL_FAILURE, currentUID);
+  const auto result = static_cast<remixapi_ErrorCode>(DeviceBridge::get_data());
+  void* pData = nullptr;
+  const uint32_t dataSize = DeviceBridge::get_data(&pData);
+  const bool valid = pData != nullptr && dataSize == sizeof(Figures);
+  if (valid && result == REMIXAPI_ERROR_CODE_SUCCESS) {
+    memcpy(pFigures, pData, sizeof(Figures));
+  }
+  DeviceBridge::pop_front();
+  return valid ? result : REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+}
+
 remixapi_ErrorCode REMIXAPI_CALL remixapi_dxvk_CreateD3D9(
   remixapi_Bool       editorModeEnabled,
   IDirect3D9Ex**      out_pD3D9) {
@@ -1652,6 +1829,8 @@ extern "C" {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  // Makes the checks the runtime makes, and returns without waiting for the server.
+  // Commands arrive in order, so a later GetGameValue reads the new value.
   DLLEXPORT remixapi_ErrorCode __stdcall remixapi_SetGameValue(
     const char* key,
     const char* value) {
@@ -1663,19 +1842,10 @@ extern "C" {
       return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
     }
 
-    DeviceBridge::ResponseTransaction responseTransaction;
-
-    UID currentUID = 0;
-    {
-      ClientMessage c(Commands::RemixApi_SetGameValue);
-      currentUID = c.get_uid();
-      send(c, key);
-      send(c, value);
-    }
-    WAIT_FOR_SERVER_RESPONSE("remixapi_SetGameValue", REMIXAPI_ERROR_CODE_GENERAL_FAILURE, currentUID);
-    const remixapi_ErrorCode result = static_cast<remixapi_ErrorCode>(DeviceBridge::get_data());
-    DeviceBridge::pop_front();
-    return result;
+    ClientMessage c(Commands::RemixApi_SetGameValue);
+    send(c, key);
+    send(c, value);
+    return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
   DLLEXPORT remixapi_ErrorCode __stdcall remixapi_GetGameValue(
@@ -1959,6 +2129,21 @@ extern "C" {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   }
 
+  // ---- Memory (remix_c.h, "remixapi_MemoryPressureInfo" and "remixapi_MemoryReport") ----
+  // Both describe the server's process, which holds the video memory.
+
+  DLLEXPORT remixapi_ErrorCode __stdcall remixapi_GetMemoryPressure(remixapi_MemoryPressureInfo* out_info) {
+    ASSERT_REMIXAPI_PFN_TYPE(remixapi_GetMemoryPressure);
+    static_assert(sizeof(remixapi_MemoryPressureInfo) == 40);
+    return getMemoryFigures(Commands::RemixApi_GetMemoryPressure, out_info);
+  }
+
+  DLLEXPORT remixapi_ErrorCode __stdcall remixapi_GetMemoryReport(remixapi_MemoryReport* out_report) {
+    ASSERT_REMIXAPI_PFN_TYPE(remixapi_GetMemoryReport);
+    static_assert(sizeof(remixapi_MemoryReport) == 832);
+    return getMemoryFigures(Commands::RemixApi_GetMemoryReport, out_report);
+  }
+
   // ---- Color grading (remix_c.h, "Color grading") ----
   // The grade fields cross the bridge as 16 floats: the matrix, the balance, saturation, contrast, anchor and shoulder.
 
@@ -2086,6 +2271,203 @@ extern "C" {
     }
     WAIT_FOR_SERVER_RESPONSE("remixapi_SaveColorGradePreset", REMIXAPI_ERROR_CODE_GENERAL_FAILURE, currentUID);
     const remixapi_ErrorCode result = static_cast<remixapi_ErrorCode>(DeviceBridge::get_data());
+    DeviceBridge::pop_front();
+    return result;
+  }
+
+  // ---- Updates of live materials and textures (remix_c.h) ----
+  // Both make the checks they can and return without waiting for the server.
+
+  DLLEXPORT remixapi_ErrorCode __stdcall remixapi_UpdateMaterial(remixapi_MaterialHandle handle, const remixapi_MaterialInfo* info) {
+    ASSERT_REMIXAPI_PFN_TYPE(remixapi_UpdateMaterial);
+    const MaterialHandle materialHandle(handle);
+    if (!materialHandle.isValid() || info == nullptr || info->sType != REMIXAPI_STRUCT_TYPE_MATERIAL_INFO) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    ClientMessage c(Commands::RemixApi_UpdateMaterial);
+    sendHandle(c, materialHandle);
+    sendMaterialInfo(c, *info, "remixapi_UpdateMaterial");
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  DLLEXPORT remixapi_ErrorCode __stdcall remixapi_UpdateTexture(const remixapi_TextureUpdateInfo* infos, uint32_t count) {
+    ASSERT_REMIXAPI_PFN_TYPE(remixapi_UpdateTexture);
+    if (count == 0) {
+      return REMIXAPI_ERROR_CODE_SUCCESS;
+    }
+    if (infos == nullptr) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+
+    // The runtime's checks. An error applies nothing from the batch, so nothing is sent before all of it is checked.
+    std::vector<uint32_t> elementSizes(count);
+    {
+      std::lock_guard lock(g_textureLayoutsMutex);
+      for (uint32_t i = 0; i < count; ++i) {
+        const remixapi_TextureUpdateInfo& update = infos[i];
+        const auto layout = g_textureLayouts.find(TextureHandle(update.texture).uid);
+        if (layout == g_textureLayouts.end() || (update.rects_count != 0 && update.rects_values == nullptr)) {
+          return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+        }
+        const TextureLayout& texture = layout->second;
+        if (texture.elementSize == 0) {
+          return REMIXAPI_ERROR_CODE_FEATURE_UNAVAILABLE;
+        }
+        elementSizes[i] = texture.elementSize;
+        for (uint32_t r = 0; r < update.rects_count; ++r) {
+          const remixapi_TextureUpdateRect& rect = update.rects_values[r];
+          const uint64_t rowBytes = uint64_t(rect.width) * texture.elementSize;
+          if (rect.pixels == nullptr || rect.width == 0 || rect.height == 0 ||
+              rect.width > texture.width || rect.x > texture.width - rect.width ||
+              rect.height > texture.height || rect.y > texture.height - rect.height ||
+              (rect.rowPitch != 0 && rect.rowPitch < rowBytes) || rowBytes * rect.height > UINT32_MAX) {
+            return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+          }
+        }
+      }
+    }
+
+    // Each rectangle crosses as its position and size, its bytes per row and its rows, tightly packed.
+    std::vector<uint8_t> packed;
+    ClientMessage c(Commands::RemixApi_UpdateTexture);
+    c.send_data(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      const remixapi_TextureUpdateInfo& update = infos[i];
+      sendHandle(c, TextureHandle(update.texture));
+      c.send_data(update.rects_count);
+      for (uint32_t r = 0; r < update.rects_count; ++r) {
+        const remixapi_TextureUpdateRect& rect = update.rects_values[r];
+        const uint32_t rowBytes = rect.width * elementSizes[i];
+        const uint32_t size = rowBytes * rect.height;
+        c.send_many(rect.x, rect.y, rect.width, rect.height, rowBytes);
+        if (rect.rowPitch == 0 || rect.rowPitch == rowBytes) {
+          c.send_data(size, rect.pixels);
+          continue;
+        }
+        packed.resize(size);
+        for (uint32_t row = 0; row < rect.height; ++row) {
+          memcpy(packed.data() + size_t(row) * rowBytes, static_cast<const uint8_t*>(rect.pixels) + size_t(row) * rect.rowPitch, rowBytes);
+        }
+        c.send_data(size, packed.data());
+      }
+    }
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  // ---- Config layers (remix_c.h) ----
+  // The handles are the runtime's own.
+
+  DLLEXPORT remixapi_ErrorCode __stdcall remixapi_CreateConfigLayer(const remixapi_ConfigLayerInfoEXT* info, uint64_t* out_handle) {
+    ASSERT_REMIXAPI_PFN_TYPE(remixapi_CreateConfigLayer);
+    if (out_handle == nullptr || info == nullptr || info->sType != REMIXAPI_STRUCT_TYPE_CONFIG_LAYER_INFO_EXT) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    const bool hasFile = info->confPath != nullptr && info->confPath[0] != L'\0';
+    const bool inMemory = info->values_values != nullptr || info->values_count != 0 || info->layerName != nullptr;
+    if (hasFile == inMemory || (inMemory && (info->layerName == nullptr || info->values_values == nullptr || info->values_count == 0))) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    for (uint32_t i = 0; i < info->values_count; ++i) {
+      if (info->values_values[i].key == nullptr || info->values_values[i].value == nullptr) {
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      }
+    }
+
+    // The two processes can have different working folders, so a relative path is resolved here.
+    std::wstring path;
+    if (hasFile) {
+      path.resize(GetFullPathNameW(info->confPath, 0, nullptr, nullptr));
+      path.resize(GetFullPathNameW(info->confPath, static_cast<DWORD>(path.size()), path.data(), nullptr));
+      if (path.empty()) {
+        return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
+      }
+    }
+
+    DeviceBridge::ResponseTransaction responseTransaction;
+    UID currentUID = 0;
+    {
+      ClientMessage c(Commands::RemixApi_CreateConfigLayer);
+      currentUID = c.get_uid();
+      c.send_data(static_cast<uint32_t>(path.size() * sizeof(wchar_t)), path.data());
+      c.send_data(info->values_count);
+      if (inMemory) {
+        send(c, info->layerName);
+        for (uint32_t i = 0; i < info->values_count; ++i) {
+          send(c, info->values_values[i].key);
+          send(c, info->values_values[i].value);
+        }
+      }
+      c.send_data(info->priority);
+      send(c, info->initialStrength);
+      send(c, info->initialThreshold);
+    }
+    WAIT_FOR_SERVER_RESPONSE("remixapi_CreateConfigLayer", REMIXAPI_ERROR_CODE_GENERAL_FAILURE, currentUID);
+    const remixapi_ErrorCode result = static_cast<remixapi_ErrorCode>(DeviceBridge::get_data());
+    const uint32_t handleLo = DeviceBridge::get_data();
+    const uint32_t handleHi = DeviceBridge::get_data();
+    DeviceBridge::pop_front();
+    if (result == REMIXAPI_ERROR_CODE_SUCCESS) {
+      *out_handle = (uint64_t(handleHi) << 32) | uint64_t(handleLo);
+    }
+    return result;
+  }
+
+  // Hosts fade layers every frame, so this returns without waiting for the server.
+  DLLEXPORT remixapi_ErrorCode __stdcall remixapi_SetConfigLayerBlends(const remixapi_ConfigLayerBlend* blends, uint32_t count) {
+    ASSERT_REMIXAPI_PFN_TYPE(remixapi_SetConfigLayerBlends);
+    static_assert(sizeof(remixapi_ConfigLayerBlend) == 16, "The struct crosses to the 64-bit server as its bytes.");
+    if (count == 0) {
+      return REMIXAPI_ERROR_CODE_SUCCESS;
+    }
+    if (blends == nullptr) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+      if (blends[i].handle == 0 || !std::isfinite(blends[i].strength) || !std::isfinite(blends[i].threshold)) {
+        return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+      }
+    }
+    ClientMessage c(Commands::RemixApi_SetConfigLayerBlends);
+    c.send_data(count);
+    c.send_data(count * static_cast<uint32_t>(sizeof(remixapi_ConfigLayerBlend)), blends);
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  DLLEXPORT remixapi_ErrorCode __stdcall remixapi_DestroyConfigLayer(uint64_t handle) {
+    ASSERT_REMIXAPI_PFN_TYPE(remixapi_DestroyConfigLayer);
+    if (handle == 0) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    ClientMessage c(Commands::RemixApi_DestroyConfigLayer);
+    sendU64(c, handle);
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  }
+
+  DLLEXPORT remixapi_ErrorCode __stdcall remixapi_GetConfigValue(const char* key, char* value, uint32_t* inout_size) {
+    ASSERT_REMIXAPI_PFN_TYPE(remixapi_GetConfigValue);
+    if (key == nullptr || key[0] == '\0' || inout_size == nullptr) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    DeviceBridge::ResponseTransaction responseTransaction;
+    UID currentUID = 0;
+    {
+      ClientMessage c(Commands::RemixApi_GetConfigValue);
+      currentUID = c.get_uid();
+      send(c, key);
+    }
+    WAIT_FOR_SERVER_RESPONSE("remixapi_GetConfigValue", REMIXAPI_ERROR_CODE_GENERAL_FAILURE, currentUID);
+    remixapi_ErrorCode result = static_cast<remixapi_ErrorCode>(DeviceBridge::get_data());
+    // The value with its terminator, or an empty item after an error.
+    void* pText = nullptr;
+    const uint32_t needed = DeviceBridge::get_data(&pText);
+    if (result == REMIXAPI_ERROR_CODE_SUCCESS) {
+      if (value != nullptr && *inout_size < needed) {
+        result = REMIXAPI_ERROR_CODE_BUFFER_TOO_SMALL;
+      } else if (value != nullptr) {
+        memcpy(value, pText, needed);
+      }
+      *inout_size = needed;
+    }
     DeviceBridge::pop_front();
     return result;
   }

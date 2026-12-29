@@ -55,6 +55,8 @@ static const uint32_t surfaceBlendTypeMask = 0xfu;
 #define SURFACE_CUTOUT_TERMS_OFFSET_SHIFT 10
 #define SURFACE_CUTOUT_TERMS_OFFSET_MIN (-8)
 #define SURFACE_CUTOUT_TERMS_OFFSET_MAX 7
+// Without a cutout, bit 9 marks a surface with the ViewerLit category. A surface with a cutout has no room for it.
+#define SURFACE_VIEWER_LIT_FLAG (1u << 9)
 // Bits 19-20 of the texture flags hold the mask channel. The mask's sampler index takes 11 bits: its low 10 bits are
 // texture flags bits 21-30, and its high bit is texture flags bit 16. The mask's texture index is the high 16 bits of
 // the record's last dword.
@@ -66,7 +68,15 @@ static const uint32_t surfaceBlendTypeMask = 0xfu;
 // Bit 15 of the buffer flags marks a view-model surface. The buffer flags and the texture flags are full with it.
 #define SURFACE_VIEW_MODEL_FLAG (1u << 15)
 
-// The index stride (Surface::data2.z, bits 24 to 31) is 0, 2 or 4, so its top bit holds Surface::isAdditiveBlend.
+// The index stride (Surface::data2.z, bits 24 to 31) is 0, 2 or 4, so the other bits of its byte hold flags:
+// Surface::isFirstPerson, isHighlightHostile, isHeatSource, isFrontFaceFlipped, isOneSided and isAdditiveBlend.
+// The byte is full with them.
+#define SURFACE_INDEX_STRIDE_MASK 0x06u
+#define SURFACE_FIRST_PERSON_FLAG 0x01u
+#define SURFACE_HIGHLIGHT_HOSTILE_FLAG 0x08u
+#define SURFACE_HEAT_SOURCE_FLAG 0x10u
+#define SURFACE_FRONT_FACE_FLIPPED_FLAG 0x20u
+#define SURFACE_ONE_SIDED_FLAG 0x40u
 #define SURFACE_ADDITIVE_BLEND_FLAG 0x80u
 
 // Note: Use caution when changing this enum, must match the values defined on the MDL side of things

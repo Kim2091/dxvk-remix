@@ -129,6 +129,9 @@
 // rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr is on (documentation/EnergyConservingBsdf.md, "Split coat PSR").
 #define GBUFFER_BINDING_SECONDARY_LAYER_SURFACE_OUTPUT                          157
 
+// The per-pixel lens features (lens.h), written while RaytraceArgs.lensFeatureMask is nonzero.
+#define GBUFFER_BINDING_LENS_FEATURES_OUTPUT                                    158
+
 
 #define GBUFFER_MIN_BINDING                         GBUFFER_BINDING_LINEAR_WRAP_SAMPLER
 
@@ -157,6 +160,8 @@ struct GbufferPushConstants
   // When nonzero, the primary loop skips its unordered particle walk,
   // and the deferred decal kernel (gbuffer_decal_prepare_particles_* variants) resolves the particles once per pixel instead.
   uint deferUnorderedParticles;
+  // gbuffer_transmission_guide.comp.slang
+  float transmissionGuidePerceptualRoughnessThreshold;
   // rtx.viewModel.passSeeThroughLayers: nonzero while the primary loop passes the see-through layers of view models
   // without a full resolve (geometryResolverPassViewModelLayers).
   uint passViewModelLayers;

@@ -20,11 +20,16 @@
 * DEALINGS IN THE SOFTWARE.
 */
 // The decisions behind cheap per-frame geometry refreshes (rtx_mesh_refresh.h): which path a refreshed surface takes
-// under rtx.hostImport.refreshGeometryInPlace, and when rtx.rebuildParticleBlas rebuilds into the spare BLAS.
+// under rtx.hostImport.refreshGeometryInPlace, what rtx.hostImport.keepBlasOnContentRefresh takes for an unchanged shape
+// and where it can copy the vertices, when rtx.rebuildParticleBlas rebuilds into the spare BLAS, and when
+// rtx.refitMergedBucketsInPlace refits a dirty merged bucket's own BLAS.
 // Also which geometry counts as changing for rtx.opacityMicromap.changingGeometryFrames (rtx_blas_refit.h).
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 #include "../../../src/dxvk/rtx_render/rtx_blas_refit.h"
 #include "../../../src/dxvk/rtx_render/rtx_mesh_refresh.h"
@@ -90,6 +95,118 @@ namespace {
     expect(chooseSurfacePath(empty) == SurfacePath::Usual, "a surface without vertices takes the usual path");
   }
 
+  // The layout of remixapi_HardcodedVertex.
+  struct Vertex {
+    float position[3];
+    float normal[3];
+    float texcoord[2];
+    uint32_t color;
+    uint32_t pad[7];
+  };
+
+  struct Mesh {
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+
+    explicit Mesh(uint32_t quads) {
+      for (uint32_t v = 0; v < quads * 4; ++v) {
+        Vertex vertex {};
+        vertex.position[0] = float(v);
+        vertex.position[1] = float(v % 7);
+        vertex.normal[2] = 1.f;
+        vertex.color = 0xFFFFFFFFu;
+        vertices.push_back(vertex);
+      }
+      for (uint32_t q = 0; q < quads; ++q) {
+        for (const uint32_t corner : { 0u, 1u, 2u, 0u, 2u, 3u }) {
+          indices.push_back(q * 4 + corner);
+        }
+      }
+    }
+
+    uint64_t hash() const {
+      return shapeHash(vertices.data(), sizeof(Vertex), offsetof(Vertex, texcoord), vertices.size(), indices.data(),
+                       indices.size());
+    }
+  };
+
+  void testShapeHash() {
+    // Part of a chunk of the hash, exactly one chunk, a second chunk with one quad, and many chunks.
+    for (const uint32_t quads : { 1u, 32u, 33u, 500u }) {
+      const Mesh mesh(quads);
+      const uint64_t base = mesh.hash();
+      expect(base != 0 && mesh.hash() == base, "the hash is stable");
+
+      Mesh content = mesh;
+      for (Vertex& vertex : content.vertices) {
+        vertex.color = 0x10203040u;
+        vertex.texcoord[0] += 0.25f;
+        vertex.texcoord[1] -= 3.f;
+      }
+      expect(sameShape(base, content.hash()), "colors and texture coordinates are not part of the shape");
+
+      for (const size_t v : { size_t(0), mesh.vertices.size() / 2, mesh.vertices.size() - 1 }) {
+        Mesh moved = mesh;
+        moved.vertices[v].position[2] += 1.0e-4f;
+        expect(!sameShape(base, moved.hash()), "any moved vertex is another shape");
+        Mesh turned = mesh;
+        turned.vertices[v].normal[0] = 0.01f;
+        expect(!sameShape(base, turned.hash()), "a turned normal is another shape");
+      }
+      Mesh wound = mesh;
+      std::swap(wound.indices[mesh.indices.size() - 1], wound.indices[mesh.indices.size() - 2]);
+      expect(!sameShape(base, wound.hash()), "other indices are another shape");
+      Mesh fewer = mesh;
+      fewer.indices.resize(mesh.indices.size() - 3);
+      expect(!sameShape(base, fewer.hash()), "a triangle less is another shape");
+      Mesh unindexed = mesh;
+      unindexed.indices.clear();
+      expect(!sameShape(base, unindexed.hash()), "a mesh without indices is another shape");
+    }
+    expect(Mesh(3).hash() != Mesh(4).hash(), "other counts are another shape");
+    expect(shapeHash(nullptr, 64, 24, 0, nullptr, 0) == 0, "a surface without vertices has no known shape");
+    expect(!sameShape(0, 0), "two unknown shapes are not the same");
+    expect(!sameShape(0, Mesh(1).hash()), "the first refresh with a hash is an update");
+  }
+
+  VertexCopyInput copyable() {
+    VertexCopyInput in;
+    in.interleaved = true;
+    in.sameLayout = true;
+    in.vertexCount = 100;
+    in.cachedVertexCount = 100;
+    in.vertexBytes = 6400;
+    in.cachedBytes = 6400;
+    return in;
+  }
+
+  void testVertexCopy() {
+    expect(canCopyVerticesInPlace(copyable()), "a plain mesh with the cached layout takes the copy");
+    const auto rejects = [](bool VertexCopyInput::*member, bool value) {
+      VertexCopyInput in = copyable();
+      in.*member = value;
+      return !canCopyVerticesInPlace(in);
+    };
+    expect(rejects(&VertexCopyInput::vertexShader, true), "not over captured vertices");
+    expect(rejects(&VertexCopyInput::skinned, true), "not over a pose");
+    expect(rejects(&VertexCopyInput::wind, true), "not over vertices the wind moved");
+    expect(rejects(&VertexCopyInput::smoothNormals, true), "not over generated normals");
+    expect(rejects(&VertexCopyInput::viewModel, true), "not over a view model's corrected vertices");
+    expect(rejects(&VertexCopyInput::sharedBuffer, true), "not into a buffer that others read");
+    expect(rejects(&VertexCopyInput::interleaved, false), "not from a source that needs a conversion");
+    expect(rejects(&VertexCopyInput::sameLayout, false), "not when an attribute appears, goes or moves");
+    VertexCopyInput in = copyable();
+    in.vertexCount = 99;
+    expect(!canCopyVerticesInPlace(in), "not with another vertex count");
+    in = copyable();
+    in.vertexBytes = 6464;
+    expect(!canCopyVerticesInPlace(in), "not with another buffer size");
+    in = VertexCopyInput {};
+    in.interleaved = true;
+    in.sameLayout = true;
+    expect(!canCopyVerticesInPlace(in), "not without a cached buffer");
+  }
+
   void testParticleRebuild() {
     expect(rebuildInsteadOfRefit(true, true, true, false), "a particle refit becomes a rebuild");
     expect(!rebuildInsteadOfRefit(false, true, true, false), "not with the option off");
@@ -129,6 +246,91 @@ namespace {
       touched[0] = frame;
     }
     expect(creations == 1, "after the first rebuild no BLAS is created again");
+
+    // Geometry that stops being rebuilt gives its spare back, a short pause does not.
+    expect(!spareIsIdle(100, 101), "a spare in use stays");
+    expect(!spareIsIdle(100, 100 + kSpareKeepFrames), "a pause of the kept frames is no reason to release it");
+    expect(spareIsIdle(100, 101 + kSpareKeepFrames), "after that it goes back");
+    expect(!spareIsIdle(100, 103, 3) && spareIsIdle(100, 104, 3), "with little memory left it goes back sooner");
+  }
+
+  BucketRefitInput refittableBucket() {
+    BucketRefitInput in;
+    in.optionOn = true;
+    in.haveBlas = true;
+    in.sameTopology = true;
+    in.samePrimitiveCounts = true;
+    in.updateCompatible = true;
+    in.fits = true;
+    return in;
+  }
+
+  void testBucketRefitInPlace() {
+    expect(bucketCanRefitInPlace(refittableBucket()), "a bucket that kept its members refits its own BLAS");
+    BucketRefitInput in = refittableBucket();
+    in.optionOn = false;
+    expect(!bucketCanRefitInPlace(in), "not with the option off");
+    in = refittableBucket();
+    in.haveBlas = false;
+    expect(!bucketCanRefitInPlace(in), "not for a bucket without a BLAS of last frame");
+    in = refittableBucket();
+    in.touchedThisFrame = true;
+    expect(!bucketCanRefitInPlace(in), "not into a BLAS another bucket took this frame (a split bucket)");
+    in = refittableBucket();
+    in.compacted = true;
+    expect(!bucketCanRefitInPlace(in), "a compacted BLAS is never refit");
+    in = refittableBucket();
+    in.builtWithOmm = true;
+    expect(!bucketCanRefitInPlace(in), "a BLAS built with opacity micromaps is never refit");
+    in = refittableBucket();
+    in.bucketHasOmm = true;
+    expect(!bucketCanRefitInPlace(in), "a bucket that binds opacity micromaps is never refit");
+    in = refittableBucket();
+    in.sameTopology = false;
+    expect(!bucketCanRefitInPlace(in), "a bucket whose members changed is rebuilt");
+    in = refittableBucket();
+    in.samePrimitiveCounts = false;
+    expect(!bucketCanRefitInPlace(in), "a bucket whose triangle counts changed is rebuilt");
+    in = refittableBucket();
+    in.hidesOtherVertices = true;
+    expect(!bucketCanRefitInPlace(in), "a bucket whose captured geometry hides other vertices is rebuilt");
+    in = refittableBucket();
+    in.updateCompatible = false;
+    expect(!bucketCanRefitInPlace(in), "a BLAS built without refit support (a static cluster) is rebuilt");
+    in = refittableBucket();
+    in.fits = false;
+    expect(!bucketCanRefitInPlace(in), "a BLAS too small for the build is not used");
+
+    // rtx.maxBlasRefitsBeforeRebuild: the refit that is due for a rebuild goes to the pool instead.
+    in = refittableBucket();
+    in.maxRefits = 30;
+    in.refitCount = 29;
+    expect(bucketCanRefitInPlace(in), "below the refit limit the bucket refits in place");
+    in.refitCount = 30;
+    expect(!bucketCanRefitInPlace(in), "at the refit limit the bucket is rebuilt into another BLAS");
+    in.maxRefits = 0;
+    in.refitCount = 100000;
+    expect(bucketCanRefitInPlace(in), "without a refit limit it keeps refitting");
+
+    // Small skinned geometry posed every other frame: the bucket is dirty on even frames only. With the limit of 30
+    // it refits 30 times, then is rebuilt, on every 31st dirty frame.
+    uint32_t refitCount = 0;
+    int rebuilds = 0;
+    int refits = 0;
+    for (uint32_t frame = 0; frame < 300; frame += 2) {
+      BucketRefitInput step = refittableBucket();
+      step.maxRefits = 30;
+      step.refitCount = refitCount;
+      if (bucketCanRefitInPlace(step)) {
+        ++refitCount;
+        ++refits;
+      } else {
+        refitCount = 0;
+        ++rebuilds;
+      }
+    }
+    expect(refits + rebuilds == 150, "every dirty frame either refits or rebuilds");
+    expect(rebuilds == 4, "150 dirty frames with a limit of 30 rebuild 4 times");
   }
 
   void testChangeHistory() {
@@ -172,8 +374,11 @@ namespace {
 
 int main() {
   testSurfacePath();
+  testShapeHash();
+  testVertexCopy();
   testParticleRebuild();
   testSpare();
+  testBucketRefitInPlace();
   testChangeHistory();
   if (g_failures != 0) {
     std::printf("test_mesh_refresh: %d failures\n", g_failures);

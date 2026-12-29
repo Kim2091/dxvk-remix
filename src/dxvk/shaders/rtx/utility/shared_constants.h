@@ -178,6 +178,18 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 // The entry's albedo is mixed from several textures at the hit (rtx.worldSpaceCapture.shaderLayers). The layer entries
 // follow the entry and its BSDF entry (shader_layers_record.h, documentation/ShaderLayers.md).
 #define SURFACE_MATERIAL_EXTENSION_FLAG_SHADER_LAYERS (1 << 14)
+// The entry has a terrain layers entry ("entry T", TerrainLayersMaterial) after it and after its BSDF entry, if any.
+#define SURFACE_MATERIAL_EXTENSION_FLAG_TERRAIN_LAYERS (1 << 15)
+
+// Bits for word 0 of a terrain layers entry (TerrainLayersMaterial).
+// The layer normal maps are RGB tangent-space maps rather than octahedral ones.
+#define TERRAIN_LAYERS_MATERIAL_FLAG_NORMALS_RGB_TANGENT_SPACE (1 << 0)
+// Bits 1-8: layer i's normal map alpha is gloss, read with rtx.fnvProtocol.glossRoughnessMin and glossRoughnessMax.
+// A clear bit gives the layer the material's roughness constant.
+#define TERRAIN_LAYERS_MATERIAL_FLAG_LAYER_GLOSS_SHIFT 1
+// The entry has a height entry (TerrainLayersHeightMaterial) at its index + 1.
+#define TERRAIN_LAYERS_MATERIAL_FLAG_HEIGHTS (1 << 9)
+#define TERRAIN_LAYERS_MATERIAL_MAX_LAYERS 8
 
 // Bits for word 0 of a BSDF entry. Bits 6 and 7 are reserved for the energy-conserving BSDF's inputs.
 // The entry carries the OpenPBR coat inputs of a coated material (documentation/EnergyConservingBsdf.md, "Coat"):
@@ -220,6 +232,9 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 // With DIELECTRIC_SPECULAR: the F0 lights highlights from light sources only, and reflections of the surroundings use
 // at most the standard dielectric F0 (OPAQUE_SURFACE_MATERIAL_INTERACTION_FLAG_DIRECT_ONLY_SPECULAR).
 #define SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_DIRECT_ONLY (1 << 10)
+// With DIELECTRIC_SPECULAR: the F0 is multiplied by the alpha of the opaque material's normal texture, where many older
+// games keep their specular level (REMIXAPI_DIELECTRIC_SPECULAR_FLAG_LEVEL_IN_NORMAL_ALPHA). The last free flag of word 0.
+#define SURFACE_MATERIAL_BSDF_ENTRY_FLAG_DIELECTRIC_SPECULAR_IN_NORMAL_ALPHA (1 << 15)
 #define SURFACE_MATERIAL_BSDF_ENTRY_DIELECTRIC_SPECULAR_WORD 26
 // Word 30 holds the opaque material's specular occlusion constant (low byte) and its strength (high byte), 8 bits each
 // (remixapi_MaterialInfoSpecularOcclusionEXT, rtx.specularOcclusion.enable). Word 29 holds its optional texture index
@@ -233,9 +248,52 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 // Written only while rtx.opaqueMaterial.energyConservingBsdf.mode lets that BSDF shade the material.
 #define SURFACE_MATERIAL_BSDF_ENTRY_FLAG_OPEN_PBR (1 << 12)
 #define SURFACE_MATERIAL_BSDF_ENTRY_OPEN_PBR_WORD 31
+// The material has a cover (remixapi_MaterialInfoCoverEXT), whose entry ("entry C") follows the BSDF entry and the terrain
+// layers entries, if any. The entry fills the 64 bytes. Its 16-bit words:
+// - word 0: SURFACE_MATERIAL_COVER_FLAG_* bits; words 1 to 4: the albedo, normal, detail normal and noise texture indices.
+// - word 5: the sampler index; words 6 to 8: the tint (f16 RGB, gamma); word 9: the perceptual roughness (f16).
+// - words 10 to 14: the threshold, the noise amount, the edge, the texture scale and the detail scale (f16 each).
+// - words 15 to 17: the direction it settled from (f16 XYZ, unit length); word 18: how much facing the vertex alpha adds
+//   per unit above 0.5 (f16); word 19: 0.
+// - words 20 to 31: axisU and axisV (f32 XYZ each).
+#define SURFACE_MATERIAL_BSDF_ENTRY_FLAG_COVER (1 << 14)
+#define SURFACE_MATERIAL_COVER_FLAGS_WORD 0
+#define SURFACE_MATERIAL_COVER_TEXTURES_WORD 1
+#define SURFACE_MATERIAL_COVER_TEXTURE_COUNT 4
+#define SURFACE_MATERIAL_COVER_SAMPLER_WORD 5
+#define SURFACE_MATERIAL_COVER_TINT_WORD 6
+#define SURFACE_MATERIAL_COVER_ROUGHNESS_WORD 9
+#define SURFACE_MATERIAL_COVER_VALUES_WORD 10
+#define SURFACE_MATERIAL_COVER_UP_WORD 15
+#define SURFACE_MATERIAL_COVER_ALPHA_SHIFT_WORD 18
+#define SURFACE_MATERIAL_COVER_AXES_WORD 20
+// The albedo texture's view is sRGB, so its reads are linear already.
+#define SURFACE_MATERIAL_COVER_FLAG_ALBEDO_SRGB (1 << 0)
+// The normal and the detail normal texture hold tangent-space X and Y (OPAQUE_SURFACE_MATERIAL_FLAG_NORMAL_TANGENT_XY).
+#define SURFACE_MATERIAL_COVER_FLAG_NORMAL_TANGENT_XY (1 << 1)
+#define SURFACE_MATERIAL_COVER_FLAG_DETAIL_TANGENT_XY (1 << 2)
+// The alpha of the vertex color scales how far the surface faces up.
+#define SURFACE_MATERIAL_COVER_FLAG_VERTEX_ALPHA (1 << 3)
 
 // Note: Bits for flags field in TranslucentSurfaceMaterial and TranslucentSurfaceMaterialInteraction
 // If set, then the texture bound to transmittanceOrDiffuseTextureIndex is an albedo map for the diffuse layer
 #define TRANSLUCENT_SURFACE_MATERIAL_FLAG_USE_DIFFUSE_LAYER (1 << COMMON_MATERIAL_FLAG_TYPE_OFFSET(0))
+
+// Bits of TranslucentSurfaceMaterial::animatedNormalFlags (remixapi_MaterialInfoTranslucentAnimatedNormalEXT, the same
+// values as REMIXAPI_TRANSLUCENT_ANIMATED_NORMAL_FLAG_*). A set bit makes the material's own value replace the global
+// rtx.translucentMaterial setting. With no bit set the material uses the global settings.
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY (1 << 0)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION (1 << 1)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE (1 << 2)
+// Revision 2: the medium's look. No global setting is replaced; with the bit clear the shader does what it did before.
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER (1 << 3)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE (1 << 4)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE (1 << 5)
+// Revision 3: the sparkle of the rippled surface.
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE (1 << 6)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_1 (TRANSLUCENT_ANIMATED_NORMAL_FLAG_NORMAL_INTENSITY | TRANSLUCENT_ANIMATED_NORMAL_FLAG_MOTION | TRANSLUCENT_ANIMATED_NORMAL_FLAG_SECONDARY_SCALE)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_2 (TRANSLUCENT_ANIMATED_NORMAL_FLAG_IN_SCATTER | TRANSLUCENT_ANIMATED_NORMAL_FLAG_REFLECTION_SCALE | TRANSLUCENT_ANIMATED_NORMAL_FLAG_SHORE_FADE)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_3 (TRANSLUCENT_ANIMATED_NORMAL_FLAG_SPARKLE)
+#define TRANSLUCENT_ANIMATED_NORMAL_FLAG_ALL (TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_1 | TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_2 | TRANSLUCENT_ANIMATED_NORMAL_FLAG_REVISION_3)
 
 #endif // ifndef SHARED_CONSTANTS_H

@@ -31,10 +31,12 @@
 #include "rtx_imgui.h"
 #include "rtx_context.h"
 #include "rtx_options.h"
+#include "rtx_auto_exposure.h"
 #include "rtx_ray_reconstruction.h"
 #include "rtx_restir_gi_rayquery.h"
 #include "rtx_debug_view.h"
 #include "rtx_numos.h"
+#include "rtx_numos_features.h"
 #include "rtx_game_sky_light.h"
 #include "rtx_sparse_rendering.h"
 
@@ -42,12 +44,16 @@
 
 #include <rtx_shaders/composite.h>
 #include <rtx_shaders/composite_sky_provider.h>
+#include <rtx_shaders/composite_sky_provider_legacy.h>
 #include <rtx_shaders/composite_sky_provider_haze_check.h>
-#include <rtx_shaders/composite_sky_provider_haze_v3.h>
+#include <rtx_shaders/composite_sky_provider_haze_lookups.h>
+#include <rtx_shaders/composite_sky_provider_haze_lookups_cloud_fog.h>
 #include <rtx_shaders/composite_alpha_blend.h>
 #include "rtx_texture_manager.h"
 
 namespace dxvk {
+
+  using numos_features::CompositeHaze;
 
   // Defined within an unnamed namespace to ensure unique definition across binary
   namespace {
@@ -130,7 +136,7 @@ namespace dxvk {
         TEXTURE2DARRAY(COMPOSITE_BLUE_NOISE_TEXTURE)
         SAMPLER3D(COMPOSITE_VALUE_NOISE_SAMPLER)
         SAMPLER2D(COMPOSITE_SKY_LIGHT_TEXTURE)
-        TEXTURE2D(COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
+        RW_TEXTURE2D(COMPOSITE_ATMOSPHERE_FOREGROUND_INPUT)
         TEXTURE2D(COMPOSITE_SECONDARY_HIT_DISTANCE_INPUT)
         // Sky provider (NUMOS): cloud composite and aerial perspective.
         CONSTANT_BUFFER(COMPOSITE_SKY_ARGS)
@@ -145,6 +151,11 @@ namespace dxvk {
         TEXTURE2DARRAY(COMPOSITE_SKY_HAZE_SHAPING_ATLAS_INPUT)
         SAMPLER(COMPOSITE_SKY_HAZE_SHAPING_SAMPLER)
         TEXTURE3D(COMPOSITE_SKY_HAZE_FAR_SUN_INPUT)
+        CONSTANT_BUFFER(COMPOSITE_SKY_HAZE_VOLUMES_INPUT)
+        STRUCTURED_BUFFER(COMPOSITE_SKY_HAZE_VOLUME_MASK_INPUT)
+        TEXTURE2D(COMPOSITE_SKY_HAZE_FOG_LIGHT_TABLE_INPUT)
+        TEXTURE3D(COMPOSITE_SKY_HAZE_ROLL_NOISE_INPUT)
+        TEXTURE2D(COMPOSITE_SKY_HAZE_SKY_FOG_LUT_INPUT)
         STRUCTURED_BUFFER(COMPOSITE_SKY_AP_LIGHTS_INPUT)
         STRUCTURED_BUFFER(COMPOSITE_SKY_AP_LIGHT_CLUSTERS_INPUT)
         SAMPLER(COMPOSITE_SKY_AP_SAMPLER)
@@ -184,29 +195,56 @@ namespace dxvk {
 
     PREWARM_SHADER_PIPELINE(CompositeShader);
 
-    // The sky provider variants are used only while a sky provider renders, one for each haze, and the haze check
-    // variant only while a haze check debug view is shown, see composite.comp.slang.
-    Rc<DxvkShader> getCompositeShader(bool skyProviderActive, uint32_t debugView) {
+    // For the variants that are dispatched only once CompositePass::skyVariantReady finds them compiled.
+    class BackgroundCompositeShader : public CompositeShader {
+    public:
+      BACKGROUND_COMPILE()
+    };
+
+    // The haze check variant is used only while a haze check debug view is shown. Which of the others draws follows from
+    // the haze options, see composite.comp.slang. T decides whether frames wait for a variant that is created here.
+    template<typename T>
+    Rc<DxvkShader> getSkyVariant(CompositeHaze haze) {
+      switch (haze) {
+      case CompositeHaze::Legacy:
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, T, composite_sky_provider_legacy);
+      case CompositeHaze::Lookups:
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, T, composite_sky_provider_haze_lookups);
+      case CompositeHaze::LookupsCloudFog:
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, T, composite_sky_provider_haze_lookups_cloud_fog);
+      default:
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, T, composite_sky_provider);
+      }
+    }
+
+    Rc<DxvkShader> getCompositeShader(bool skyProviderActive, uint32_t debugView, CompositeHaze haze) {
       if (!skyProviderActive) {
         return CompositeShader::getShader();
       }
-      if (!RtxNumos::hazeReplacesVolumetrics()) {
-        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader, composite_sky_provider);
+      if (debugView >= DEBUG_VIEW_HAZE_GATE && debugView <= DEBUG_VIEW_HAZE_FULL_IDENTITY) {
+        return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader, composite_sky_provider_haze_check);
       }
-      return debugView >= DEBUG_VIEW_HAZE_GATE && debugView <= DEBUG_VIEW_HAZE_FULL_IDENTITY
-        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader, composite_sky_provider_haze_check)
-        : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, CompositeShader, composite_sky_provider_haze_v3);
+      return getSkyVariant<BackgroundCompositeShader>(haze);
     }
+  }
 
-    struct CompositeShaderVariantPrewarmer {
-      CompositeShaderVariantPrewarmer() {
-        AutoShaderPipelinePrewarmer::registerComputeShaderForPrewarm([] {
-          return getCompositeShader(true, DEBUG_VIEW_DISABLED);
-        });
-      }
-    };
+  void CompositePass::prewarmShaders(bool inBackground) {
+    if (RtxOptions::skyMode() != SkyMode::Numos) {
+      return;
+    }
+    // The full haze variants take long to compile, so only the one the options ask for is queued.
+    const CompositeHaze haze = RtxNumos::configuredCompositeHaze();
+    if (inBackground) {
+      getSkyVariant<BackgroundCompositeShader>(haze);
+    } else {
+      getSkyVariant<CompositeShader>(haze);
+    }
+  }
 
-    CompositeShaderVariantPrewarmer s_compositeShaderVariantPrewarmer;
+  bool CompositePass::skyVariantReady(RtxContext& ctx, CompositeHaze haze) {
+    // Without the state cache workers nothing compiles ahead of use, so the dispatch compiles the pipeline itself.
+    return !ctx.getCommonObjects()->pipelineManager().hasStateCache() ||
+           ctx.isComputeShaderPipelineReady(getCompositeShader(true, DEBUG_VIEW_DISABLED, haze));
   }
 
   CompositePass::CompositePass(dxvk::DxvkDevice* device)
@@ -342,8 +380,6 @@ namespace dxvk {
 
     // Accumulation per-frame setup
     {
-      const bool enableAccumulationChanged = m_enableAccumulation != enableAccumulation();
-
       // Ensure consistent state during frame due to RTX_OPTIONs changing asynchronously
       m_enableAccumulation = enableAccumulation();
 
@@ -352,8 +388,8 @@ namespace dxvk {
         rtxCtx, m_enableAccumulation, RtxOptions::Accumulation::numberOfFramesToAccumulate(),
         RtxOptions::Accumulation::resetOnCameraTransformChange());
 
-      // Create/release accumulation buffer when needed
-      if (enableAccumulationChanged) {
+      // Create/release accumulation buffer when needed. A resolution change releases it, too.
+      if (m_enableAccumulation != m_accumulatedFinalOutput.isValid()) {
         if (m_enableAccumulation) {
           m_accumulatedFinalOutput = Resources::createImageResource(ctx, "accumulated final output", frameBeginCtx.downscaledExtent, VK_FORMAT_R32G32B32A32_SFLOAT);
         } else {
@@ -372,6 +408,13 @@ namespace dxvk {
   void CompositePass::createDownscaledResource(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) {
     m_accumulation.resetNumAccumulatedFrames();
     createSkyCover(ctx, downscaledExtent);
+  }
+
+  void CompositePass::releaseDownscaledResource() {
+    m_accumulatedFinalOutput.reset();
+    for (Resources::Resource& skyCover : m_skyCover) {
+      skyCover.reset();
+    }
   }
 
   void CompositePass::createSkyCover(Rc<DxvkContext>& ctx, const VkExtent3D& downscaledExtent) {
@@ -564,7 +607,47 @@ namespace dxvk {
     ctx->getCommonObjects()->metaNumos().bindCompositeResources(*ctx, compositeArgs.skyProviderActive,
       compositeArgs.skyWorldUnitsPerKm, compositeArgs.skyRadianceScale, compositeArgs.skyHostSkyOverride,
       compositeArgs.skyCloudsValid);
-    compositeArgs.skyIsBackdrop = rtOutput.m_raytraceArgs.backdropIntensity > 0.f;
+    compositeArgs.storeHazeForMeter = DxvkAutoExposure::metersWithoutHaze() ? 1u : 0u;
+    // rtx.skyProvider.visibleToCamera off: the pixels past all geometry show the backdrop, so they get no disks, clouds or air either.
+    const bool skyHidden = compositeArgs.skyProviderActive != 0 && rtOutput.m_raytraceArgs.skyVisibleToCamera == 0;
+    compositeArgs.skyIsBackdrop = rtOutput.m_raytraceArgs.backdropIntensity > 0.f || skyHidden;
+    compositeArgs.skyDisplayLimit = rtOutput.m_raytraceArgs.skyDisplayLimit;
+    compositeArgs.skyDisplayLimitThinHaze = std::clamp(RtxNumos::displayLimitThinHaze(), 0.0f, 1.0f);
+    compositeArgs.skyDisplayGain = rtOutput.m_raytraceArgs.skyDisplayGain;
+    compositeArgs.skyDisplayFloor = rtOutput.m_raytraceArgs.skyDisplayFloor;
+    compositeArgs.skyPalette = rtOutput.m_raytraceArgs.skyPalette;
+    {
+      const RtxNumos::GlowFog& fog = ctx->getCommonObjects()->metaNumos().glowFog();
+      compositeArgs.glowFogMax = fog.maxShare;
+      compositeArgs.glowFogRadiance = { fog.radiance.x, fog.radiance.y, fog.radiance.z };
+      compositeArgs.glowFogStart = fog.start;
+      compositeArgs.glowFogInverseRange = fog.inverseRange;
+      compositeArgs.glowFogPower = fog.power;
+      compositeArgs.glowFogDisplayBlend = fog.displayBlend ? 1u : 0u;
+      compositeArgs.glowFogCutAtMax = fog.cutAtMax ? 1u : 0u;
+      compositeArgs.glowFogNearRadiance = { fog.nearRadiance.x, fog.nearRadiance.y, fog.nearRadiance.z };
+      compositeArgs.glowFogSurfaceLight = fog.surfaceLight;
+      compositeArgs.hazeDisplayBlend = std::clamp(RtxNumos::hazeDisplayBlend(), 0.0f, 1.0f);
+      const float veilRange = RtxNumos::farVeilMeters() * RtxOptions::getMeterToWorldUnitScale();
+      const bool veil = std::isfinite(veilRange) && veilRange > 0.0f;
+      compositeArgs.farVeilInverseRange = veil ? 1.0f / veilRange : 0.0f;
+      compositeArgs.farVeilMax = veil ? std::clamp(RtxNumos::farVeilMax(), 0.0f, 1.0f) : 0.0f;
+      const auto veilColor = [](const Vector3& color) {
+        const auto part = [](float c) { return std::isfinite(c) ? std::clamp(c, 0.0f, 4.0f) : 1.0f; };
+        return vec3 { part(color.x), part(color.y), part(color.z) };
+      };
+      compositeArgs.farVeilNearColor = veilColor(RtxNumos::farVeilNearColor());
+      compositeArgs.farVeilFarColor = veilColor(RtxNumos::farVeilFarColor());
+      const Vector3 veilAir = RtxNumos::farVeilAirColor();
+      const float veilAirMost = std::max({ veilAir.x, veilAir.y, veilAir.z });
+      const bool veilAirKnown = std::isfinite(veilAir.x + veilAir.y + veilAir.z) && std::min({ veilAir.x, veilAir.y, veilAir.z }) >= 0.0f &&
+                                veilAirMost > 1e-3f;
+      compositeArgs.farVeilAirColor = veilAirKnown ? vec3 { veilAir.x / veilAirMost, veilAir.y / veilAirMost, veilAir.z / veilAirMost } : vec3 { 1.0f, 1.0f, 1.0f };
+      compositeArgs.farVeilAirShare = veilAirKnown ? std::min(veilAirMost, 1.0f) : 0.0f;
+      const Vector4 layerFog = RtxNumos::layerFog();
+      compositeArgs.layerFog = { layerFog.x, layerFog.y, layerFog.z, layerFog.w };
+      compositeArgs.layerFogLift = fog.layerLift;
+    }
     // Depth-based fog covers only a sky that nothing authored. The game's sky draws carry the game's own fog.
     const bool skyAuthored = settings.gameSkyRasterized || compositeArgs.skyProviderActive || compositeArgs.skyIsBackdrop || domeLightArgs.active;
     // The water around the camera lies before every sky.
@@ -574,7 +657,8 @@ namespace dxvk {
       waterFog.has_value() || rtOutput.m_raytraceArgs.startInMediumMaterialIndex != SURFACE_INDEX_INVALID ? 1u : 0u;
     // The upscaler's bias mask: NUMOS's layer share, and the unordered-emissive bits only where the
     // active upscaler's anti-ghost option asks for them (DLSS and ray reconstruction only).
-    compositeArgs.skyWriteBiasMask = ctx->getCommonObjects()->metaNumos().writesUpscalerBiasMask() ? 1u : 0u;
+    compositeArgs.skyWriteBiasMask = ctx->getCommonObjects()->metaNumos().writesUpscalerBiasMask()
+      ? uint32_t(RtxNumos::upscalerSkyMask()) : 0u;
     compositeArgs.skyBiasMaskKeepUnorderedEmissive =
       (RtxOptions::isDLSSEnabled() && ctx->getCommonObjects()->metaDLSS().biasCurrentColorEnabled()) ||
       (RtxOptions::isRayReconstructionEnabled() && rayReconstruction.biasCurrentColorEnabled()) ? 1u : 0u;
@@ -582,8 +666,12 @@ namespace dxvk {
     compositeArgs.cloudMotionVectors = ctx->getCommonObjects()->metaNumos().writesCloudMotionVectors();
     compositeArgs.cloudMotionVectorCoverage = RtxNumos::cloudMotionVectorCoverage();
     compositeArgs.cloudMotionVectorMissDepth = sceneManager.getGlobals().clearColorDepth;
+    std::copy(std::begin(rtOutput.m_raytraceArgs.lenses), std::end(rtOutput.m_raytraceArgs.lenses), std::begin(compositeArgs.lenses));
+    compositeArgs.lensMask = rtOutput.m_raytraceArgs.lensMask;
+    compositeArgs.previousLensMask = rtOutput.m_raytraceArgs.previousLensMask;
+    compositeArgs.lensFeatureMask = rtOutput.m_raytraceArgs.lensFeatureMask;
     compositeArgs.enhanceAlbedo = ctx->useRayReconstruction() && rayReconstruction.enableDetailEnhancement();
-    compositeArgs.writeRayReconstructionHitDistance = ctx->useRayReconstruction() ? 1u : 0u;
+    compositeArgs.writeRayReconstructionHitDistance = !ctx->useRayReconstruction() ? 0u : rayReconstruction.skyGuides() ? 2u : 1u;
     compositeArgs.enableDlssNrVolumetricControlMask = rtOutput.m_raytraceArgs.enableDlssNrVolumetricControlMask;
 
     NrdArgs primaryDirectNrdArgs;
@@ -674,7 +762,8 @@ namespace dxvk {
     {
       ScopedGpuProfileZone(ctx, "Composition");
       ctx->setFramePassStage(RtxFramePassStage::Composition);
-      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, getCompositeShader(compositeArgs.skyProviderActive != 0, compositeArgs.debugViewIdx));
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, getCompositeShader(compositeArgs.skyProviderActive != 0, compositeArgs.debugViewIdx,
+                                                                         ctx->getCommonObjects()->metaNumos().compositeHaze()));
       ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
     }
 

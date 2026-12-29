@@ -25,6 +25,7 @@
 #include <stdio.h>
 
 #include <memory>
+#include <mutex>
 #include <string>
 
 #include "../../util/rc/util_rc.h"
@@ -234,6 +235,9 @@ namespace dxvk {
         if (outSize < blobDesc->size)
           return 0;
 
+        // The file handle is shared, so the seek and the read must not interleave with another thread's.
+        std::lock_guard<std::mutex> lock(m_readMutex);
+
         if (!openFileHandle())
           return 0;
 
@@ -245,6 +249,8 @@ namespace dxvk {
     }
 
     size_t getDataSize() {
+      std::lock_guard<std::mutex> lock(m_readMutex);
+
       if (!openFileHandle())
         return 0;
 
@@ -276,6 +282,7 @@ namespace dxvk {
   private:
     std::string m_filename;
     FILE* m_handle = nullptr;
+    std::mutex m_readMutex;
 
     uint32_t m_assetCount = 0;
     uint32_t m_blobCount = 0;

@@ -166,7 +166,8 @@ Set these in `rtx.conf`, or in the developer menu's Performance Logging section 
 | :-- | :-- | :-- |
 | `rtx.profile.detailedLogging` | Off | Every `rtx.profile.detailedLogIntervalFrames` (300) ray traced frames: `[PerfFrame]`, `[PerfGpu]` (all GPU stages with percentiles), `[PerfCpu]` and `[SceneStats]`, plus `[Spike]` breakdowns of slow frames. |
 | `rtx.profile.splitGBufferStages` | Off | Splits `GBuffer` in `[PerfGpu]` into `GBufferPrimaryRays`, `GBufferDecals`, `GBufferPSRPrepare`, `GBufferReflectionPSR` and `GBufferTransmissionPSR`. `GBuffer` then reads about 0. It costs a few timestamps on sampled frames. |
-| `rtx.profile.splitSkyStages` | Off | Adds a `[PerfGpu]` stage for every pass group of the sky provider, such as `Sky.CloudRenderNubisCubed` and `Sky.AerialPerspectiveNear`. `AtmosphereFinish` and `CloudScreen` then read about 0. It costs a few timestamps on sampled frames. |
+| `rtx.profile.splitSkyStages` | Off | Splits `AtmosphereFinish` and `CloudScreen` in `[PerfGpu]` into one stage per pass of the sky provider, such as `Sky.CloudRenderNubisCubed` and `Sky.AerialPerspectiveNear`, each without the passes inside it, plus `Sky.Other` and `Sky.ShapingBake`. The two then read about 0. It costs about two timestamps per pass on sampled frames. |
+| `rtx.profile.countIndirectMisses` | Off | Adds `indirectSkyMissesPerFrame=` to `[SceneStats]`: how many bounce ray segments reach the sky per frame. It also turns on performance mode's cache counters outside performance mode. |
 | `rtx.d3d9v2.log` | Off | `[D3D9v2]` lines every 300 frames that count what the game's draws did. See [Game behaviors](#6-game-behaviors-that-hurt). |
 
 Detailed logging takes GPU timestamps, so compare whole-frame times with it on in both runs or off in both.
@@ -370,6 +371,11 @@ testing can cost at **5.6 ms with OMMs and 8.1 ms without**.
 - The budget is `rtx.opacityMicromap.cache.maxBudgetSizeMB` (1536) and `maxVidmemSizePercentage` (15%). The
   `[VramBudget]` line shows use against budget, such as `OMM 167 MiB / 1078 MiB`.
 - OMMs are built at a throttled pace, so a new scene can take several seconds to get them. Measure after it settles.
+  `rtx.opacityMicromap.building.maxMicroTrianglesToBakeMillionPerSecond` (300) sets that pace. When `[OmmCoverage]`
+  shows `framesBudgetSpent` close to its frame count and many `pending` triangles, the pace is what holds coverage
+  back. Raising it costs GPU time only while meshes wait (watch `OmmBakeAndBuild` in `[PerfGpu]`).
+- `rtx.opacityMicromap.cache.maxItemSizeMB` (16) gives meshes whose micromap would be larger a lower subdivision
+  level, so large foliage and combined meshes bake sooner and fit the budget. The image does not change.
 - The OMM of a blended mesh holds for every vertex alpha, because a game can fade such a mesh through its vertices from
   frame to frame. So only texels whose texture is transparent are skipped, not those that vertices hide at the moment.
 - `rtx.opacityMicromap.building.force2StateOpacityMicromaps` (off) exists, and no preset sets it. We have no measurement
@@ -506,6 +512,7 @@ the developer menu, which write these hash lists.
 | `rtx.uiTextures` | All screen-space UI | It is rasterized on top, not ray traced. The first one drawn triggers the ray traced frame, so a UI texture drawn too early has side effects. |
 | `rtx.skyBoxTextures` | The sky and very distant backdrops | Treated as sky, not as far-away geometry. |
 | `rtx.particleTextures` | Blended billboard particles | Uses cheaper, more approximate rendering, which also usually looks better. |
+| `rtx.rasterParticleTextures` | Smoke, dust and steam that cost too much | Drawn over the ray traced image without any ray tracing. They light nothing and are missing from reflections. `rtx.rasterParticles.taggedParticles` does it for all particle textures ([Raster particles](../documentation/RasterParticles.md)). |
 | `rtx.decalTextures` | Decals | Blended over what is below, with an offset that avoids coplanar surfaces. |
 | `rtx.ignoreTextures` | Draws you don't want ray traced at all | The draw is skipped. It is the cheapest choice, and the object disappears from the ray traced image. |
 | `rtx.hideInstanceTextures` | Temporary hiding while you work | It is mostly a development tool, so use `rtx.ignoreTextures` in a released mod. |
@@ -592,20 +599,54 @@ minus 526 MiB free inside chunks, to release 0 MiB | dxvk allocated 1849 MiB, us
 | app buffers 44 MiB, app textures 590 MiB ..., accel 11 MiB, material textures 3 MiB, OMM 167 MiB / 1078 MiB ...
 ```
 
-**Read `demand`, not driver usage.** Demand is the process's GPU memory use minus free space inside Remix's memory
-blocks, which new allocations fill first. Driver usage overstates it, here by 526 MiB.
+**Read `demand`, not driver usage.** Demand is the process's GPU memory use minus the free space inside Remix's memory
+blocks that new allocations can fill (gaps of 1 MiB or more). Driver usage overstates it, here by 526 MiB. High
+driver usage alone never lowers quality: Remix only frees idle memory and empty blocks then, faster above `highPercent`. With
+`rtx.memory.keepOutOfView`, demand also leaves out what is only out of view, and the line says how much that is ("only
+kept").
 
 | Level | Starts at (`demand` / `budget`) | What Remix does |
 | :-- | :-- | :-- |
-| 0 | Below 90% | Drains sparse blocks, moves material textures out of them, drops mips nothing sampled for `rtx.vramBudget.idleMipFrames` and evicts micromaps unused for `rtx.vramBudget.idleMicromapFrames`. A dropped mip or micromap comes back on its next use. |
+| 0 | Below 90% | Drains sparse blocks, moves material textures out of them, drops mips nothing sampled for `rtx.vramBudget.idleMipFrames` and evicts micromaps unused for `rtx.vramBudget.idleMicromapFrames` (requests that wait for their bake stay). A dropped mip or micromap comes back on its next use. With `rtx.memory.keepOutOfView` both stay instead, and what was out of view the longest goes when driver usage minus free space reaches 90%. |
 | 1 Elevated | `rtx.vramBudget.elevatedPercent` (90) | Frees idle BLASes, scratch memory and empty blocks. OMM cache halved, replacement texture budget × 0.75. |
 | 2 High | `highPercent` (94) | OMM cache quartered, replacement texture budget × 0.5. |
 | 3 Critical | `criticalPercent` (97) | The highest level. |
 
+### `[VramBlocks]`
+
+One line after each `[VramBudget]` line, for fragmentation inside Remix's memory blocks:
+
+```text
+[VramBlocks] frame=16343 level=2 driverMiB=10917 budgetMiB=10839 driverPct=100.7 allocatedMiB=10315 usedMiB=7848
+creditedFreeMiB=1900 blocksOpened=3 blocksFreed=5 ownMade=12 ownFreed=10 ownLive=140 ownMiB=2900 other.blocks=28 ...
+app.blocks=176 app.draining=0 app.blockMiB=5152 app.freeMiB=1030 app.usableFreeMiB=900 ...
+```
+
+`blocksOpened` and `blocksFreed` count blocks since the last line, and `own*` count allocations with memory of their own
+(scene content from `rtx.vramBudget.ownMemoryMinSizeMB`, 4 MiB). Per block kind (`other`, `accel`, `OMM`, `app`,
+`geometry`), `freeMiB` is all free space and `usableFreeMiB` the part in gaps of 1 MiB or more, which `creditedFreeMiB`
+sums. A `freeMiB` that keeps rising while `blocksOpened` stays above `blocksFreed` is fragmentation, not content.
+
 At levels 1 and above, your textures drop mips and your micromaps get evicted, so a mod at level 1 or above loses
 quality or speed. Lower your texture sizes first. `app textures` is the game's own, and `material textures` holds streamed material textures such as your replacements.
 
-`[OmmCache]` follows `[OmmChurn]` and says what fills the micromap budget: items by state and triangle count, reserved MiB against the buffers alive, the largest item, and how many items nothing used for 600 frames. A budget far above the buffers alive means big meshes are still baking, since a bake reserves the array and the micromap at once.
+`[OmmCache]` follows `[OmmChurn]` and says what fills the micromap budget: items by state and triangle count, reserved MiB against the buffers alive, the largest item, and how many items nothing used for 600 frames. A budget far above the buffers alive means big meshes are still baking, since a bake reserves the array and the micromap at once. `requests waiting without memory` counts the queued requests whose bake has not started, how many have waited 600 frames or more, and the longest wait.
+
+In `[OmmChurn]`, `requestsDropped` counts requests that ended before their micromap was built, mostly because the instance they were baked from is gone. In a game whose draws come and go with the camera this number is high. `lostRerequests` counts the instances that asked again, and its `dropped while queued` part those that shared a dropped request. `bakesRestarted` counts unfinished bakes that gave their memory back and stayed in the queue.
+
+`[OmmCoverage]` follows `[OmmCache]` and says how many alpha-tested triangles in the scene trace with a micromap, and why the others do not:
+
+- `alphaTris` and `covered` are the triangles of every instance with an alpha test, and the part whose micromap is built. Instanced geometry counts once per instance.
+- `tris/instances by stage` splits them by where their micromap is:
+  - `ready` is built and bound, and `readyNotBound` is built but not bound by a BLAS yet.
+  - `building` and `baking` are in work. A bake is spread over frames.
+  - `queued` waits for bake budget. `waitTexels` waits for its texel footprints, which only frames that draw the instance compute. `parked` is partly baked and has no instance at the moment.
+  - `filtered` has not passed the request filter yet (`buildRequests.minNumRequests`, `minNumFramesRequested`), and `notRequested` has no request yet.
+  - `blacklisted` failed or was rejected, and is not tried again.
+  - `notUser` is excluded, with the reason in `notUser tris`. Examples are `animated` for sprite-sheet animation while `buildRequests.enableAnimatedInstances` is off, `scrolling` for a texture that scrolls, and `sways` for geometry that follows the wind (`rtx.windDeform`).
+- `pending tris by mesh size` says whether the waiting triangles belong to small or large meshes.
+- `new meshes per level` gives the subdivision levels picked since the last line. `loweredForSize` counts the meshes `cache.maxItemSizeMB` lowered, and `heldAtTapFloor` those it stopped lowering because the mesh would have been rejected.
+- `bake:` gives the meshes and triangles baked since the last line, the share of the bake budget spent, how many frames spent all of it, and the share that went to the request that had waited longest. The queue is ordered by mesh size, and that share keeps new small meshes from holding a large one back.
 
 ### `[VramGrowth]`
 

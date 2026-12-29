@@ -76,10 +76,12 @@ namespace pnext::detail {
     remixapi_MaterialInfo,
     remixapi_MaterialInfoPortalEXT,
     remixapi_MaterialInfoTranslucentEXT,
+    remixapi_MaterialInfoTranslucentAnimatedNormalEXT,
     remixapi_MaterialInfoOpaqueEXT,
     remixapi_MaterialInfoOpaqueSubsurfaceEXT,
     remixapi_MaterialInfoOpaqueSpecGlossEXT,
     remixapi_MaterialInfoOpaqueAlbedoTintEXT,
+    remixapi_MaterialInfoTerrainLayersEXT,
     remixapi_MaterialInfoTextureTransformEXT,
     remixapi_MaterialInfoSpriteSheetEXT,
     remixapi_MaterialInfoOpaqueDetailLayersEXT,
@@ -110,6 +112,7 @@ namespace pnext::detail {
     remixapi_CameraInfo,
     remixapi_CameraInfoParameterizedEXT,
     remixapi_CameraInfoFrameEventsEXT,
+    remixapi_CameraInfoLensEXT,
     remixapi_CameraMediumInfo,
     remixapi_TextureInfo,
     remixapi_MeshDescInfo,
@@ -120,10 +123,12 @@ namespace pnext::detail {
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfo                   > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoPortalEXT          > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_PORTAL_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoTranslucentEXT     > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_EXT;
+  template<> inline constexpr auto ToEnum< remixapi_MaterialInfoTranslucentAnimatedNormalEXT > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TRANSLUCENT_ANIMATED_NORMAL_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoOpaqueEXT          > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoOpaqueSubsurfaceEXT> = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SUBSURFACE_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoOpaqueSpecGlossEXT > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_SPEC_GLOSS_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoOpaqueAlbedoTintEXT> = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_ALBEDO_TINT_EXT;
+  template<> inline constexpr auto ToEnum< remixapi_MaterialInfoTerrainLayersEXT  > = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoTextureTransformEXT> = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TEXTURE_TRANSFORM_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoSpriteSheetEXT> = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_SPRITE_SHEET_EXT;
   template<> inline constexpr auto ToEnum< remixapi_MaterialInfoOpaqueDetailLayersEXT> = REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_OPAQUE_DETAIL_LAYERS_EXT;
@@ -153,6 +158,7 @@ namespace pnext::detail {
   template<> inline constexpr auto ToEnum< remixapi_CameraInfo                     > = REMIXAPI_STRUCT_TYPE_CAMERA_INFO;
   template<> inline constexpr auto ToEnum< remixapi_CameraInfoParameterizedEXT     > = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_PARAMETERIZED_EXT;
   template<> inline constexpr auto ToEnum< remixapi_CameraInfoFrameEventsEXT       > = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT;
+  template<> inline constexpr auto ToEnum< remixapi_CameraInfoLensEXT              > = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT;
   template<> inline constexpr auto ToEnum< remixapi_CameraMediumInfo               > = REMIXAPI_STRUCT_TYPE_CAMERA_MEDIUM_INFO;
   template<> inline constexpr auto ToEnum< remixapi_TextureInfo                    > = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO;
   template<> inline constexpr auto ToEnum< remixapi_MeshDescInfo                   > = REMIXAPI_STRUCT_TYPE_MESH_DESC_INFO;
@@ -162,10 +168,12 @@ namespace pnext::detail {
   template< typename T > struct Root                                         { using Type = T; /* by default, a root is self */ };
   template<>           struct Root< remixapi_MaterialInfoPortalEXT          >{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoTranslucentEXT     >{ using Type = remixapi_MaterialInfo;              };
+  template<>           struct Root< remixapi_MaterialInfoTranslucentAnimatedNormalEXT >{ using Type = remixapi_MaterialInfo;    };
   template<>           struct Root< remixapi_MaterialInfoOpaqueEXT          >{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoOpaqueSubsurfaceEXT>{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoOpaqueSpecGlossEXT >{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoOpaqueAlbedoTintEXT>{ using Type = remixapi_MaterialInfo;              };
+  template<>           struct Root< remixapi_MaterialInfoTerrainLayersEXT  >{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoTextureTransformEXT>{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoSpriteSheetEXT>{ using Type = remixapi_MaterialInfo;              };
   template<>           struct Root< remixapi_MaterialInfoOpaqueDetailLayersEXT>{ using Type = remixapi_MaterialInfo;            };
@@ -192,5 +200,6 @@ namespace pnext::detail {
   template<>           struct Root< remixapi_InstanceInfoBonePaletteEXT     >{ using Type = remixapi_InstanceInfo;              };
   template<>           struct Root< remixapi_CameraInfoParameterizedEXT     >{ using Type = remixapi_CameraInfo;                };
   template<>           struct Root< remixapi_CameraInfoFrameEventsEXT       >{ using Type = remixapi_CameraInfo;                };
+  template<>           struct Root< remixapi_CameraInfoLensEXT              >{ using Type = remixapi_CameraInfo;                };
   // clang-format on
 }

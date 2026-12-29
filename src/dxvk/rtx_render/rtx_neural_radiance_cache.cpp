@@ -20,6 +20,9 @@
 * DEALINGS IN THE SOFTWARE.
 */
 
+#include <algorithm>
+#include <cmath>
+
 #include "rtx_pre_exposure.h"
 #include "rtx_neural_radiance_cache.h"
 #include "dxvk_device.h"
@@ -700,9 +703,20 @@ namespace dxvk {
         m_initSceneBounds = true;
       }
 
+      // The bounds are in cache space (rtx_render_origin.h), so they hold when the render origin moves.
+      const SceneManager& sceneManager = ctx->getCommonObjects()->getSceneManager();
+      const Vector3 cameraPos = sceneManager.getCamera().getCachePosition();
+      if (sceneManager.renderOrigin().renderToCacheOffset() != Vector3d(0.0)) {
+        // A host that moves its origin has a large world, and the camera would leave the bounds for good.
+        const Vector3 fromCenter = cameraPos - (m_sceneBoundsMin + m_sceneBoundsMax) * 0.5f;
+        const float limit = (m_sceneBoundsMax.x - m_sceneBoundsMin.x) * 0.25f;
+        if (std::max({ std::abs(fromCenter.x), std::abs(fromCenter.y), std::abs(fromCenter.z) }) > limit) {
+          m_initSceneBounds = true;
+        }
+      }
+
       // Note: this is set around initial camera for now, REMIX-3186 will generalize this 
       if (m_initSceneBounds) {
-        const Vector3 cameraPos = ctx->getCommonObjects()->getSceneManager().getCamera().getPosition();
         AxisAlignedBoundingBox sceneAabb;
 
         // Note, the maximum span is doubled, i.e. added around the camera 
@@ -761,7 +775,12 @@ namespace dxvk {
       // Allocate query path data only when include direct lighting option is disabled. 
       // In this case queryPathData resolved in gbuffer is needed in indirect pass (i.e. direct lighting is resolved).
       // Note: this is done here since indirect lighting option can change after createDownscaledResource() was called
-      if (!NrcOptions::includeDirectLighting() && m_queryPathData0.image == nullptr) {
+      // It is also recreated when its size is not the render resolution.
+      const bool hasStaleQueryPathData0 = m_queryPathData0.image != nullptr
+        && (m_queryPathData0.image->info().extent.width != downscaledExtent.width
+            || m_queryPathData0.image->info().extent.height != downscaledExtent.height);
+
+      if (!NrcOptions::includeDirectLighting() && (m_queryPathData0.image == nullptr || hasStaleQueryPathData0)) {
         m_queryPathData0 = Resources::createImageResource(ctx, "NRC Query Path Data 0", downscaledExtent, VK_FORMAT_R32G32_UINT);
       } else if (NrcOptions::includeDirectLighting() && m_queryPathData0.image != nullptr) {
         m_queryPathData0.reset();
@@ -884,6 +903,13 @@ namespace dxvk {
     Resources::RaytracingOutput& rtOutput = ctx->getCommonObjects()->getResources().getRaytracingOutput();
 
     m_queryPathData1 = Resources::AliasedResource(rtOutput.m_compositeOutput, ctx, downscaledExtent, VK_FORMAT_R16G16B16A16_UINT, "NRC Query Path Data 1");
+  }
+
+  void NeuralRadianceCache::createTargetResource(
+    Rc<DxvkContext>& ctx,
+    const VkExtent3D& targetExtent) {
+
+    Resources::RaytracingOutput& rtOutput = ctx->getCommonObjects()->getResources().getRaytracingOutput();
 
     // Explicit constant to make it clear where cross format aliasing occurs
     const bool allowCompatibleFormatAliasing = true;
@@ -898,7 +924,11 @@ namespace dxvk {
 
     m_trainingQueryReservoir.reset();
 
+    m_queryPathData0.reset();
     m_queryPathData1.reset();
+  }
+
+  void NeuralRadianceCache::releaseTargetResource() {
     m_trainingPathData1.reset();
   }
 

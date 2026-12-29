@@ -28,6 +28,15 @@
 // Lit as a small white diffuse body (snow): the cache's irradiance / pi. Without it, as a scattering medium (rain,
 // dust): the cache's phase-function radiance.
 #define RASTER_PARTICLES_FLAG_DIFFUSE_LIGHT (1 << 4)
+// A snow flake: a clump with a shape of its own that turns as it falls, instead of a round sprite.
+#define RASTER_PARTICLES_FLAG_FLAKE (1 << 5)
+// A camera volume whose particles never end: one that leaves it comes in again on the other side. Its count is misc.z, its
+// particles swirl (swirl), and with RASTER_PARTICLES_FLAG_SHELTER they are hidden while something covers them.
+#define RASTER_PARTICLES_FLAG_WRAP (1 << 6)
+// Drawn with the game's own picture (RASTER_PARTICLES_BINDING_PICTURE), misc.w: its columns, and its rows << 8.
+#define RASTER_PARTICLES_FLAG_PICTURE (1 << 7)
+// The sampler already linearizes that picture.
+#define RASTER_PARTICLES_FLAG_PICTURE_LINEAR (1 << 8)
 
 // Slots after the per-emitter counts (indexed by counter slot) in the counter buffer.
 #define RASTER_PARTICLES_COUNTER_DROPPED (RASTER_PARTICLES_MAX_EMITTERS + 0)
@@ -60,13 +69,17 @@ struct RasterParticleEmitterGpu {
   vec4 size;
   vec4 colorStart;
   vec4 colorEnd;
-  // rgb: emitted radiance, pre-exposed; w: unused.
+  // rgb: emitted radiance, pre-exposed; w: how far the sizes of wrapped particles lie apart (wrappedSizeScale).
   vec4 emission;
   // x: 1 when the emitter restarts this frame (its live particles are dropped), y: prewarm seconds for its spawns,
-  // z: share of the frame behind the particle it shows as refracted light (water drops), w: unused.
+  // z: share of the frame behind the particle it shows as refracted light (water drops),
+  // w: the distance over which a wrapped particle fades out at the volume's faces.
   vec4 state;
-  // seed, counter slot (kept for the emitter's life), unused, unused
+  // seed, counter slot (kept for the emitter's life), count of a wrapped volume, columns and rows of the picture
   uvec4 misc;
+  // The ellipses wrapped particles go round, each in an upright plane of its own: smallest and largest radius, the angle they
+  // have gone so far, height over width.
+  vec4 swirl;
 };
 
 struct RasterParticleArgs {
@@ -86,7 +99,7 @@ struct RasterParticleArgs {
   vec4 ambient;
   // output width, height, render width, height
   uvec4 resolution;
-  // debug view, hide at view model pixels, 1 while the host overrides the sky (no air composite), unused
+  // debug view, hide at view model pixels, 1 while the host overrides the sky (no air composite), rtx.rasterParticles.rainSeesFog
   uvec4 flags;
   // x: 1 when the sky provider's air and fog apply (documentation/RasterParticles.md, Media), y: 1 / its radiance
   // scale (its radiance to this frame's pre-exposed radiance), z: 1 while the camera is inside a medium, w: world
@@ -104,11 +117,18 @@ struct RasterParticle {
   vec4 positionAge;
   // xyz: velocity; w: lifetime in seconds.
   vec4 velocityLifetime;
-  // size scale, path length left before the scene, seed (an integer below 2^24), palette row (0..1)
+  // size scale, path length left before the scene (how much of it shows, 0..1, for a wrapped particle), seed (an integer
+  // below 2^24), palette row (0..1)
   vec4 data;
-  // x: radiance rg as halves, y: radiance b as a half, z: share of the sky behind it that is open (float), w: unused.
+  // x: radiance rg as halves, y: radiance b as a half, z: share of the sky behind it that is open (float),
+  // w: RASTER_PARTICLES_OPEN_* of a wrapped particle.
   uvec4 light;
 };
+
+// Nothing covers a wrapped particle against its fall direction, or straight up.
+#define RASTER_PARTICLES_OPEN_PATH (1 << 0)
+#define RASTER_PARTICLES_OPEN_ABOVE (1 << 1)
+#define RASTER_PARTICLES_OPEN_ALL (RASTER_PARTICLES_OPEN_PATH | RASTER_PARTICLES_OPEN_ABOVE)
 
 // Host particle batches (remixapi_DrawParticleBatch, documentation/RasterParticles.md, Host particle batches).
 // The batch flags are remixapi_ParticleBatchInfo's.
@@ -119,7 +139,14 @@ struct RasterParticle {
 // Set by the runtime when the sampler already linearizes the texture (an sRGB format, rtx.linearizeSrgbTextures).
 #define RASTER_HOST_PARTICLES_FLAG_TEXTURE_LINEAR 0x20000u
 
-// A host quad corner in world space. 32 bytes.
+// The flags below are for draws of the game's own particles (RasterTaggedParticleDrawArgs).
+// The coverage is one minus the draw's alpha.
+#define RASTER_HOST_PARTICLES_FLAG_INVERT_ALPHA 0x40000u
+// The coverage is 1 whatever the draw's alpha.
+#define RASTER_HOST_PARTICLES_FLAG_IGNORE_ALPHA 0x80000u
+#define RASTER_HOST_PARTICLES_FLAG_CLIP_PLANE 0x100000u
+
+// A host quad corner, or a triangle corner of a game draw, in world space. 32 bytes.
 struct RasterHostParticleVertex {
   // xyz: world position; w: unused.
   vec4 position;
@@ -145,7 +172,7 @@ struct RasterHostParticleArgs {
   vec4 media;
   // output width, height, render width, height
   uvec4 resolution;
-  // vertices, debug view, hide at view model pixels, unused
+  // vertices, debug view, hide at view model pixels, rtx.rasterParticles.hostPictureBlend
   uvec4 counts;
   // x: this frame's pre-exposure, yz: the camera jitter in render pixels (rasterParticleRenderCoordinate), w: unused.
   vec4 exposure;
@@ -159,6 +186,63 @@ struct RasterHostParticleDrawArgs {
   float softScale;
   uint unused;
 };
+
+// Per draw of the game's own particles (documentation/RasterParticles.md, Particles a game draws): push constants. It
+// begins as RasterHostParticleDrawArgs does.
+struct RasterTaggedParticleDrawArgs {
+  uint firstVertex;
+  uint flags;
+  // The soft fade distance as a share of the particle's distance (rtx.particleSoftnessFactor, limited by
+  // rtx.particleSoftnessMaxMeters), or 0.
+  float softness;
+  // The texture factor, as D3D9 packs it.
+  uint tFactor;
+  // World space. Points with a negative distance are cut off.
+  vec4 clipPlane;
+  // The texture stage's operations, packed as LegacyTextureOps::textureFlags.
+  uint textureOps;
+  // AlphaTestType in bits 0-7, the reference value (0..255) in bits 8-15.
+  uint alphaTest;
+  uint unused0;
+  uint unused1;
+};
+
+#define RASTER_TAGGED_PARTICLES_STRIP (1 << 0)
+#define RASTER_TAGGED_PARTICLES_FAN (1 << 1)
+#define RASTER_TAGGED_PARTICLES_INDEX16 (1 << 2)
+#define RASTER_TAGGED_PARTICLES_INDEX32 (1 << 3)
+#define RASTER_TAGGED_PARTICLES_COLOR (1 << 4)
+#define RASTER_TAGGED_PARTICLES_HALF_TEXCOORD (1 << 5)
+
+// raster_particles_tagged_gather.comp.slang, per game draw: push constants. Offsets and strides are in dwords. 128 bytes.
+struct RasterTaggedParticleGatherArgs {
+  // Rows.
+  vec4 objectToWorld[3];
+  // The first two rows. The third and fourth texture coordinate components are 1, as in the path tracer.
+  vec4 textureTransform[2];
+  uint positionOffset;
+  uint positionStride;
+  uint texcoordOffset;
+  uint texcoordStride;
+  uint colorOffset;
+  uint colorStride;
+  // In indices.
+  uint indexOffset;
+  // RASTER_TAGGED_PARTICLES_*
+  uint flags;
+  // The corners written: three per triangle.
+  uint cornerCount;
+  // The vertices of the draw. Triangles with an index past them are dropped.
+  uint vertexCount;
+  // The draw's index in the batch table.
+  uint batch;
+  // cornerCount rounded up to the output's alignment. The corners past cornerCount are written as empty ones.
+  uint outputCount;
+};
+
+// The output slice of each game draw starts at a multiple of this many vertices (256 bytes, the most Vulkan asks for a
+// storage buffer's offset), so the draws write separate slices and need no barriers between them.
+#define RASTER_TAGGED_PARTICLES_VERTEX_ALIGNMENT 8
 
 // The light of a host quad corner, two uvec4 of halves. The first: x: sky light rg, y: sky light b and in-scatter r,
 // z: in-scatter gb, w: the transmittance to the camera (packHostTransmittance). The second: x: emission rg,
@@ -182,6 +266,14 @@ struct RasterHostParticleDrawArgs {
 #define RASTER_PARTICLES_BINDING_HOST_LIGHT 54
 #define RASTER_PARTICLES_BINDING_HOST_TEXTURE 55
 #define RASTER_PARTICLES_BINDING_PRIMARY_SURFACE_FLAGS 56
+#define RASTER_PARTICLES_BINDING_GATHER_POSITIONS 57
+#define RASTER_PARTICLES_BINDING_GATHER_TEXCOORDS 58
+#define RASTER_PARTICLES_BINDING_GATHER_COLORS 59
+#define RASTER_PARTICLES_BINDING_GATHER_INDICES 60
+#define RASTER_PARTICLES_BINDING_GATHER_OUTPUT 61
+#define RASTER_PARTICLES_BINDING_PICTURE 62
+#define RASTER_PARTICLES_BINDING_HOST_LAYER 63
+#define RASTER_PARTICLES_BINDING_HOST_OUTPUT 64
 
 #define RASTER_PARTICLES_MIN_BINDING RASTER_PARTICLES_BINDING_ARGS
 

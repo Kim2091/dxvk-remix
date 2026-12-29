@@ -115,14 +115,15 @@ void sharcDebugVertex(PathState pathState, SurfaceInteraction surfaceInteraction
   case DEBUG_VIEW_SHARC_GRID_CELLS:
   case DEBUG_VIEW_SHARC_CELL_AGE:
   {
-    SharcParameters p = makeSharcParametersAt(pathState.portalSpace, surfaceInteraction.position);
+    const vec3 cachePosition = renderToCachePosition(surfaceInteraction.position);
+    SharcParameters p = makeSharcParametersAt(pathState.portalSpace, cachePosition);
     if (cb.debugView == DEBUG_VIEW_SHARC_GRID_CELLS)
     {
-      storeInDebugView(pixel, HashGridDebugColoredHash(surfaceInteraction.position, surfaceInteraction.geometryNormal, p.hashGridParameters));
+      storeInDebugView(pixel, HashGridDebugColoredHash(cachePosition, surfaceInteraction.geometryNormal, p.hashGridParameters));
     }
     else
     {
-      const HashGridKey key = HashGridComputeSpatialHash(surfaceInteraction.position, surfaceInteraction.geometryNormal, p.hashGridParameters);
+      const HashGridKey key = HashGridComputeSpatialHash(cachePosition, surfaceInteraction.geometryNormal, p.hashGridParameters);
       HashGridIndex index;
       uint bucketOffset;
       if (HashGridFind(p.hashGridData, key, HashGridGetBaseSlot(key, p.hashGridData.capacity), HASH_GRID_HASH_MAP_BUCKET_SIZE, index, bucketOffset))
@@ -202,7 +203,8 @@ void sharcCountFirstMiss(SharcParameters sharcParameters, HashGridKey key, bool 
 
 #if ENABLE_SHARC && SHARC_QUERY
 // Looks a surface up in the cache. Returns true when a cell answers for it, with the cell's radiance at the frame's
-// exposure. farEnough and footprintOk tell which of the two tests before the lookup passed.
+// exposure. sharcParameters belong to the surface's cache position. farEnough and footprintOk tell which of the two tests
+// before the lookup passed.
 bool sharcLookUpVertex(
   PathState pathState,
   SurfaceInteraction surfaceInteraction,
@@ -210,7 +212,7 @@ bool sharcLookUpVertex(
   out HashGridKey key, out bool farEnough, out bool footprintOk, out vec3 cachedRadiance)
 {
   SharcHitData sharcHit = (SharcHitData)0;
-  sharcHit.positionWorld = surfaceInteraction.position;
+  sharcHit.positionWorld = renderToCachePosition(surfaceInteraction.position);
   sharcHit.normalWorld = surfaceInteraction.geometryNormal;
 
   float voxelSize;
@@ -218,7 +220,7 @@ bool sharcLookUpVertex(
   cachedRadiance = vec3(0.0f);
   // The voxel diagonal: a vertex closer than this to the previous one may share its cell.
   const float sharcTooCloseDistance = 1.732051f * voxelSize;
-  farEnough = pathState.segmentHitDistance > sharcTooCloseDistance;
+  farEnough = pathState.sharcSegmentDistance > sharcTooCloseDistance;
   // The footprint gate only ever refuses a specular arrival and does not replace the distance
   // guard above. Above roughly 0.7 perceptual launching roughness the lobe has spread past the
   // voxel before the segment clears the voxel diagonal, so both tests are kept.
@@ -245,7 +247,7 @@ bool sharcTryFirstHit(PathState pathState, SurfaceInteraction surfaceInteraction
   HashGridKey key;
   bool farEnough;
   bool footprintOk;
-  return sharcLookUpVertex(pathState, surfaceInteraction, makeSharcParametersAt(pathState.portalSpace, surfaceInteraction.position),
+  return sharcLookUpVertex(pathState, surfaceInteraction, makeSharcParametersAt(pathState.portalSpace, renderToCachePosition(surfaceInteraction.position)),
     key, farEnough, footprintOk, cachedRadiance);
 }
 
@@ -387,7 +389,7 @@ void sharcOnPathStart(inout PathState pathState, uvec2 pixel, GeometryFlags geom
   }
 
   SharcHitData sharcHit = (SharcHitData)0;
-  sharcHit.positionWorld = primary.position;
+  sharcHit.positionWorld = renderToCachePosition(primary.position);
   sharcHit.normalWorld = primary.geometryNormal;
   // The weight of the segment leaving the primary is the launch throughput the direct pass stored,
   // which is BSDF times cosine over the lobe and direction pdfs, with any POM attenuation.
@@ -554,11 +556,12 @@ bool sharcOnResolvedVertex(
   // from portal space safe and lets portal-only geometry be cached at all.
   if (sharcEligible)
   {
-    SharcParameters sharcParameters = makeSharcParametersAt(pathState.portalSpace, surfaceInteraction.position);
+    const vec3 cachePosition = renderToCachePosition(surfaceInteraction.position);
+    SharcParameters sharcParameters = makeSharcParametersAt(pathState.portalSpace, cachePosition);
 
 #if SHARC_UPDATE
     SharcHitData sharcHit = (SharcHitData)0;
-    sharcHit.positionWorld = surfaceInteraction.position;
+    sharcHit.positionWorld = cachePosition;
     sharcHit.normalWorld = surfaceInteraction.geometryNormal;
 
     if (sharcTryResample(pathState, sharcParameters, sharcHit))

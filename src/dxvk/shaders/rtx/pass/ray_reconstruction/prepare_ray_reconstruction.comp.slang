@@ -280,10 +280,23 @@ void preprocessInputsForRR(uint2 pixelCoordinate)
       primaryAlbedo = vec4(0.f, 0.f, 0.f, 1.f);
     }
 
+    // rtx.rayreconstruction.albedoGuideFloor: a black surface, not the sky (its cone radius is 0).
+    if (PrimaryConeRadius[pixelCoordinate] != 0.0f)
+    {
+      primaryAlbedo.rgb = max(primaryAlbedo.rgb, vec3(cb.albedoGuideFloor));
+    }
+
     // The guides are fp16, so they are clamped to the [0, 1] range a UNORM target would store.
     PrimaryAlbedo[pixelCoordinate] = saturate(primaryAlbedo);
 
     PrimarySpecularAlbedo[pixelCoordinate] = saturate(primarySpecularAlbedo);
+  }
+
+  // The guide values NVIDIA recommends for sky (DLSS-RR Integration Guide 3.4). The cone radius is 0 only where the
+  // primary path met no surface (writeMissToGBuffer). Its roughness is 0 already, its specular albedo black.
+  if (cb.skyGuides && PrimaryConeRadius[pixelCoordinate] == 0.0f)
+  {
+    PrimaryAlbedo[pixelCoordinate] = vec4(0.5f, 0.5f, 0.5f, 1.0f);
   }
 
   blurDisocclusionMask(pixelCoordinate);
