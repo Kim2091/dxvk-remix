@@ -589,7 +589,7 @@ namespace dxvk {
       RTX_OPTION("rtx.worldSpaceCapture", bool, skipRepeatPasses, false,
                  "Ray traces only the first pass of a mesh when a game draws it several times per frame. A world-space captured draw "
                  "that writes no depth or tests depth with less-equal or equal, blended or not, and draws a mesh range already ray "
-                 "traced this frame at the same placement and with the same first bones stays a raster draw. "
+                 "traced this frame at the same placement and with the same first bone stays a raster draw. "
                  "Enable for games that shade each mesh in more than one opaque pass, which otherwise gives duplicate, flickering geometry. "
                  "With auto-detection, normal-only lighting passes are separated from a matching later diffuse multiply pass, "
                  "which supplies the opaque ray-traced material. Additive normal-lighting duplicates are suppressed.");
@@ -3913,7 +3913,7 @@ namespace dxvk {
       // The matrix is fitted to the frame's camera (resolveRelativeClip), not divided by the draw's own.
       bool relative = false;
       DxsoCtab::Constant matrix;
-      // The registers of the first bones, as the repeat pass rule reads them. A count of 0 means none.
+      // The registers of the first bone, or of the first entries of another array, as the repeat pass rule reads them. A count of 0 means none.
       uint32_t boneFirst = 0;
       uint32_t boneCount = 0;
     };

@@ -43,6 +43,16 @@ namespace dxvk {
     uint32_t m_wait = 0;
   };
 
+  // How many registers of a vertex shader's constant array tell the instances of one model apart in every pass.
+  // Of a bone palette that is the first bone. A part that hangs on one bone fills no more than its three registers, and the
+  // rest still holds what an earlier draw left there, which differs from pass to pass.
+  // Of any other array it is the first 12 registers.
+  inline uint32_t instanceKeyRegisters(bool bones, uint32_t firstRegister, uint32_t registerCount, uint32_t registerLimit) {
+    constexpr uint32_t kFirstBone = 3;
+    constexpr uint32_t kFirstEntries = 12;
+    return firstRegister < registerLimit ? std::min({ registerCount, bones ? kFirstBone : kFirstEntries, registerLimit - firstRegister }) : 0u;
+  }
+
   enum class ShaderPassBlend { Opaque, Additive, Modulate, Other };
   enum class ShaderPassAction { Keep, LightingOnly, DiffuseMaterial };
 

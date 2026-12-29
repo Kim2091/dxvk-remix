@@ -30,6 +30,10 @@ Entry format:
 
 ## 2026-12-29
 
+### Armour parts on a single bone no longer vanish indoors
+A game that draws light first and textures later needs each pass matched to its wearer. The match read the first four bones, but a part that hangs on one bone, such as a chest plate, leaves the others as an earlier draw set them. Its passes then no longer matched, and the part flickered or was missing. The match now reads the first bone alone.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### Skin stays its own colour under a second lamp
 A game can draw a surface's light first, tinted by a small helper texture, and multiply the surface's own texture over it in a later pass. With `rtx.worldSpaceCapture.skipRepeatPasses` the first pass was taken for the whole surface, so people's skin turned nearly black as soon as a lamp such as the player's own light reached them. A first pass that reads a texture only for its alpha now counts as light when that same texture is multiplied over it.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

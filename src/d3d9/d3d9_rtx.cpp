@@ -229,10 +229,10 @@ namespace dxvk {
       return shaderCamerasNear(worldToView, referenceWorldToView, 1.f, 0.99f);
     }
 
-    // The registers of a skinned model's first bones, which tell its instances apart.
-    uint32_t boneKeyRegisters(const DxsoCtab::Constant& bones) {
-      constexpr uint32_t kBoneRegisters = 12;
-      return std::min({ uint32_t(bones.registerCount), kBoneRegisters, uint32_t(caps::MaxFloatConstantsVS) - uint32_t(bones.registerIndex) });
+    // The registers of the array that tell the instances of one model apart. See instanceKeyRegisters.
+    uint32_t arrayKeyRegisters(const DxsoCtab::Constant& array, const DxsoCtab::Constant* pBones) {
+      const bool bones = pBones != nullptr && pBones->registerIndex == array.registerIndex;
+      return instanceKeyRegisters(bones, array.registerIndex, array.registerCount, caps::MaxFloatConstantsVS);
     }
 
     // Reads a matrix constant as D3D9 stores fixed-function transforms: one register per row.
@@ -7142,10 +7142,10 @@ namespace dxvk {
       : reinterpret_cast<uint64_t>(vertexContext[0].pVBO);
     const uint64_t sourceVersion = indexContext.ibo != nullptr
       ? indexContext.ibo->remixContentVersion : vertexContext[0].pVBO->remixContentVersion;
-    // Copies of one skinned model share their index range and often their placement. Their first bones tell them apart.
+    // Copies of one skinned model share their index range and often their placement. Their first bone tells them apart.
     const DxsoCtab::Constant* pBones = vertexPlan().pBones;
     const uint64_t bones = pBones != nullptr
-      ? XXH3_64bits(&d3d9State().vsConsts.fConsts[pBones->registerIndex], boneKeyRegisters(*pBones) * sizeof(Vector4)) : 0;
+      ? XXH3_64bits(&d3d9State().vsConsts.fConsts[pBones->registerIndex], arrayKeyRegisters(*pBones, pBones) * sizeof(Vector4)) : 0;
     const uint64_t parts[] = { source, sourceVersion,
       uint64_t(indexContext.indexType), uint64_t(int64_t(drawContext.BaseVertexIndex)), drawContext.StartIndex,
       drawContext.PrimitiveCount, uint64_t(drawContext.PrimitiveType), place, bones };
@@ -7669,10 +7669,10 @@ namespace dxvk {
     // another placement or with other bones are separate meshes and are all kept.
     if (m_worldSpaceDraw.active && WorldSpaceCapture::skipRepeatPasses()) {
       // Instances of one skinned model share a mesh range and differ only in their bones, which a shader keeps in its
-      // largest constant array. Its first bones tell the instances apart and match across the passes of one instance.
+      // largest constant array. Its first bone tells the instances apart and matches across the passes of one instance.
       XXH64_hash_t boneKey = kEmptyHash;
       if (const DxsoCtab::Constant* pBones = vertexPlan().pLargestArray; pBones != nullptr && pBones->registerIndex < caps::MaxFloatConstantsVS) {
-        boneKey = XXH3_64bits(&d3d9State().vsConsts.fConsts[pBones->registerIndex], boneKeyRegisters(*pBones) * sizeof(Vector4));
+        boneKey = XXH3_64bits(&d3d9State().vsConsts.fConsts[pBones->registerIndex], arrayKeyRegisters(*pBones, vertexPlan().pBones) * sizeof(Vector4));
       }
       const XXH64_hash_t rangeKey = meshRangeKey(vertexContext, drawContext);
       const uint64_t meshParts[2] = { rangeKey, boneKey };
@@ -16840,7 +16840,7 @@ namespace dxvk {
     entry.matrix = *pMatrix;
     if (const DxsoCtab::Constant* pBones = plan.pLargestArray; pBones != nullptr && pBones->registerIndex < caps::MaxFloatConstantsVS) {
       entry.boneFirst = pBones->registerIndex;
-      entry.boneCount = boneKeyRegisters(*pBones);
+      entry.boneCount = arrayKeyRegisters(*pBones, plan.pBones);
     }
     return entry;
   }

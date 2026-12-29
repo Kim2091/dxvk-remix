@@ -44,6 +44,12 @@ int main() {
     other.vertexBuffer = 0;
     require(other.key() == 0, "Unversioned vertex data established a reusable mesh identity.");
 
+    // A part on one bone fills three registers of the palette. The fourth holds what the draw before it left.
+    require(instanceKeyRegisters(true, 44, 54, 256) == 3, "Registers past a part's only bone tell its passes apart.");
+    require(instanceKeyRegisters(false, 44, 54, 256) == 12, "A table of places is told apart by its first bone alone.");
+    require(instanceKeyRegisters(true, 254, 54, 256) == 2 && instanceKeyRegisters(true, 256, 54, 256) == 0,
+            "The registers that tell instances apart reach past the constants.");
+
     ShaderMaterialPasses surface;
     require(surface.observe(true, false, ShaderPassBlend::Opaque, true, true) == ShaderPassAction::LightingOnly,
             "A normal-only depth pass became a grey base material.");
