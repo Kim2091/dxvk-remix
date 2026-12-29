@@ -25,6 +25,7 @@
 #include "rtx_options.h"
 #include "rtx_common_object.h"
 #include "rtx_dlfg.h"
+#include "rtx_hudless_color.h"
 
 #include "../dxvk_include.h"
 #include "../dxvk_queue.h"
@@ -97,7 +98,7 @@ namespace dxvk {
 
     // CS thread. Copies the Remix output into this frame's HUD-less image in the back buffer format.
     // Returns null when the HUD is interpolated with the scene.
-    Rc<DxvkImage> copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source);
+    Rc<DxvkImageView> copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source);
 
     Stats getStats() const;
 
@@ -165,14 +166,7 @@ namespace dxvk {
     Stats m_stats;
     Stats m_statsAtLastLog;
 
-    // Copies of the HUD-less image, one per frame in flight. The CS thread writes them and the proxy reads them.
-    // The presenter sets the format and size, and VK_FORMAT_UNDEFINED means no copy.
-    static constexpr uint32_t kHudLessRingSize = kDLFGMaxGPUFramesInFlight + 1;
-    std::mutex m_hudLessMutex;
-    std::array<Rc<DxvkImage>, kHudLessRingSize> m_hudLessRing;
-    uint32_t m_hudLessIndex = 0;
-    VkFormat m_hudLessFormat = VK_FORMAT_UNDEFINED;
-    VkExtent2D m_hudLessExtent = { 0, 0 };
+    HudLessColorRing m_hudLessColor;
   };
 
   /**

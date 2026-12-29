@@ -24,6 +24,7 @@
 
 #include "dxvk_device.h"
 #include "rtx_dlfg.h"
+#include "rtx_hudless_color.h"
 #include "rtx_nsight_capture.h"
 
 namespace {
@@ -421,6 +422,12 @@ namespace dxvk {
     viewInfo.minLayer     = 0;
     viewInfo.numLayers    = 1;
 
+    // HDR10 output is encoded after the Remix output, so a copy would not match the presented image there.
+    const bool hudLessCopy = HudLessColorRing::supportsFormat(info.format) && m_info.format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    m_device->getCommon()->metaDLFG().configureHudLessColor(hudLessCopy ? info.format : VK_FORMAT_UNDEFINED, m_info.imageExtent);
+    Logger::info(str::format("[DLFG] back buffer ", m_info.imageExtent.width, "x", m_info.imageExtent.height, ", format ", static_cast<int>(info.format),
+      ", copy without the HUD ", hudLessCopy ? "available" : "not available"));
+
     m_backbufferImages.resize(m_appRequestedImageCount);
     m_backbufferViews.resize(m_appRequestedImageCount);
     m_backbufferAcquireSemaphores.resize(m_appRequestedImageCount);
@@ -560,6 +567,7 @@ namespace dxvk {
                                             m_backbufferViews[present.acquiredImageIndex],
                                             present.frameInterpolation.motionVectors,
                                             present.frameInterpolation.depth,
+                                            present.frameInterpolation.hudLessColor,
                                             interpolatedFrameIndex,
                                             present.frameInterpolation.interpolatedFrameCount,
                                             present.frameInterpolation.resetHistory);
@@ -832,6 +840,15 @@ namespace dxvk {
                               present.frameInterpolation.depthLayout,
                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
+          if (present.frameInterpolation.hudLessColor != nullptr) {
+            barriers.addBarrier(present.frameInterpolation.hudLessColor->imageHandle(),
+                                VK_IMAGE_ASPECT_COLOR_BIT,
+                                VK_ACCESS_NONE,
+                                VK_ACCESS_SHADER_READ_BIT,
+                                VK_IMAGE_LAYOUT_GENERAL,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+          }
+
           barriers.record(m_device, *commandList, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         }
 
@@ -875,6 +892,15 @@ namespace dxvk {
                                 VK_ACCESS_SHADER_WRITE_BIT,
                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                 present.frameInterpolation.depthLayout);
+
+            if (present.frameInterpolation.hudLessColor != nullptr) {
+              barriers.addBarrier(present.frameInterpolation.hudLessColor->imageHandle(),
+                                  VK_IMAGE_ASPECT_COLOR_BIT,
+                                  VK_ACCESS_SHADER_READ_BIT,
+                                  VK_ACCESS_TRANSFER_WRITE_BIT,
+                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                  VK_IMAGE_LAYOUT_GENERAL);
+            }
 
             barriers.record(m_device, *commandList, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
           }
@@ -1413,6 +1439,7 @@ namespace dxvk {
     : CommonDeviceObject(device)
     // xxxnsubtil: use swapchain frame count here
     , m_dlfgEvalCommandLists(device, 1)
+    , m_hudLessColor(std::make_unique<HudLessColorRing>())
     , m_dlfgFrameEndSemaphore(RtxSemaphore::createTimeline(device, "DLFG frame end"))
     , m_currentDisplaySize{0, 0} {
 
@@ -1425,7 +1452,10 @@ namespace dxvk {
     }
   }
 
+  DxvkDLFG::~DxvkDLFG() { }
+
   void DxvkDLFG::onDestroy() {
+    m_hudLessColor->reset();
     if (m_dlfgContext) {
       m_dlfgContext->releaseNGXFeature();
     }
@@ -1450,6 +1480,14 @@ namespace dxvk {
     }
   }
 
+  void DxvkDLFG::configureHudLessColor(VkFormat format, VkExtent2D extent) {
+    m_hudLessColor->configure(format, extent);
+  }
+
+  Rc<DxvkImageView> DxvkDLFG::copyHudLessColor(const Rc<DxvkContext>& ctx, const Rc<DxvkImage>& source) {
+    return interpolateHud() ? nullptr : m_hudLessColor->copy(m_device, ctx, source);
+  }
+
   // note: we expect that the input semaphore is already waited on by commandList
   bool DxvkDLFG::dispatch(Rc<DxvkContext> ctx,
                           DxvkDLFGCommandList* commandList,
@@ -1458,6 +1496,7 @@ namespace dxvk {
                           Rc<DxvkImageView> colorBuffer,                       // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                           Rc<DxvkImageView> primaryScreenSpaceMotionVector,    // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                           Rc<DxvkImageView> primaryDepth,                      // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                          Rc<DxvkImageView> hudLessColor,                      // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, can be null
                           uint32_t interpolatedFrameIndex,                     // starts at 0
                           uint32_t interpolatedFrameCount,                     // total number of frames we will interpolate before the next rendered frame
                           bool resetHistory) {
@@ -1465,6 +1504,9 @@ namespace dxvk {
 
     commandList->trackResource<DxvkAccess::Read>(primaryScreenSpaceMotionVector);
     commandList->trackResource<DxvkAccess::Read>(primaryDepth);
+    if (hudLessColor != nullptr) {
+      commandList->trackResource<DxvkAccess::Read>(hudLessColor);
+    }
 
     // All generated frames are recorded before the batch is submitted.
     // Recreating mid-batch could release resources used by unsubmitted commands.
@@ -1543,6 +1585,7 @@ namespace dxvk {
                                                     colorBuffer,
                                                     primaryScreenSpaceMotionVector,
                                                     primaryDepth,
+                                                    hudLessColor,
                                                     camera,
                                                     Vector2(1.0f, 1.0f),
                                                     interpolatedFrameIndex,

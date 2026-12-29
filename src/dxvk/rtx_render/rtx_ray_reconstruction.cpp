@@ -132,8 +132,9 @@ namespace dxvk {
   }
 
   float DxvkRayReconstruction::updateInputScale(bool resetHistory) {
-    // The input may stay this far from P: 16-bit floats have the range, and P often steps back soon after.
-    constexpr float kHeldStops = 6.0f;
+    // The input may stay this far from P. Much further away, DLSS-RR takes a dark image for noise it should keep, and
+    // dark rooms flicker until something resets it.
+    constexpr float kHeldStops = 1.0f;
     if (resetHistory || !smoothPreExposureSteps()) {
       m_inputScaleStops = 0.0f;
       return 1.0f;

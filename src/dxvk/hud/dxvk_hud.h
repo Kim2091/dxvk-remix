@@ -85,6 +85,9 @@ namespace dxvk::hud {
     HudRenderer           m_renderer;
     HudItemSet            m_hudItems;
 
+    // Set while the option still has to become false for a HUD that starts hidden.
+    bool              m_waitsForHiddenValue = false;
+
     float                 m_scale;
 
     void setupRendererState(

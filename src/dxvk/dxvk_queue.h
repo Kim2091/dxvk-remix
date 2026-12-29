@@ -88,8 +88,8 @@ namespace dxvk {
     bool              resetHistory;
     // number of requested interpolated frames; must be at least 1, actual count may be lower depending on hardware support for MFG
     uint32_t          interpolatedFrameCount = 0;
-    // The Remix output in the back buffer format, for backends that compose the HUD over the generated frame. DLSS-G does not use it.
-    Rc<DxvkImage>     hudLessColor;
+    // The Remix output in the back buffer format, in VK_IMAGE_LAYOUT_GENERAL. It tells frame generation which pixels are HUD. Can be null.
+    Rc<DxvkImageView> hudLessColor;
     // The real frame time in milliseconds. DLSS-G does not use it.
     float             frameTimeMs = 0.0f;
     

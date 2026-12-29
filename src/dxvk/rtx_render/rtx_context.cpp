@@ -3671,6 +3671,9 @@ namespace dxvk {
       m_resetHistory,
       dlfg ? m_common->metaDLFG().getInterpolatedFrameCount() : 1,
     };
+    if (dlfg) {
+      dlfgInfo.hudLessColor = m_common->metaDLFG().copyHudLessColor(this, finalOutput);
+    }
     if (fsrfg) {
       dlfgInfo.hudLessColor = m_common->metaFSRFrameGen().copyHudLessColor(this, finalOutput);
       dlfgInfo.frameTimeMs = GlobalTime::get().realDeltaTimeMs();

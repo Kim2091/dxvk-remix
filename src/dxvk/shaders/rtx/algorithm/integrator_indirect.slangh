@@ -112,6 +112,8 @@ PathState pathStateCreateEmpty(GeometryFlags geometryFlags)
   pathState.sharcDiffuseArrival = false;
 #endif
   pathState.skyGatherEligible = false;
+  pathState.neeCacheSampled = false;
+  pathState.distanceBeforeLeg = 0.0f;
   pathState.segmentHitDistance = 0.0;
 
   pathState.rayMask = OBJECT_MASK_ALL | (geometryFlags.objectMask & OBJECT_MASK_ALL_DYNAMIC);
@@ -201,7 +203,7 @@ bool sampleLightNeeCache(inout RAB_RandomSamplerState rtxdiRNG, inout RNG random
   //       Also, it's an approximate importance sample and does not need to be exact, so we just skip the calculation here for better performance.
   float specularRatio = calcBt709Luminance(opaqueSurfaceMaterialInteraction.baseReflectivity)
     / calcBt709Luminance(opaqueSurfaceMaterialInteraction.albedo + opaqueSurfaceMaterialInteraction.baseReflectivity);
-  vec2 uniformRandomNumber = vec2(getNextSampleBlueNoise(randomState), getNextSampleBlueNoise(randomState));
+  vec2 uniformRandomNumber = vec2(getNextSampleFineBlueNoise(randomState), getNextSampleFineBlueNoise(randomState));
 
   cell.sampleLightCandidate(rtxdiRNG, uniformRandomNumber,
     surfaceInteraction.position, viewDirection,
@@ -466,7 +468,7 @@ void integratePathVertex(
 
     if (pathState.bounceIteration == 1)
     {
-      pathState.firstBounceHitDistance = float16_t(min(float16Max, pathState.segmentHitDistance));
+      pathState.firstBounceHitDistance = float16_t(min(float16Max, pathState.distanceBeforeLeg + pathState.segmentHitDistance));
     }
   }
   else if (!pathState.continueResolving)
@@ -579,6 +581,7 @@ void integratePathVertex(
     pathState.insideMedium = false;
     pathState.mediumMaterialIndex = SURFACE_INDEX_INVALID;
     pathState.continuePath = true;
+    pathState.neeCacheSampled = false;
     
     if (cb.debugView == DEBUG_VIEW_RAYTRACED_RENDER_TARGET_INDIRECT
       && (!SHARC_UPDATE && TRUE_OR_CHECK_WHEN_NRC_ENABLED(pathState.isNrcQuery)))
@@ -599,7 +602,7 @@ void integratePathVertex(
   {
 #endif // SURFACE_MATERIAL_RESOLVE_TYPE_RAY_PORTAL
 
-    if (NEE_CACHE_ENABLE && cb.neeCacheArgs.enable && isNeeEnabledOnBounce && any(emissiveLight > 0))
+    if (NEE_CACHE_ENABLE && cb.neeCacheArgs.enable && (isNeeEnabledOnBounce || pathState.neeCacheSampled) && any(emissiveLight > 0))
     {
       NEECell cell = NEECache.getCell(pathState.neeCacheCellOffset);
 
@@ -609,13 +612,25 @@ void integratePathVertex(
       int surfaceIndex = rayInteraction.surfaceIndex;
       int prefixTask = NEECacheUtils.convertIDToPrefixSumID(surfaceIndex, primitiveIndex, PrimitiveIDPrefixSum);
 #if !SHARC_UPDATE
-      cell.insertSlotTask(prefixTask, emissiveLight * pathState.calculateFullThroughput(), false);
+      if (isNeeEnabledOnBounce)
+      {
+        cell.insertSlotTask(prefixTask, emissiveLight * pathState.calculateFullThroughput(), false);
+      }
 #endif
 
-      lightSelectionPDF = cell.searchCandidate(surfaceIndex, primitiveIndex);
-      if (lightSelectionPDF > 0.0 && shouldSampleObject)
+      if (pathState.neeCacheSampled)
       {
-        lightSelectionPDF /= NEECacheUtils.getSurfacePrimitiveCount(surfaceIndex, PrimitiveIDPrefixSum);
+        lightSelectionPDF = cell.searchCandidate(surfaceIndex, primitiveIndex);
+        if (lightSelectionPDF > 0.0 && shouldSampleObject)
+        {
+          lightSelectionPDF /= NEECacheUtils.getSurfacePrimitiveCount(surfaceIndex, PrimitiveIDPrefixSum);
+        }
+
+        // A cell that lost its candidates to a mesh rebuild still takes NEE samples from its cached ones.
+        if (cb.neeCacheArgs.enableReshuffleResilience && cell.getCandidateCount() == 0)
+        {
+          lightSelectionPDF = cell.searchCachedSamplePdf(surfaceInteraction.position) * surfaceInteraction.triangleArea;
+        }
       }
     }
 
@@ -633,6 +648,7 @@ void integratePathVertex(
 
   if (pathState.continueResolving)
   {
+    pathState.distanceBeforeLeg = pathState.distanceBeforeLeg + pathState.segmentHitDistance;
     return;
   }
 
@@ -654,7 +670,9 @@ void integratePathVertex(
     float misWeight = 1.0;
     if (lightSelectionPDF > 0.0)
     {
-      misWeight = NEECacheUtils.calculateBRDFSampleMISWeight(surfaceInteraction, pathState.direction, pathState.segmentHitDistance, lightSelectionPDF, pathState.solidAnglePdf);
+      misWeight = NEECacheUtils.calculateBRDFSampleMISWeight(
+        surfaceInteraction, pathState.direction, pathState.distanceBeforeLeg + pathState.segmentHitDistance,
+        lightSelectionPDF, pathState.solidAnglePdf);
     }
 
     const vec3 emissiveLightRadiance = emissiveLight * misWeight;
@@ -699,10 +717,13 @@ void integratePathVertex(
     const bool oldInsideMedium = pathState.insideMedium;
     vec3 continuationThroughput = vec3(1.0);
     uint8_t continuationLobe = 0;
+    float solidAnglePdf;
+    bool passesThrough;
+    const uint16_t previousNeeCacheCellOffset = pathState.neeCacheCellOffset;
     vec3 incomingDirection = pathState.direction;
     {
       // Sample a new direction
-      float sampledLobePdf, solidAnglePdf;
+      float sampledLobePdf;
 
       // Note: If this sample is invalid the throughput and solid angle pdf will be set to 0.
       const Ray sampledRay = sampleDirection(
@@ -722,7 +743,23 @@ void integratePathVertex(
       pathState.origin = sampledRay.origin;
       pathState.coneRadius = sampledRay.coneRadius;
       pathState.direction = sampledRay.direction;
-      pathState.solidAnglePdf = solidAnglePdf;
+
+      // Note: The shadow ray of the previous vertex's NEE cache sample goes through glass and cutouts as well, so a ray
+      // that goes on through them is still MIS weighted against that sample.
+      passesThrough = materialType == surfaceMaterialTypeOpaque ?
+        continuationLobe == opaqueLobeTypeOpacityTransmission :
+        continuationLobe == translucentLobeTypeSpecularTransmission;
+
+      if (passesThrough)
+      {
+        pathState.distanceBeforeLeg = pathState.distanceBeforeLeg + pathState.segmentHitDistance;
+      }
+      else
+      {
+        pathState.solidAnglePdf = solidAnglePdf;
+        pathState.neeCacheSampled = false;
+        pathState.distanceBeforeLeg = 0.0f;
+      }
 
       // Classifies the lobe that generated this ray for skyIndirectRadianceScale. Only an opaque diffuse
       // reflection or transmission opts in. Translucent (glass, water) lobes use a different enum and are
@@ -871,6 +908,8 @@ void integratePathVertex(
         bool reshuffleResilience = cb.neeCacheArgs.enableReshuffleResilience;
         if (cell.isValid() && (reshuffleResilience || cell.getCandidateCount() > 0))
         {
+          pathState.neeCacheSampled = pathState.neeCacheSampled || !passesThrough;
+
           float randomNumber = RAB_GetNextRandom(rtxdiRNG);
           uint triangleID;
           LightSample lightSampleTriangle = cell.getCachedLightSample(randomNumber, surfaceInteraction.position, rayInteraction.coneRadius, pathState.coneSpreadAngle, triangleID);
@@ -972,6 +1011,11 @@ void integratePathVertex(
           updateReSTIRGIHitDistance(oldLuminance, calcBt709Luminance(pathState.radiance), restirHitT, min(hitT, float16Max));
         }
       }
+
+      if (passesThrough)
+      {
+        pathState.neeCacheCellOffset = previousNeeCacheCellOffset;
+      }
     }
 
     // Terminate the path if NRC requested it
@@ -1021,7 +1065,7 @@ void integratePathVertex(
         opaqueSurfaceMaterialInteraction.isotropicRoughness,
         rayInteraction.hitDistance / pathState.accumulatedHitDistance);
 
-      const float continueSample = getNextSampleBlueNoise(randomState);
+      const float continueSample = getNextSampleFineBlueNoise(randomState);
       // Note: <= used to ensure path never continues if the probability is 0 (and to avoid NaNs in the
       // throughput when the probability is divided into it).
       const bool terminate = continueProbability <= continueSample;
@@ -1176,7 +1220,7 @@ void integratePathVertex(
     }
 
 #if ENABLE_NRC
-    NrcSetBrdfPdf(pathState.nrcPathState, pathState.solidAnglePdf);
+    NrcSetBrdfPdf(pathState.nrcPathState, solidAnglePdf);
 #endif
 
     accumulateThroughput(pathState, continuationThroughput);
@@ -1472,7 +1516,12 @@ void integrateIndirectPath(
   pathState.throughput = throughput;
   pathState.insideMedium = geometryFlags.insideMedium;
   pathState.accumulatedHitDistance = gbufferSurfaceHitDistance;
-  pathState.solidAnglePdf = asfloat(NeeCacheThreadTask[gbufferPixelCoordinate].x);
+  const uvec2 neeCacheThreadTask = NeeCacheThreadTask[gbufferPixelCoordinate];
+  pathState.solidAnglePdf = asfloat(neeCacheThreadTask.x);
+#if !SHARC_UPDATE
+  // Integrate NEE's sample never reaches a cache cell, so an update path has to bring all of the emission itself.
+  pathState.neeCacheSampled = (neeCacheThreadTask.y & 1u) != 0;
+#endif
   pathState.coneSpreadAngle = calculateSpreadAngleFromSolidAnglePdf(pathState.coneSpreadAngle, firstSampledSolidAnglePdf);
   // Enable nee cache for PSR reflection, which cannot be handled by ReSTIR GI.
   pathState.enableNeeCacheAfterFirstBounce =
@@ -1491,7 +1540,10 @@ void integrateIndirectPath(
   
   initNrc(pathState, gbufferPixelCoordinate, isNrcUpdate, geometryFlags, firstSampledSolidAnglePdf);
 
-  initReSTIRGI(pathState, geometryFlags, firstHitPerceptualRoughness, firstSampledLobePdf, firstSampledSolidAnglePdf);
+  // ReSTIR GI takes the radiance divided by the PDF of the whole sample, which includes the first bounce's Russian roulette.
+  const float firstContinueProbability = uint16BitsToF32(uint16_t(neeCacheThreadTask.y >> 16));
+  initReSTIRGI(pathState, geometryFlags, firstHitPerceptualRoughness, firstSampledLobePdf,
+    firstSampledSolidAnglePdf * firstContinueProbability);
 
   // Note: Initialize the continue path flag based on if an indirect ray should actually be cast, e.g. if the PDF
   // and throughput are non-zero (as these being 0 indicates often that the sampled ray direction is invalid and should

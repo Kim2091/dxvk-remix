@@ -940,6 +940,7 @@ namespace dxvk {
         setting("hazeSkyVisibilitySlices", "Sky Light Check Depth Slices", 1.0f, 0.0f, 256.0f);
         setting("hazeSkyVisibilityCellFilter", "Smooth Sky Light Between Cells");
         ImGui::EndDisabled();
+        setting("hazeSkyVisibilityPinholes", "Ignore Sky Light Through Cracks", 0.01f, 0.0f, 0.5f, "%.2f");
         ImGui::EndDisabled();
         ImGui::TreePop();
       }

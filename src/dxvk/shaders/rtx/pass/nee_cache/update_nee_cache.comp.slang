@@ -103,7 +103,9 @@ int convertLightIndex(int lightIndex)
   }
 
   bool currentToPrevious = false;
-  return lightMapping[lightIndex + (currentToPrevious ? 0 : cb.lightCount)];
+  // Note: The mapping marks a light that is gone with the 16-bit LIGHT_INDEX_INVALID, not with NEE_CACHE_INVALID_ID.
+  const uint16_t mappedLightIndex = lightMapping[lightIndex + (currentToPrevious ? 0 : cb.lightCount)];
+  return mappedLightIndex != LIGHT_INDEX_INVALID ? int(mappedLightIndex) : NEE_CACHE_INVALID_ID;
 }
 
 // Sort tasks in descending order based on y component
@@ -489,7 +491,8 @@ void updateTriangleSample(NEECell cell, uint2 localIndex, uint3 threadIndex)
       {
         float16_t spreadAngle = float16_t(cb.screenSpacePixelSpreadHalfAngle);
         float16_t coneRadius = 0.0;
-        vec3 uvw = vec3(getNextSampleBlueNoise(rng), getNextSampleBlueNoise(rng), getNextSampleBlueNoise(rng));
+        // The third number picks one of the surface's triangles.
+        vec3 uvw = vec3(getNextSampleBlueNoise(rng), getNextSampleBlueNoise(rng), getNextSampleFineBlueNoise(rng));
         float area;
         int primitiveID = candidate.getPrimitiveID();
         LightSample lightSample = NEECacheUtils.calculateLightSampleFromCandidate(

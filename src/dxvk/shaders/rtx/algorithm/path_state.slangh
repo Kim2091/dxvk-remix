@@ -98,11 +98,6 @@ struct PathState : IBasePayloadState
                  // indirectLightPortalID(uint:2b), 
                  // bounceIteration(uint:4b)
   uint8_t _roughness;
-#if ENABLE_SHARC
-  // 1 when the segment in flight was launched by a diffuse lobe. Declared only for SHARC
-  // stages, so every other variant keeps its exact payload layout.
-  uint8_t _sharcDiffuseArrival;
-#endif
 #if SHARC_QUERY
   // Length of the secondary segment in flight, summed over every resolve leg. Cutouts,
   // clipped geometry, portal quads and teleports re-trace from the interaction and restart
@@ -112,10 +107,11 @@ struct PathState : IBasePayloadState
   // query footprint gate.
   float16_t _sharcLaunchPerceptualRoughness;
 #endif
-  // 1 when the ray in flight came from a diffuse sky-gather lobe (opaque diffuse reflection or transmission).
-  // It gates skyIndirectRadianceScale on a sky miss, so reflections, refractions and cutouts stay physical.
-  // _flags has no free bit, so this takes its own byte.
-  uint8_t _skyGatherEligible;
+  uint16_t _segmentFlags; // Describes the ray in flight. _flags has no free bit, so these take their own field.
+                          // skyGatherEligible(bool:1b)
+                          // neeCacheSampled(bool:1b)
+                          // sharcDiffuseArrival(bool:1b)
+                          // distanceBeforeLeg(float:13b - a 16 bit float without its sign and lowest 2 bits)
 
   // Need to track pixel coordinate for sparse rendering where threads can remap to different pixels
   u16vec2 _pixelCoordinate;
@@ -426,17 +422,39 @@ struct PathState : IBasePayloadState
   // get, so the cache serves it without testing the lobe footprint.
   property bool sharcDiffuseArrival
   {
-      get { return _sharcDiffuseArrival != uint8_t(0u); }
-      set { _sharcDiffuseArrival = newValue ? uint8_t(1u) : uint8_t(0u); }
+      get { return packedFlagGet(_segmentFlags, 1 << 2); }
+      set { _segmentFlags = packedFlagAssign(_segmentFlags, 1 << 2, newValue); }
   }
 #endif
 
-  // True when the ray in flight came from a diffuse sky-gather lobe. The indirect integrator's
-  // sky-miss path reads it to opt into skyIndirectRadianceScale.
+  // True when the ray in flight came from a diffuse sky-gather lobe (opaque diffuse reflection or transmission).
+  // It gates skyIndirectRadianceScale on a sky miss, so reflections, refractions and cutouts stay physical.
   property bool skyGatherEligible
   {
-      get { return _skyGatherEligible != uint8_t(0u); }
-      set { _skyGatherEligible = newValue ? uint8_t(1u) : uint8_t(0u); }
+      get { return packedFlagGet(_segmentFlags, 1 << 0); }
+      set { _segmentFlags = packedFlagAssign(_segmentFlags, 1 << 0, newValue); }
+  }
+
+  // True when a NEE cache sample covers the light the ray in flight may find. The sample was taken at the vertex that
+  // launched the ray, or before the glass and cutouts the ray went through since then, whose cell and solid angle PDF
+  // the path keeps. Only then is emission the ray hits MIS weighted, because otherwise nothing adds the rest of it.
+  property bool neeCacheSampled
+  {
+      get { return packedFlagGet(_segmentFlags, 1 << 1); }
+      set { _segmentFlags = packedFlagAssign(_segmentFlags, 1 << 1, newValue); }
+  }
+
+  // The distance from the vertex that solidAnglePdf belongs to, up to the start of the leg in flight.
+  // segmentHitDistance is only the length of that leg, because each cutout, clipped triangle, portal or straight
+  // transmission in between starts a new one. The stored value is within 0.25 % and ends at about 65000.
+  property float distanceBeforeLeg
+  {
+      get { return uint16BitsToF32(uint16_t((uint(_segmentFlags) & 0xFFF8u) >> 1)); }
+      set
+      {
+        const uint halfBits = uint(float16BitsToUint16(float16_t(clamp(newValue, 0.0f, 65000.0f))));
+        _segmentFlags = uint16_t((uint(_segmentFlags) & 0x7u) | (((halfBits + 2u) << 1) & 0xFFF8u));
+      }
   }
 
 #if SHARC_QUERY

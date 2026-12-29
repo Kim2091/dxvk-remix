@@ -81,7 +81,7 @@ namespace dxvk {
                args.minValue = 0.0f; args.maxValue = 1.0f);
     RTX_OPTION("rtx.rayreconstruction", bool, enableDetailEnhancement, true, "Enable detail enhancement filter to enhance normal map details.\n");
     RTX_OPTION("rtx.rayreconstruction", bool, smoothPreExposureSteps, true,
-               "Keeps DLSS Ray Reconstruction's input at a steady brightness scale when the pre-exposure steps, and only moves it, slowly, when it is more than 6 stops away. "
+               "Keeps DLSS Ray Reconstruction's input at a steady brightness scale when the pre-exposure steps, and only moves it, slowly, when it is more than one stop away. "
                "Without it, each step looks like all light changing at once, and the image darkens and blurs for about a second. The final brightness is the same.\n");
     RTX_OPTION("rtx.rayreconstruction", bool, demodulateRoughness, true, "Demodulate roughness to enhance roughness details.\n");
     RTX_OPTION("rtx.rayreconstruction", float, upscalerRoughnessDemodulationOffset, 1.5f, "Strength of upscaler roughness demodulation. Only used by DLSS-RR.");

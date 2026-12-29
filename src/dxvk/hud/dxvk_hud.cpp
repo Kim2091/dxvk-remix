@@ -56,8 +56,10 @@ namespace dxvk::hud {
     addItem<HudScrollingLineItem>("line", -1);
 
     // A configuration that selected no item starts with the HUD hidden; the toggle shows the fallback set.
-    if (m_hudItems.selectsNothing() && RtxOptions::showDxvkHudObject().isDefault())
+    if (m_hudItems.selectsNothing() && RtxOptions::showDxvkHudObject().isDefault()) {
       RtxOptions::showDxvkHud.setDeferred(false);
+      m_waitsForHiddenValue = true;
+    }
   }
   
   
@@ -75,6 +77,13 @@ namespace dxvk::hud {
     const Rc<DxvkContext>&  ctx,
           VkSurfaceFormatKHR surfaceFormat,
           VkExtent2D        surfaceSize) {
+    // The value set above only arrives at the end of a frame that Remix renders. A game whose Remix plugin did not load
+    // never gets there, and neither do the toggle and the menu, so the HUD stays hidden until then.
+    if (m_waitsForHiddenValue) {
+      if (RtxOptions::showDxvkHud())
+        return;
+      m_waitsForHiddenValue = false;
+    }
     if (!RtxOptions::showDxvkHud() || m_device->getCommon()->getImgui().hidesInterface())
       return;
     ScopedGpuProfileZone(ctx, "Render DXVK HUD");

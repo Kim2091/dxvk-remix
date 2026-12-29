@@ -189,6 +189,13 @@ namespace dxvk {
         g_dlfgPresetCombo.getKey(&DxvkDLFG::litePresetObject());
       }
 
+      if (RtxOptions::frameGenerationType() == FrameGenerationType::DLSS && isDlfgSupported) {
+        RemixGui::Checkbox("Interpolate HUD", &DxvkDLFG::interpolateHudObject());
+        RemixGui::SetTooltipToLastWidgetOnHover(
+          "Treats the HUD as part of the scene. Leave this off unless the whole picture looks wrong in motion with frame generation: "
+          "when it is on, the HUD can shift or leave ghosts.");
+      }
+
       if (RtxOptions::frameGenerationType() == FrameGenerationType::FSR) {
         RemixGui::Checkbox("Interpolate HUD", &DxvkFSRFrameGen::interpolateHudObject());
         RemixGui::SetTooltipToLastWidgetOnHover(

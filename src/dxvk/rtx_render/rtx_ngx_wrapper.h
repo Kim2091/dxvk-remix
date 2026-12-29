@@ -398,6 +398,7 @@ namespace dxvk {
       Rc<DxvkImageView> compositedColorBuffer,
       Rc<DxvkImageView> motionVectors,
       Rc<DxvkImageView> depth,
+      Rc<DxvkImageView> hudLessColor, // can be null
       const RtCamera& camera,
       Vector2 motionVectorScale,
       uint32_t interpolatedFrameIndex,

@@ -28,7 +28,97 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-29
+
+### Fix: DLSS Frame Generation no longer drags the HUD along
+DLSS Frame Generation now also gets the image without the HUD, as FSR Frame Generation did. Before, it took the HUD for part of the scene, so crosshairs, bars and text shifted and left ghosts while the camera moved.
+- Options: added `rtx.dlfg.interpolateHud` (default off; on = as before, for games that change the whole image after Remix draws it). Menu: Interpolate HUD.
+- HDR10 output keeps the old behavior, because the image is encoded after Remix draws it.
+
+### Fix: less flicker in dark rooms after loading or after an exposure step
+DLSS Ray Reconstruction's input could stay up to 6 stops darker than intended until something reset it, and dark rooms flickered 16 to 20 % more. It is now walked back slowly until it is within one stop.
+- Options: none. Changes what `rtx.rayreconstruction.smoothPreExposureSteps` (default on) does.
+
+### Fix: the statistics overlay no longer shows in a game whose Remix plugin did not load
+The overlay hides itself through an option value that only arrives with the first frame that Remix renders. Without such a frame it stayed on the screen, and neither Alt+H nor the menu could remove it. It stays hidden until then.
+
 ## 2026-12-27
+
+### Haze: sky light through cracks no longer makes pale squares in closed rooms and caves
+Air that sees less than a set share of the sky fades to seeing none. One ray in thousands escapes between two meshes of a closed room, and in a picture exposed for the room its one haze cell was a pale square.
+- Options: added `rtx.atmosphere.hazeSkyVisibilityPinholes` (0.15; 0 = off). Menu: Ignore Sky Light Through Cracks.
+- Commits: this commit (NUMOS submodule).
+
+### Fix: sharp reflections and emissive light with Russian roulette on the first bounce
+With `rtx.pathMinBounces` at 0, the chance that Russian roulette gives a first bounce was mixed into its solid angle PDF. Mirror reflections then read blurry textures, because the ray no longer counted as a mirror ray, and up to 13 % of the light from emissive surfaces was missing. The chance is now kept apart from the PDF, and only ReSTIR GI, which needs the product, combines them.
+- Options: none. The Medium and Low graphics presets set `rtx.pathMinBounces` to 0. Nothing changes with the default of 1, which the High and Ultra presets use.
+- Commits: this commit.
+
+### Fix: no flash of light after an emissive mesh is rebuilt
+When an emissive mesh is rebuilt, the NEE cache lights surfaces from the samples it saved before, for up to `rtx.neeCache.reshuffleMaxAge` frames. Bounce rays that hit the same mesh did not know about those samples and added all of its light as well, so it counted up to twice until the cache had caught up. Such hits now find the saved sample nearest to them and share the light with it.
+- A new emissive surface that appears right beside a known one can light its surroundings too little for those frames.
+- Options: none. Only with `rtx.neeCache.enableReshuffleResilience` (on by default).
+- Commits: this commit.
+
+### Fix: highlights of the first bounce have the right strength with lobe dithering
+The dithering that spreads diffuse and specular bounces over neighbouring pixels rounded the chance of each kind to steps of 1/16, but the light was balanced for the exact chance. Specular light of the first bounce came out up to 25 % too bright and diffuse light up to 8 % too dark, depending on the material, and the diffuse light of some materials with very strong reflections was missing. A small random part now fills the steps, so both are right on average.
+- Indirect highlights and reflections on some materials are a little darker, and diffuse bounce light is a little brighter.
+- Options: none. Only with `rtx.enableFirstBounceLobeProbabilityDithering` (on by default). The DLSS Ray Reconstruction preset and sparse rendering turn it off.
+- Commits: this commit.
+
+### Fix: Russian roulette no longer keeps very dark paths too often
+Russian roulette ends most bounce paths that carry little light and makes the survivors brighter to balance that. Its random number had steps of 1/256, so paths with a smaller chance than that survived far more often than the balance assumed. They added a little too much light, mostly as rare bright dots on dark materials. The number now has full precision.
+- Options: none. Dark scenes can be very slightly darker and have fewer stray bright dots.
+- Commits: this commit.
+
+### Fix: every light can be picked in scenes with more than 255 lights
+Bounces pick lights from the whole light list with a random number that had only 255 values. With 400 lights about a third was never picked, and the ones that were counted too much. Lights were then missing from bounce light until the NEE cache had found them some other way. The triangles of emissive objects with more than 255 triangles had the same fault. These picks now use random numbers with full precision.
+- Options: none. Scenes with few lights look the same.
+- Commits: this commit.
+
+### Fix: hit distances of bounce rays include the pieces before cutouts, portals and glass
+A bounce ray that passes a cutout, a clipped triangle or a portal goes on as a new piece, and only the length of the last piece was used. Reflections seen past foliage or fences told the denoiser a distance that was too short. The sharing of emissive light between bounce ray and NEE cache used the same length, so emissive surfaces behind foliage, fences or glass lit other surfaces up to twice as much as they should. Both now use the whole distance from the surface the ray left.
+- Surfaces lit by emissive surfaces behind foliage, fences or glass can be darker.
+- Options: none. The ray payload does not grow.
+- Commits: this commit.
+
+### Fix: very dark colors keep their light
+Before denoising, the light on a surface is divided by its color, and afterwards multiplied by it again. The division used at least 0.01, the multiplication did not, so a color channel below 0.01 came out too dark: 0.005 showed half of its light, 0.002 a fifth. This also hit single channels of strong colors, such as the blue of a pure yellow. The limit is now 0.001.
+- Options: none. With every denoiser and with DLSS Ray Reconstruction, whose color inputs are unchanged. Visible on near-black surfaces in strong light.
+- Commits: this commit.
+
+### Fix: the NEE cache drops lights that are gone
+A light that was switched off or removed stayed in the NEE cache for a frame under an index past the end of the light list, and the next frame looked that index up past the end of the light mapping. Such lights now leave the cache at once, so their share of the samples goes to the lights that are left.
+- Options: none. Only with `rtx.neeCache.enable`.
+- Commits: this commit.
+
+### Fix: cylinder lights reach every surface that sees part of them
+The test that skips a light behind a surface looked at the middle of the tube and at a point one full length further along its axis, not at its two ends. A surface that could see only the other half of the tube got no light from it. The test now uses both ends, and the light's weight uses the nearest point of the tube.
+- Options: none. Only cylinder lights, when lights are picked with RTXDI or RIS. The light BVH already used the right ends.
+- Commits: this commit.
+
+### Fix: the stronger of two overlapping decals wins in reflections and bounce light
+A bounce ray keeps one of the decals that overlap where it hits, picked at random by opacity. The pick was reversed, so the more transparent decal won: of two decals with opacity 0.9 and 0.1 the strong one was kept 10% of the time instead of 90%.
+- Options: none. Only where two or more decals overlap and none of them is nearly opaque. The camera's own view was not affected.
+- Commits: this commit.
+
+### Fix: SHaRC cells in view of the camera keep the light of emissive surfaces
+The SHaRC update also fills the cell of the surface the camera sees. Light its bounce found on an emissive surface counted only in part, because the NEE cache adds the rest on screen, but that rest never reached the cell. Such cells were too dark near emissive surfaces, and a cell's brightness depended on whether the camera saw it. The bounce now counts in full there.
+- Options: none. Only with `rtx.sharc.updatePrimaryVertex` (on by default) and the NEE cache on. `rtx.sharc.maxDepositRatio` still limits single samples, so cells lit mainly by a very small emitter stay darker than they should be.
+- Commits: this commit.
+- Docs: [SharcRadianceCache.md](../documentation/SharcRadianceCache.md)
+
+### Fix: emissive surfaces seen in or through glass keep all of their light
+Light that a bounce ray finds on an emissive surface is shared with the NEE cache, which samples the same surface directly, so each side adds only its part. The bounce's part was also reduced where the NEE cache takes no sample: on the second surface of a glass or mirror pixel, behind glass or a cutout that the camera looks through, in reflections on glass that a bounce ray hits, and in the picture of a raytraced render target. Most of the light of small emitters was missing there. It now counts in full. A ray that goes on through glass or a cutout after a bounce is still shared with the sample of the surface it came from, because that sample's shadow ray goes through them too.
+- With `rtx.neeCache.enableModeAfterFirstBounce` at its default (specular only), light from emissive surfaces behind glass reached diffuse surfaces nearly twice. Part of the excess is gone, so such spots can be darker.
+- NRC training no longer adds the NEE cache sample of a pixel's first surface to a path that starts on its second one.
+- Options: none. Only with `rtx.neeCache.enable`. Small emitters that only bounce rays find are brighter and noisier.
+- Commits: the commits of branch `fix/20261213-pathtracer-foundations`.
+
+### Fix: bounce light on surfaces seen in or through glass and water
+A glass or water pixel picks at random between the surface it reflects and the surface behind it, and that surface then picks its diffuse or specular bounce. Both picks used the same random number, so on the reflected surface the diffuse bounce was too dark and the specular one too bright, and the surface behind lost specular bounces. The pick between the two surfaces, and between a raytraced render target's screen and its picture, now has its own random numbers.
+- Options: none. Visible mostly with the first bounce lobe dithering off (`rtx.enableFirstBounceLobeProbabilityDithering`), which the DLSS Ray Reconstruction preset and sparse rendering do.
+- Commits: this commit.
 
 ### Rain drops show the scene behind them
 Since 13 December a raindrop outdoors had one even light, mostly the sky's. Now every pixel of a drop shows the part of the scene that a ball of water bends into it, upside down and mirrored. What is not on screen still comes from the sky and the frame around the drop, so there is no dark line under the horizon and no bright drop in a dark room. Lamps nearby light a drop only with the share water reflects, so drops at night are no longer solid white rods.

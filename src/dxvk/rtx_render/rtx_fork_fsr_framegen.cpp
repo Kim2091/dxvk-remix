@@ -117,21 +117,6 @@ namespace dxvk {
       }
     }
 
-    // The HUD-less image is a blit of the Remix output into the back buffer format, so it matches the
-    // presented image bit for bit wherever the game draws nothing on top.
-    // An sRGB back buffer would encode the already display-encoded output a second time.
-    bool supportsHudLessCopy(VkFormat format) {
-      switch (format) {
-      case VK_FORMAT_R8G8B8A8_UNORM:
-      case VK_FORMAT_B8G8R8A8_UNORM:
-      case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
-      case VK_FORMAT_R16G16B16A16_SFLOAT:
-        return true;
-      default:
-        return false;
-      }
-    }
-
     uint32_t debugFlags() {
       return DxvkFSRFrameGen::debugOverlay()
         ? (FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_TEAR_LINES | FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_RESET_INDICATORS | FFX_FRAMEGENERATION_FLAG_DRAW_DEBUG_PACING_LINES)
@@ -332,7 +317,7 @@ namespace dxvk {
 
     // The HUD-less copies are made in the back buffer format, so no separate HUD-less format is declared.
     createFg.backBufferFormat = ffxBackBufferFormat;
-    const bool hudLessCopy = supportsHudLessCopy(backBufferFormat);
+    const bool hudLessCopy = HudLessColorRing::supportsFormat(backBufferFormat);
     if (!hudLessCopy) {
       Logger::warn(str::format("FSR FG: back buffer format ", static_cast<int>(backBufferFormat),
         " cannot hold a HUD-less copy; the HUD is interpolated with the scene."));
@@ -350,11 +335,7 @@ namespace dxvk {
     const std::string versionName = ffxProviderVersionName(asContext(m_frameGenContext));
     const bool usesMl = ffxVersionMajor(versionName) >= kFfxFirstMlMajorVersion;
 
-    {
-      std::lock_guard<std::mutex> lock(m_hudLessMutex);
-      m_hudLessFormat = hudLessCopy ? backBufferFormat : VK_FORMAT_UNDEFINED;
-      m_hudLessExtent = info.imageExtent;
-    }
+    m_hudLessColor.configure(hudLessCopy ? backBufferFormat : VK_FORMAT_UNDEFINED, info.imageExtent);
 
     {
       std::lock_guard<std::mutex> lock(m_statsMutex);
@@ -401,9 +382,7 @@ namespace dxvk {
       m_stats.versionName.clear();
     }
 
-    std::lock_guard<std::mutex> lock(m_hudLessMutex);
-    m_hudLessFormat = VK_FORMAT_UNDEFINED;
-    m_hudLessRing = {};
+    m_hudLessColor.reset();
   }
 
   void DxvkFSRFrameGen::destroyContexts() {
@@ -442,41 +421,8 @@ namespace dxvk {
     }
   }
 
-  Rc<DxvkImage> DxvkFSRFrameGen::copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source) {
-    std::lock_guard<std::mutex> lock(m_hudLessMutex);
-    if (m_hudLessFormat == VK_FORMAT_UNDEFINED || interpolateHud() || source == nullptr) {
-      return nullptr;
-    }
-
-    Rc<DxvkImage>& slot = m_hudLessRing[m_hudLessIndex];
-    m_hudLessIndex = (m_hudLessIndex + 1) % kHudLessRingSize;
-    const VkExtent3D extent = { m_hudLessExtent.width, m_hudLessExtent.height, 1 };
-
-    if (slot == nullptr || slot->info().extent != extent || slot->info().format != m_hudLessFormat) {
-      DxvkImageCreateInfo desc;
-      desc.type = VK_IMAGE_TYPE_2D;
-      desc.format = m_hudLessFormat;
-      desc.flags = 0;
-      desc.sampleCount = VK_SAMPLE_COUNT_1_BIT;
-      desc.extent = extent;
-      desc.numLayers = 1;
-      desc.mipLevels = 1;
-      // FFX copies the HUD-less image into its previous-frame source, so it is also a transfer source.
-      desc.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-      desc.stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
-      desc.access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-      desc.tiling = VK_IMAGE_TILING_OPTIMAL;
-      desc.layout = VK_IMAGE_LAYOUT_UNDEFINED;
-
-      slot = m_device->createImage(desc, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXRenderTarget, "fsr fg hud-less color");
-      ctx->changeImageLayout(slot, VK_IMAGE_LAYOUT_GENERAL);
-    }
-
-    // The present blit draws the game's back buffer 1:1 in the common case, so a nearest blit reproduces it exactly.
-    const VkExtent3D sourceExtent = source->info().extent;
-    const bool sameSize = sourceExtent.width == extent.width && sourceExtent.height == extent.height;
-    RtxContext::blitImageHelper(ctx, source, slot, sameSize ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
-    return slot;
+  Rc<DxvkImageView> DxvkFSRFrameGen::copyHudLessColor(Rc<DxvkContext> ctx, const Rc<DxvkImage>& source) {
+    return interpolateHud() ? nullptr : m_hudLessColor.copy(m_device, ctx, source);
   }
 
   bool DxvkFSRFrameGen::prepare(const DxvkFrameInterpolationInfo& frame, uint64_t frameId, bool reset) {
@@ -654,7 +600,7 @@ namespace dxvk {
     config.presentCallback = nullptr;
     config.presentCallbackUserContext = nullptr;
     config.HUDLessColor = hasInputs && frame.hudLessColor != nullptr
-      ? createFfxResource(frame.hudLessColor, frame.hudLessColor->info().format, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS)
+      ? createFfxResource(frame.hudLessColor->image(), frame.hudLessColor->imageInfo().format, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS)
       : FfxApiResource({});
     config.flags = debugFlags();
     config.allowAsyncWorkloads = m_asyncWorkloadsSupported;

@@ -287,6 +287,8 @@ dxvk_src = files([
   'rtx_render/rtx_fork_fsr.h',
   'rtx_render/rtx_fork_fsr_framegen.cpp',
   'rtx_render/rtx_fork_fsr_framegen.h',
+  'rtx_render/rtx_hudless_color.cpp',
+  'rtx_render/rtx_hudless_color.h',
   'rtx_render/rtx_fork_camera_origin.cpp',
   'rtx_render/rtx_fork_camera_origin.h',
   'rtx_render/rtx_origin_shift_history.cpp',

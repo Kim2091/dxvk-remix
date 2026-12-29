@@ -32,6 +32,7 @@
 
 namespace dxvk {
   class NGXDLFGContext;
+  class HudLessColorRing;
   class DxvkBarrierSet;
   class RtxContext;
   class DxvkDevice;
@@ -288,6 +289,7 @@ namespace dxvk {
   class DxvkDLFG : public CommonDeviceObject {
   public:
     explicit DxvkDLFG(DxvkDevice* device);
+    ~DxvkDLFG();
     virtual void onDestroy();
 
     static void onPresetChanged(DxvkDevice* device);
@@ -299,6 +301,11 @@ namespace dxvk {
     
     void setDisplaySize(uint2 displaySize);
 
+    // The presenter sets the format and size of its back buffer, or VK_FORMAT_UNDEFINED when no copy can match it.
+    void configureHudLessColor(VkFormat format, VkExtent2D extent);
+    // Copies this frame's image before the game draws its HUD over it. Returns null when it is not needed or not possible.
+    Rc<DxvkImageView> copyHudLessColor(const Rc<DxvkContext>& ctx, const Rc<DxvkImage>& source);
+
     bool dispatch(Rc<DxvkContext> ctx,
                   DxvkDLFGCommandList* commandList,
                   const RtCamera& camera,
@@ -306,6 +313,7 @@ namespace dxvk {
                   Rc<DxvkImageView> colorBuffer,
                   Rc<DxvkImageView> primaryScreenSpaceMotionVector,    // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                   Rc<DxvkImageView> primaryDepth,                      // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                  Rc<DxvkImageView> hudLessColor,                      // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, can be null
                   uint32_t interpolatedFrameIndex,                     // starts at 0
                   uint32_t interpolatedFrameCount,                     // total number of frames we will interpolate before the next rendered frame
                   bool resetHistory = false);
@@ -346,6 +354,10 @@ namespace dxvk {
                     args.flags = RtxOptionFlags::UserSetting,
                     args.onChangeCallback = &onPresetChanged);
     RTX_OPTION("rtx.dlfg", bool, enablePresentMetering, true, "Use hardware present metering for DLSS 4.0 frame generation instead of CPU pacing.");
+    RTX_OPTION("rtx.dlfg", bool, interpolateHud, false,
+               "Generates frames from the presented image alone, HUD included. When off, DLSS Frame Generation also gets the image without the HUD, "
+               "so that it can tell the HUD from the scene behind it and does not drag it along. Turn it on when a game changes the whole image after Remix draws it, "
+               "for example with a gamma ramp or a post-process pass.");
 
   private:
     std::unique_ptr<NGXDLFGContext> m_dlfgContext = nullptr;
@@ -356,6 +368,7 @@ namespace dxvk {
     bool m_contextDirty = true;
     
     DxvkDLFGCommandListArray m_dlfgEvalCommandLists;
+    std::unique_ptr<HudLessColorRing> m_hudLessColor;
 
     Rc<RtxSemaphore> m_dlfgFrameEndSemaphore = nullptr;
     uint64_t m_dlfgFrameEndSemaphoreValue = 0;

@@ -1183,6 +1183,7 @@ namespace dxvk
                                                           Rc<DxvkImageView> compositedColorBuffer,
                                                           Rc<DxvkImageView> motionVectors,
                                                           Rc<DxvkImageView> depth,
+                                                          Rc<DxvkImageView> hudLessColor,
                                                           const RtCamera& camera,
                                                           Vector2 motionVectorScale,
                                                           uint32_t interpolatedFrameIndex,
@@ -1205,6 +1206,11 @@ namespace dxvk
     evalParams.pMVecs = &ngxMVec;
     evalParams.pDepth = &ngxDepth;
     evalParams.pOutputInterpFrame = &ngxOutput;
+    NVSDK_NGX_Resource_VK ngxHudLess = {};
+    if (hudLessColor != nullptr) {
+      ngxHudLess = ViewToResourceVK(hudLessColor, false);
+      evalParams.pHudless = &ngxHudLess;
+    }
 
     const Matrix4& viewToProjection = camera.getViewToProjection();
     const Matrix4& viewToWorld = camera.getViewToWorld();
