@@ -38,6 +38,26 @@ Since "Resolution changes free the old frame images first" the lens code registe
 
 ## 2026-12-27
 
+### No more pale squares in the haze of closed rooms and caves
+In a closed place one sky ray in thousands finds a crack between two walls or rocks. With the bright day outside, that one spot of the v3 haze became a pale square for half a second. Air that sees less than 15 % of the sky now fades to seeing none. Air under trees, in doorways and by windows sees more than that and keeps its light. It is preset-independent, because it corrects the picture.
+- Options: added `rtx.atmosphere.hazeSkyVisibilityPinholes` (0.15, 0 = every ray counts as before).
+- Commits: the commit that adds this entry.
+
+### No lost graphics device when ray tracing starts with an empty scene
+On the first ray traced frame of a scene none of whose meshes were ready, there was no acceleration structure at all, and NVIDIA drivers lost the device on it. Empty ones are built now, and the log says so once.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Water and mirrors show the sky as bright as the sky itself
+With `rtx.skyProvider.displayLimit` set, the glow that thin clouds make of the sun counted as the sun's disk in reflections and stayed far above the limit, so a lake could turn white at sunset. Only the disks themselves stay above it now. Water and polished surfaces whose reflection the indirect pass traces follow the limit as well; surfaces with a roughness above 0.4 keep the sky's true light. Nothing changes while the limit and the other display settings of the sky are off.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Clouds and thick haze look the same before mountains as before the sky
+With `rtx.skyProvider.paletteAmount` set, low clouds in front of a mountain did not get the palette's cloud colour and limit, so peaks were pale cut-outs. They get both now, and thick haze over land goes over to the sky's colour at the same height. Nothing changes while the palette is off.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Resolution changes free the old frame images first
 Changing the resolution or the upscaler's quality made each new frame image while the old ones were still in use, so for a moment both sets had to fit in video memory. On a full card part of the new set landed in system memory and stayed there, which is slow until the next change. The old set is freed before the new one is made now. This covers the images of the path tracer and of DLSS, Ray Reconstruction, neural uplift, NRD, FSR, XeSS, lenses, depth of field, effects from files and performance mode's first hit. Two leftovers of the old size are fixed with it: the neural radiance cache kept using the old output image after a change of the output resolution alone, and the reference denoiser's accumulated image kept its first size.
 - Options: none.
