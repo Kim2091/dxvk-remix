@@ -88,6 +88,9 @@ What each minor added (details in [RemixApi.md](RemixApi.md) and `documentation/
 | 1.20 | none | none; the named export `remixapi_GetMemoryReport` with `remixapi_MemoryReport` |
 | 1.21 | none | `remixapi_MaterialInfoTerrainLayersEXT`, `remixapi_CameraInfoLensEXT`, `REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK` |
 | 1.22 | none | `remixapi_MaterialInfoCoverEXT`, `remixapi_LightInfoFalloffEXT`, `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`; `remixapi_MaterialInfoDielectricSpecularEXT` revision 3; `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` (revision 3) |
+| 1.23 | none | version of the Fallout 4 line: soft edge of a particle instance; no struct here yet |
+| 1.24 | none | version of the Skyrim line: revision 2 of the cover layer; not here yet |
+| 1.25 | a slot that stays null (`ReservedSetFogVolumes`) | version of the Skyrim line: banks of fog; not here yet |
 | 1.26 | `SetWaterSim`, `AddWaterDisturbance` | `remixapi_WaterSimInfo`, `remixapi_WaterDisturbanceInfo`, `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE` |
 
 **Reserved sType `0x4E561005`.** Layered materials (`remixapi_MaterialInfoLayersEXT`, a per-hit blend of up to four

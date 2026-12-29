@@ -25,7 +25,7 @@ the API, see [`docs/RemixApi.md`](docs/RemixApi.md).
 | `REMIXAPI_VERSION_GET_MINOR(version)` | `(((uint64_t)(version) >> 16) & (uint64_t)0xFFFFFFFF)` |
 | `REMIXAPI_VERSION_GET_PATCH(version)` | `(((uint64_t)(version)      ) & (uint64_t)0xFFFF)` |
 | `REMIXAPI_VERSION_MAJOR` | `1` |
-| `REMIXAPI_VERSION_MINOR` | `23` |
+| `REMIXAPI_VERSION_MINOR` | `26` |
 | `REMIXAPI_VERSION_PATCH` | `0` |
 | `REMIXAPI_VERSION_BASELINE` | `REMIXAPI_VERSION_MAKE(1, 0, 0)` |
 | `REMIX_WINAPI_LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` | `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` |
@@ -302,7 +302,7 @@ the API, see [`docs/RemixApi.md`](docs/RemixApi.md).
 | `REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT` | `0x4E560106` |  |
 | `REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT` | `0x4E561010` | Added in 1.22. Flat structs. |
 | `REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT` | `0x4E561011` |  |
-| `REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO` | `0x4E560108` | Added in 1.23, for the water simulation. NVIDIA's header has the same structs as 30 and 31. |
+| `REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO` | `0x4E560108` | Added in 1.26, for the water simulation. NVIDIA's header has the same structs as 30 and 31. |
 | `REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO` | `0x4E560109` |  |
 
 ### `remixapi_ErrorCode`
@@ -393,7 +393,7 @@ InstanceCategories order.
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_SMOOTH_NORMALS` | `1 << 24` |  |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HAIR_CARDS` | `1 << 25` |  |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL` | `1 << 26` |  |
-| `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE` | `1 << 27` | Something opaque that floats on water, such as the slime of a toxic pool. With rtx.waterSim.sludge.enable disturbances of the water open it (documentation/WaterSimulation.md). Ignored before version 1.23. |
+| `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE` | `1 << 27` | Something opaque that floats on water, such as the slime of a toxic pool. With rtx.waterSim.sludge.enable disturbances of the water open it (documentation/WaterSimulation.md). Ignored before version 1.26. |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE` | `1 << 28` | Remix Plus categories are taken from the top of the field down, so upstream additions from the bottom never collide with them. A runtime that predates them ignores them. Directly visible surfaces of the instance are outlined in lenses that highlight (documentation/Lens.md). |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE` | `1 << 29` | The instance is hot in thermal lens images. |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING` | `1 << 30` | Hides the visible repetition of the instance's textures (rtx.hexTiling). Ignored before version 1.13. |
@@ -3187,5 +3187,6 @@ that existed at its own version, and the runtime writes only that prefix.
 | `PFN_remixapi_ImportD3D9TextureVNext` | `ImportD3D9TextureVNext` |  |
 | `PFN_remixapi_SetDistortionVolumes` | `SetDistortionVolumes` | Added in 1.9. The runtime writes it only for callers that pass 1.9 or later. |
 | `PFN_remixapi_DrawParticleBatch` | `DrawParticleBatch` | Added in 1.17. The runtime writes it only for callers that pass 1.17 or later. |
-| `PFN_remixapi_SetWaterSim` | `SetWaterSim` | Added in 1.23. The runtime writes them only for callers that pass 1.23 or later. |
+| `void*` | `ReservedSetFogVolumes` | The slot of SetFogVolumes, which the Skyrim line added in 1.25. This line does not have it, so the slot is null. It must stay here: a client of 1.25 looks for SetFogVolumes in it. |
+| `PFN_remixapi_SetWaterSim` | `SetWaterSim` | Added in 1.26. The runtime writes them only for callers that pass 1.26 or later. |
 | `PFN_remixapi_AddWaterDisturbance` | `AddWaterDisturbance` |  |
