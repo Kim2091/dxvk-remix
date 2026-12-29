@@ -553,7 +553,7 @@ namespace dxvk {
         continue;
       }
       part.material = running;
-      part.categories = replacement.categories.applyCategoryFlags(drawCall.getCategoryFlags());
+      part.categories = replacement.meshCategories(drawCall.getCategoryFlags());
       // Decal and emissive-blend parts are unordered instances of the entry, as on a plain description: buildDirect
       // gives each decal part its own draw order and refreshes the billboards of the others per frame.
       drawnParts += running->getIgnored() ? 0 : 1;

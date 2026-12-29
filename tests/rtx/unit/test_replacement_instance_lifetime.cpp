@@ -26,6 +26,7 @@
 
 #include <cstdio>
 
+#include "rtx_render/rtx_asset_replacer.h"
 #include "rtx_render/rtx_draw_call_tracker.h"
 #include "rtx_render/rtx_option_layer.h"
 #include "rtx_render/rtx_types.h"
@@ -128,8 +129,27 @@ namespace dxvk {
   }
 }
 
+namespace dxvk {
+  namespace {
+    void testCategories() {
+      CategoryFlags original(0);
+      original.set(InstanceCategories::SmoothNormals);
+      original.set(InstanceCategories::IgnoreAntiCulling);
+      Categorizer categorizer {};
+      const CategoryFlags own = categorizer.applyToMesh(original, true);
+      expect(!own.test(InstanceCategories::SmoothNormals), "a replacement mesh with normals keeps them");
+      expect(own.test(InstanceCategories::IgnoreAntiCulling), "a replacement mesh takes the draw's other categories");
+      expect(categorizer.applyToMesh(original, false).test(InstanceCategories::SmoothNormals), "a replacement mesh without normals gets generated ones");
+      categorizer.categoryFlags.set(InstanceCategories::SmoothNormals);
+      categorizer.categoryExists.set(InstanceCategories::SmoothNormals);
+      expect(categorizer.applyToMesh(original, true).test(InstanceCategories::SmoothNormals), "a replacement mesh gets generated normals when it asks for them");
+    }
+  }
+}
+
 int main() {
   dxvk::run();
+  dxvk::testCategories();
   if (dxvk::g_failures != 0) {
     std::printf("test_replacement_instance_lifetime: %d FAILED\n", dxvk::g_failures);
     return 1;

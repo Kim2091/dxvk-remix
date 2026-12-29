@@ -30,6 +30,10 @@ Entry format:
 
 ## 2026-12-29
 
+### Replacement meshes keep their own normals under generated smooth normals
+A mesh replacement took over the Smooth Normals category of the draw it replaces, so the runtime generated new normals over the ones its author made. With `rtx.worldSpaceCapture.smoothNormals` (on by default) that reached every replacement of a captured draw without normals, and round shapes got hard edges. A replacement with normals now keeps them, unless it sets the category itself.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ### Armour parts on a single bone no longer vanish indoors
 A game that draws light first and textures later needs each pass matched to its wearer. The match read the first four bones, but a part that hangs on one bone, such as a chest plate, leaves the others as an earlier draw set them. Its passes then no longer matched, and the part flickered or was missing. The match now reads the first bone alone.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)

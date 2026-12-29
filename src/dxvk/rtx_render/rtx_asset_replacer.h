@@ -48,6 +48,16 @@ namespace dxvk {
     CategoryFlags applyCategoryFlags(const CategoryFlags& input) const {
       return (input.raw() & (~categoryExists.raw())) | categoryFlags.raw();
     }
+
+    // Returns the categories of a mesh that takes the place of a draw with the categories `original`.
+    // The draw's generated normals are for the original's vertices, so a mesh with normals of its own keeps them,
+    // unless the replacement asks for generated ones itself.
+    CategoryFlags applyToMesh(CategoryFlags original, const bool meshHasNormals) const {
+      if (meshHasNormals) {
+        original.clr(InstanceCategories::SmoothNormals);
+      }
+      return applyCategoryFlags(original);
+    }
   };
 
   struct MeshReplacement {
@@ -91,6 +101,11 @@ namespace dxvk {
     bool includeOriginal = false;
     // The mean vertex color of the game's mesh this replacement was made for (vertex_color_tint::between).
     uint32_t madeForVertexColor = vertex_color_tint::kUnknown;
+
+    // Returns the categories of this replacement's draw, from those of the draw it replaces (Categorizer::applyToMesh).
+    CategoryFlags meshCategories(const CategoryFlags& original) const {
+      return categories.applyToMesh(original, !includeOriginal && geometry != nullptr && geometry->data.normalBuffer.defined());
+    }
 
     std::string primPath;
     XXH64_hash_t usdPathHash = kEmptyHash;

@@ -1540,7 +1540,7 @@ namespace dxvk {
         applyReplacementColor(newDrawCallState->modifyMaterialData(), *replacement.materialData, input.getTransformData().objectToWorld[3].xyz(),
                               vertex_color_tint::between(replacement.madeForVertexColor, input.getGeometryData().hashes.meanVertexColor));
       }
-      newDrawCallState->modifyCategoryFlags() = replacement.categories.applyCategoryFlags(newDrawCallState->getCategoryFlags());
+      newDrawCallState->modifyCategoryFlags() = replacement.meshCategories(newDrawCallState->getCategoryFlags());
       return newDrawCallState;
     }
 
