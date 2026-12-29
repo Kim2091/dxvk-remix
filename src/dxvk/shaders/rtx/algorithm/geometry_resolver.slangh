@@ -3167,13 +3167,34 @@ void geometryPSRResolverVertex(
       // first one in the composite.
       if (cb.skyVisibleToCamera != 0)
       {
-        skyRadiance = skyProviderRadiance(ray.direction, geometryPSRResolverState.pixelCoordinate,
-                                          /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
-                                          NUMOS_SKY_DISKS_ALL);
-        skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f);
-        // Water and mirrors show the sky as bright as the composite does.
-        skyRadiance = skyDisplayLimitWithDisks(skyRadiance, cb.skyDisplayGain, cb.skyDisplayFloor, cb.skyDisplayLimit,
-                                               cb.skyPalette, skyProviderHeight(ray.direction));
+        // Water and mirrors show the sky as bright as the composite does. Only the disks themselves stay above the limit. The
+        // glow that thin clouds make of the sun is as bright as a disk but degrees wide, and turned a whole lake white at
+        // sunset. So where the sky is far above the limit, it is read again without the disks to tell the two apart. Both
+        // readings are turns of one loop, since a second call would add a second copy of the sky's code to every PSR shader.
+        vec3 disks = vec3(0.0f);
+        vec3 withDisks = vec3(0.0f);
+        [loop]
+        for (uint reading = 0u; reading < 2u; ++reading)
+        {
+          skyRadiance = skyProviderRadiance(ray.direction, geometryPSRResolverState.pixelCoordinate,
+                                            /*isPrimaryRay=*/ false, /*applySkyIndirectScale=*/ false,
+                                            reading == 0u ? NUMOS_SKY_DISKS_ALL : NUMOS_SKY_DISKS_NONE);
+          skyRadiance = skyProviderHazeSky(skyRadiance, ray.origin, ray.direction, 2u, /*weight=*/ 1.0f);
+          if (reading != 0u)
+          {
+            disks = max(withDisks - skyRadiance, vec3(0.0f));
+          }
+          else if (cb.skyDisplayLimit > 0.0f && skyDisplayLuminance(skyRadiance) > 1000.0f * cb.skyDisplayLimit)
+          {
+            withDisks = skyRadiance;
+          }
+          else
+          {
+            break;
+          }
+        }
+        skyRadiance = disks + skyDisplayLimitWithoutDisks(skyRadiance, cb.skyDisplayGain, cb.skyDisplayFloor,
+                                                          cb.skyDisplayLimit, cb.skyPalette, skyProviderHeight(ray.direction));
       }
       else
       {
