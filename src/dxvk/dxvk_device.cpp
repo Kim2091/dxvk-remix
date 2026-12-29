@@ -701,7 +701,10 @@ namespace dxvk {
     m_postFx(device),
     m_srgbDither(device),
     m_capturer(new GameCapturer(device, m_sceneManager, m_exporter.get())),
-    m_lastKnownWindowHandle((HWND) 0) { }
+    m_lastKnownWindowHandle((HWND) 0) {
+    // The lenses belong to the scene manager, which is made before the resources they register with.
+    m_sceneManager.getLensManager().registerResizeEvents(m_rtResources);
+  }
 
   RtxTextureManager& DxvkObjects::getTextureManager() {
     return *m_textureManager;

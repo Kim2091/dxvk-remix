@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-29
+
+### No crash at the start from the lenses
+Since "Resolution changes free the old frame images first" the lens code registered itself in a list that did not exist yet. Depending on what was in memory, the game crashed right at the start, or it started and a resolution change did not free the lens images. It registers once the list exists now.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-27
 
 ### Remix lets go of the graphics device when the game does
