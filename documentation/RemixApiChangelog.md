@@ -132,7 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `remixapi_DestroyConfigLayer` and `remixapi_GetConfigValue`. No interface or header change.
   See `docs/RemixApi.md`, "Updates and config layers through the bridge".
 
-- 2026-12-26: version 1.23.0, the water simulation. Two interface slots at the end of the table,
+- 2026-12-26: version 1.26.0, the water simulation. 1.23 to 1.25 belong to the Fallout 4 and Skyrim lines. The slot
+  after `DrawParticleBatch` is the one of their `SetFogVolumes` (1.25) and stays null here
+  (`ReservedSetFogVolumes`). Then two interface slots at the end of the table,
   also as exports: `SetWaterSim` with `remixapi_WaterSimInfo` (`REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO`
   = 0x4E560108) and `AddWaterDisturbance` with `remixapi_WaterDisturbanceInfo`
   (`REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO` = 0x4E560109). The category bit

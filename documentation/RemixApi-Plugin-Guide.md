@@ -902,7 +902,7 @@ bits:
 | `DECAL_STATIC`, `DECAL_DYNAMIC` | Decals blended over the surface beneath them. |
 | `ALPHA_BLEND_TO_CUTOUT` | Blended content that ray tracing should treat as alpha-tested. |
 | `TERRAIN`, `ANIMATED_WATER` | Terrain blends and water surfaces. |
-| `SLUDGE` | An opaque layer that floats on water, such as slime or duckweed, and that disturbances open while the [water simulation](WaterSimulation.md) runs. From API 1.23. |
+| `SLUDGE` | An opaque layer that floats on water, such as slime or duckweed, and that disturbances open while the [water simulation](WaterSimulation.md) runs. From API 1.26. |
 | `VIEWER_LIT` | People, in a game that lights its characters a little from the camera. They get `rtx.hostCalibration.viewerLight`. From API 1.22. |
 | `HEX_TILING` | Hides the visible repetition of a tiled ground, rock or dirt texture ([HexTiling.md](HexTiling.md)). Not for bricks, planks or tiles. From API 1.13. |
 | `THIRD_PERSON_PLAYER_MODEL`, `THIRD_PERSON_PLAYER_BODY` | The player's own body, kept out of the primary view but in shadows and reflections. |

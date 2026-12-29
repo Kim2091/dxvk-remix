@@ -207,7 +207,7 @@ namespace remix {
     Result< void >                    SetDistortionVolumes(const remixapi_DistortionVolume* volumes, uint32_t count);
     // Added in 1.17. Not available through the bridge.
     Result< void >                    DrawParticleBatch(const remixapi_ParticleBatchInfo& info);
-    // Added in 1.23. Both return REMIXAPI_ERROR_CODE_NOT_INITIALIZED on a runtime that does not have them.
+    // Added in 1.26. Both return REMIXAPI_ERROR_CODE_NOT_INITIALIZED on a runtime that does not have them.
     Result< void >                    SetWaterSim(const remixapi_WaterSimInfo& info);
     Result< void >                    AddWaterDisturbance(const remixapi_WaterDisturbanceInfo& info);
     remixapi_ErrorCode                GetGameValue(const char* key, char* out_buffer, uint32_t in_buffer_size, uint32_t* out_actual_size);

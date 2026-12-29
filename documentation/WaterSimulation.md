@@ -62,7 +62,7 @@ material: turn `rtx.waterSim.detail` off in a game with rivers.
 
 ## Ripples from the game
 
-Two functions of the Remix API (1.23, [reference](../docs/RemixApi.md#water-simulation-setwatersim--addwaterdisturbance-123)):
+Two functions of the Remix API (1.26, [reference](../docs/RemixApi.md#water-simulation-setwatersim--addwaterdisturbance-126)):
 
 - `AddWaterDisturbance` presses a round dent of a given radius and depth into the water at a position. It springs back and
   spreads out as waves. The runtime applies up to 32 per frame, in the order they come, so send the most important first.

@@ -2596,7 +2596,7 @@ and not recorded by the API recorder. How it works:
 
 ---
 
-## Water simulation: `SetWaterSim` / `AddWaterDisturbance` (1.23)
+## Water simulation: `SetWaterSim` / `AddWaterDisturbance` (1.26)
 
 ```c
 typedef struct remixapi_WaterSimInfo {
@@ -2636,8 +2636,8 @@ scene, disturbances are dropped.
   disturbances open.
 
 `AddWaterDisturbance` returns `INVALID_ARGUMENTS` for a value that is not finite or a negative clear strength. Both slots
-are appended to `remixapi_Interface` in 1.23 (the runtime writes them only for callers that pass 1.23 or later), and both
-go through the 32-bit bridge for clients of 1.23 or later, one message per call.
+are appended to `remixapi_Interface` in 1.26 (the runtime writes them only for callers that pass 1.26 or later), and both
+go through the 32-bit bridge for clients of 1.26 or later, one message per call.
 
 ---
 
@@ -3027,9 +3027,9 @@ The runtime exports `REMIXAPI_VERSION_MAJOR`, `REMIXAPI_VERSION_MINOR`,
 `remixapi_InitializeLibrary` and check the return for
 `REMIXAPI_ERROR_CODE_INCOMPATIBLE_VERSION`.
 
-The API version is 1.23.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.22 append no slot to `remixapi_Interface`; 1.9
-appends `SetDistortionVolumes`, 1.17 appends `DrawParticleBatch`, and 1.23 appends `SetWaterSim` and
-`AddWaterDisturbance`. The sType `0x4E561005` is
+The API version is 1.26.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.24 append no slot to `remixapi_Interface`; 1.9
+appends `SetDistortionVolumes`, 1.17 appends `DrawParticleBatch`, 1.25 appends a slot that stays null here, and 1.26
+appends `SetWaterSim` and `AddWaterDisturbance`. The sType `0x4E561005` is
 reserved for layered materials, which are deferred to a later version; `QueryStructSupport`
 reports revision 0 for it. See "Version numbers shared with the Fallout 4 line" below for 1.14 to 1.16
 and the sTypes `0x4E56100B` and `0x4E56100C`. The runtime accepts a caller with the same major
@@ -3081,7 +3081,11 @@ layouts, revisions and slots mean the same thing on both lines:
   (`remixapi_LightInfoFalloffEXT`, `0x4E561011`), and the category bit `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`
   (`1u << 31`). The dielectric specular gets revision 3, and
   `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` comes to this line. It appends no interface slot.
-- 1.23 is the water simulation: the slots `SetWaterSim` and `AddWaterDisturbance` with `remixapi_WaterSimInfo`
+- 1.23 is a version of the Fallout 4 line: the soft edge of a particle instance (`remixapi_InstanceInfoSoftEdgeEXT`).
+  Dev does not have the struct yet. It appends no interface slot, so a 1.23 caller gets the 1.17 table.
+- 1.24 and 1.25 are versions of the Skyrim line: revision 2 of the cover layer, and banks of fog (`SetFogVolumes`).
+  Dev has neither yet. The slot of `SetFogVolumes` is kept free as `ReservedSetFogVolumes` and is null.
+- 1.26 is the water simulation: the slots `SetWaterSim` and `AddWaterDisturbance` with `remixapi_WaterSimInfo`
   (`0x4E560108`) and `remixapi_WaterDisturbanceInfo` (`0x4E560109`), and the category bit
   `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE` (`1u << 27`). NVIDIA's header numbers these structs 30 and 31, which this
   header does not use.

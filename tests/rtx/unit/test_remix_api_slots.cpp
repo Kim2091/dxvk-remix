@@ -106,10 +106,14 @@ namespace dxvk {
     // 1.10 to 1.16 append no slot, so they get the 1.9 interface; 1.17 appends DrawParticleBatch.
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 9, 0), kDistortionInterfaceBytes, "1.9.0 client keeps its canary");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 16, 0), kDistortionInterfaceBytes, "1.16.0 client keeps its canary");
-    // 1.18 to 1.22 append no slot, so they get the 1.17 interface; 1.23 appends SetWaterSim and AddWaterDisturbance.
+    // 1.18 to 1.24 append no slot, so they get the 1.17 interface; 1.25 appends the slot of SetFogVolumes, and 1.26
+    // appends SetWaterSim and AddWaterDisturbance.
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 17, 0), kParticleBatchInterfaceBytes, "1.17.0 client keeps its canary");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 22, 0), kParticleBatchInterfaceBytes, "1.22.0 client keeps its canary");
-    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 23, 0), kCurrentInterfaceBytes, "1.23.0 client gets the whole interface");
+    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 23, 0), kParticleBatchInterfaceBytes, "1.23.0 client keeps its canary");
+    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 24, 0), kParticleBatchInterfaceBytes, "1.24.0 client keeps its canary");
+    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 25, 0), kParticleBatchInterfaceBytes + sizeof(void*), "1.25.0 client keeps its canary");
+    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 26, 0), kCurrentInterfaceBytes, "1.26.0 client gets the whole interface");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH),
                             kCurrentInterfaceBytes, "client at the runtime's version");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH + 1),
@@ -427,7 +431,7 @@ namespace dxvk {
             "a tint update passes its checks and needs a device");
   }
 
-  // A 1.23 client gets the water simulation slots. Without a registered device they check their arguments and stop.
+  // A 1.26 client gets the water simulation slots. Without a registered device they check their arguments and stop.
   void testWaterSimSlots() {
     // The bridge fills these structs in a process of another pointer size, and clients allocate them.
     static_assert(sizeof(remixapi_WaterSimInfo) == 24 && offsetof(remixapi_WaterSimInfo, clearAllDisturbances) == 16);
@@ -437,10 +441,11 @@ namespace dxvk {
 
     remixapi_InitializeLibraryInfo info = {};
     info.sType = REMIXAPI_STRUCT_TYPE_INITIALIZE_LIBRARY_INFO;
-    info.version = REMIXAPI_VERSION_MAKE(1, 23, 0);
+    info.version = REMIXAPI_VERSION_MAKE(1, 26, 0);
     remixapi_Interface interf = {};
-    require(remixapi_InitializeLibrary(&info, &interf) == REMIXAPI_ERROR_CODE_SUCCESS, "1.23 client initializes");
-    require(interf.SetWaterSim != nullptr && interf.AddWaterDisturbance != nullptr, "1.23 client gets the water simulation slots");
+    require(remixapi_InitializeLibrary(&info, &interf) == REMIXAPI_ERROR_CODE_SUCCESS, "1.26 client initializes");
+    require(interf.SetWaterSim != nullptr && interf.AddWaterDisturbance != nullptr, "1.26 client gets the water simulation slots");
+    require(interf.ReservedSetFogVolumes == nullptr, "the slot of SetFogVolumes stays empty");
 
     const auto accepted = REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
     const auto invalid = REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;

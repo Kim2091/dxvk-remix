@@ -122,8 +122,15 @@ namespace {
                  "1.21 appends no slot");
     testAccepted(REMIXAPI_VERSION_MAKE(1, 22, 0), offsetof(remixapi_Interface, DrawParticleBatch) + sizeof(void*),
                  "1.22 appends no slot");
-    testAccepted(REMIXAPI_VERSION_MAKE(1, 23, 0), offsetof(remixapi_Interface, AddWaterDisturbance) + sizeof(void*),
-                 "a 1.23 client gets the water simulation slots");
+    // The released Fallout 4 plugin is a 1.23 client. A longer interface overwrote its stack.
+    testAccepted(REMIXAPI_VERSION_MAKE(1, 23, 0), offsetof(remixapi_Interface, DrawParticleBatch) + sizeof(void*),
+                 "1.23 (Fallout 4 line) appends no slot");
+    testAccepted(REMIXAPI_VERSION_MAKE(1, 24, 0), offsetof(remixapi_Interface, DrawParticleBatch) + sizeof(void*),
+                 "1.24 (Skyrim line) appends no slot");
+    testAccepted(REMIXAPI_VERSION_MAKE(1, 25, 0), offsetof(remixapi_Interface, ReservedSetFogVolumes) + sizeof(void*),
+                 "a 1.25 client (Skyrim line) gets the slot of SetFogVolumes");
+    testAccepted(REMIXAPI_VERSION_MAKE(1, 26, 0), offsetof(remixapi_Interface, AddWaterDisturbance) + sizeof(void*),
+                 "a 1.26 client gets the water simulation slots");
 
     testRejected(REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR + 1, 0), "a client with a newer minor");
     testRejected(REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR + 1, 0, 0), "a client with a newer major");

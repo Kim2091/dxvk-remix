@@ -88,7 +88,7 @@ While one weather blended into the next, every small move of the cloud layer thr
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
 
-### Water can move with simulated waves (Remix API 1.23)
+### Water can move with simulated waves (Remix API 1.26)
 Animated water scrolled a normal map over a flat surface. NVIDIA's water simulation can now move it instead: wind waves that tilt the light and hide each other, a water line that follows the shore, ripples where a game reports a splash, and a floating layer such as sludge that opens around them. The wind waves need nothing from the game, so they also work in D3D9 games. Reflection, sun sparkle, colour and shore line of a material's own water look stay and use the simulated waves. The simulation has G-buffer shaders of its own, which are bound only while it runs. All other shaders are unchanged.
 - Options: added `rtx.waterSim.*` (`rtx.waterSim.enable` off by default, `rtx.waterSim.sludge.enable` off) and `rtx.sludgeTextures`. The graphics presets leave them alone.
 - API: `SetWaterSim` and `AddWaterDisturbance`, two new interface slots, and `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE`. Both functions go through the 32-bit bridge. USD category `remix_category:sludge`.
