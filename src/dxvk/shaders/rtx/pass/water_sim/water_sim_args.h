@@ -145,6 +145,13 @@ struct WaterSimArgs {
   float shoreRefractionGap;
   // If the shore hit is under water, the ray origin moves shoreStepBack (max half the camera distance) before the water mesh hit, to hit the water again.
   float shoreStepBack;
+
+  // One over the length of the main waves of each cascade in world units. Waves that a pixel can no longer show are replaced
+  // by larger copies of themselves, see waterSimSampleWaves.
+  float wave0InvLength;
+  float wave1InvLength;
+  float pad0;
+  float pad1;
 };
 
 // Bits of WaterSimArgs::detailFlags.

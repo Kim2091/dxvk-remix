@@ -183,8 +183,34 @@ bool waterSimEvaluate(vec3 position, vec3 geometryNormal, vec3 viewDirection, fl
   return true;
 }
 
+// Returns the slope of one cascade of the wind waves along the two plane axes.
+// A pixel that covers more than a quarter of a wave would average the waves away and leave a mirror. From there on the tile
+// is laid out larger, by doublings that blend into each other, so that the water keeps its steepness at every distance.
+vec2 waterSimSampleWaves(Sampler2D<float4> waves, vec2 planePosition, vec2 footprintAlong, vec2 footprintAcross, float footprint,
+                         float invTileSize, vec2 rotation, float invWaveLength)
+{
+  const float level = clamp(log2(max(4.0 * footprint * invWaveLength, 1.0)), 0.0, 10.0);
+  const float blend = frac(level);
+  const float fineScale = invTileSize * exp2(-floor(level));
+  const float coarseScale = 0.5 * fineScale;
+
+  // Both are read unconditionally, see waterSimEvalDetail.
+  const vec2 fine = waves.SampleGrad(
+    waterSimDetailUv(planePosition, fineScale, rotation),
+    waterSimDetailRotate(footprintAlong * fineScale, rotation),
+    waterSimDetailRotate(footprintAcross * fineScale, rotation)).yz;
+  const vec2 coarse = waves.SampleGrad(
+    waterSimDetailUv(planePosition, coarseScale, rotation),
+    waterSimDetailRotate(footprintAlong * coarseScale, rotation),
+    waterSimDetailRotate(footprintAcross * coarseScale, rotation)).yz;
+
+  // The two are unrelated waves, so dividing by the length of the weights keeps their mean steepness.
+  const vec2 weights = vec2(1.0 - blend, blend);
+  return waterSimDetailUnrotate((fine * weights.x + coarse * weights.y) / length(weights), rotation);
+}
+
 // Returns the slope of the detail along the two plane axes: the wind waves of the two cascades and the droplet rings.
-// The short waves fade out where the pixel footprint grows larger than they are. The textures are read unconditionally: a fetch
+// The textures are read unconditionally: a fetch
 // in divergent control flow broke the G-buffer kernel.
 vec2 waterSimEvalDetail(vec3 position, vec3 viewDirection, float coneRadius, float spray)
 {
@@ -198,26 +224,16 @@ vec2 waterSimEvalDetail(vec3 position, vec3 viewDirection, float coneRadius, flo
   const float footprint = coneRadius / max(abs(dot(viewDirection, up)), 0.05);
   const vec2 footprintAlong = alongView * footprint;
   const vec2 footprintAcross = vec2(-alongView.y, alongView.x) * coneRadius;
-  // The short waves and the rings have fixed sizes in centimeters.
+  // The rings have a fixed size in centimeters.
   const float footprintCentimeters = footprint * cbWaterSim.invCentimeter;
 
   const float gust = waterSimGust(planePosition, cbWaterSim.gustInvSize, cbWaterSim.gustTime, cbWaterSim.gustMin);
 
-  // Wind waves: height and slopes in world units, the slopes along the axes of the tile.
-  const float scale0 = cbWaterSim.wave0InvTileSize;
-  const vec4 wave0 = WaterSimWaves0.SampleGrad(
-    waterSimDetailUv(planePosition, scale0, cbWaterSim.wave0Rotation),
-    waterSimDetailRotate(footprintAlong * scale0, cbWaterSim.wave0Rotation),
-    waterSimDetailRotate(footprintAcross * scale0, cbWaterSim.wave0Rotation));
-  const float scale1 = cbWaterSim.wave1InvTileSize;
-  const vec4 wave1 = WaterSimWaves1.SampleGrad(
-    waterSimDetailUv(planePosition, scale1, cbWaterSim.wave1Rotation),
-    waterSimDetailRotate(footprintAlong * scale1, cbWaterSim.wave1Rotation),
-    waterSimDetailRotate(footprintAcross * scale1, cbWaterSim.wave1Rotation));
-
-  vec2 slope = waterSimDetailUnrotate(wave0.yz, cbWaterSim.wave0Rotation) * gust;
-  const float fade1 = 1.0 - smoothstep(4.0, 16.0, footprintCentimeters);
-  slope += waterSimDetailUnrotate(wave1.yz, cbWaterSim.wave1Rotation) * (gust * fade1);
+  vec2 slope = gust * (
+    waterSimSampleWaves(WaterSimWaves0, planePosition, footprintAlong, footprintAcross, footprint,
+                        cbWaterSim.wave0InvTileSize, cbWaterSim.wave0Rotation, cbWaterSim.wave0InvLength) +
+    waterSimSampleWaves(WaterSimWaves1, planePosition, footprintAlong, footprintAcross, footprint,
+                        cbWaterSim.wave1InvTileSize, cbWaterSim.wave1Rotation, cbWaterSim.wave1InvLength));
 
   if ((cbWaterSim.detailFlags & WATER_SIM_DETAIL_FLAG_RINGS) != 0)
   {

@@ -697,6 +697,11 @@ namespace dxvk {
     args.wave1Rotation = waveRotation(1);
     args.wave0InvTileSize = 1.f / waveTileSize(0);
     args.wave1InvTileSize = 1.f / waveTileSize(1);
+    // Wind waves longer than the split are in the first cascade, which otherwise holds only the swell.
+    const float splitLength = worldUnits(kWaveSplitLengthMeters);
+    const float minLength = worldUnits(kMinWaveLengthMeters);
+    args.wave0InvLength = 1.f / std::max(m_waveParams.peakLength > splitLength ? m_waveParams.peakLength : m_waveParams.swellLength, minLength);
+    args.wave1InvLength = 1.f / std::max(std::min(m_waveParams.peakLength, splitLength), minLength);
     args.gustInvSize = 1.f / worldUnits(std::max(gustSizeMeters(), 0.01f));
     args.gustTime = m_gustTime;
     args.gustMin = kGustMin;

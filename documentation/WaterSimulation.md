@@ -5,7 +5,8 @@ that uses the Remix API can add ripples where something touches the water: a spl
 the light, hide each other at low angles, and the water line follows the shore. The simulation comes from NVIDIA's RTX
 Remix. This page describes it as it is in Remix Plus.
 
-It is off by default and costs nothing while it is off. Its cost while it is on has not been measured yet.
+It is off by default and costs nothing while it is off. At a lake in Fallout 4 it did not lower the frame rate
+(measured before the larger waves in the distance were added).
 
 ## Using it
 
@@ -75,7 +76,9 @@ without a plugin has the wind waves only.
 
 - The grid follows the camera in whole cells and is anchored to the world: the waves stay where they are while the window
   moves, also when the host [moves its render origin](../docs/LargeWorldPrecision.md). Cells that enter the window start flat.
-  The ripples fade out from 30% to 44% of the window's width away from the camera. The wind waves have no such end.
+  The ripples fade out from 30% to 44% of the window's width away from the camera. The wind waves have no such end:
+  where they become too small for a pixel, from about 10 m away, larger copies of the same waves take over. Without that, the
+  water turned into a flat mirror in the distance.
 - The grid has no height. Water at every height shows the waves of its place, so two pools above each other share them.
 - Fixed steps of 1/60 s (at most 4 a frame) advance a wave equation. Heights are limited to
   `rtx.waterSim.maxHeightMeters`.
@@ -129,6 +132,6 @@ A disturbance clears as deep as its dent. Set `REMIXAPI_WATER_DISTURBANCE_BIT_SL
 
 The code comes from the dxvk-remix commits `878b12bc5e9`, `63e281adc06` and `a5894ee531d`. Different here: the shaders of its
 own instead of code in every shader, own numbers in the API, the moving render origin, the normal intensity of the material,
-captured water, and lengths that follow `rtx.sceneScale` everywhere. Left out:
+captured water, lengths that follow `rtx.sceneScale` everywhere, and larger wind waves in the distance. Left out:
 `rtx.displacement.silhouettesBehindTranslucency` (`9e2af3dacf7`), which SCCR displacement replaces, and the flag that keeps the
 water mesh out of the light of dry shore.
