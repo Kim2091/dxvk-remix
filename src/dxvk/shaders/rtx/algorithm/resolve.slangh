@@ -1488,10 +1488,13 @@ void resolveVertexUnorderedParticles<
 // for the resolve logic.
 // maxSteps caps the unordered hits walked below the pass's own limit (128 with RAY_TRACING_PRIMARY_RAY, else 32); the
 // PSR passes give rtx.unorderedResolve.psrMaxSteps, the others the limit itself.
+// SIMPLE_DECALS: the decals are read with isSimpleDecal (opaqueSurfaceMaterialInteractionCreate). Those with shader layers
+// are skipped, because their opacity comes from the layers.
 void resolveVertexUnordered<
   let RAY_FLAGS : uint,
   let ENABLE_DECALS : bool,
-  let ENABLE_PARTICLES : bool>(
+  let ENABLE_PARTICLES : bool,
+  let SIMPLE_DECALS : bool>(
   uint8_t resolveMode, Ray ray, uint rayMask,
   PortalSpace2BitsType portalSpace,
   bool useIntersectionBillboards,
@@ -1722,6 +1725,13 @@ void resolveVertexUnordered<
       continue;
     }
 
+#if OPAQUE_MATERIAL_SHADER_LAYERS
+    if (SIMPLE_DECALS && surface.hasShaderLayers)
+    {
+      continue;
+    }
+#endif
+
     if (isTriangle)
       surfaceInteraction = surfaceInteractionCreate<SurfaceGenerateTangents>(surface, rayInteraction, ray);
 
@@ -1761,7 +1771,8 @@ void resolveVertexUnordered<
       }
 
       OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteraction =
-        opaqueSurfaceMaterialInteractionCreate(opaqueSurfaceMaterial, surface, surfaceInteraction, rayInteraction);
+        opaqueSurfaceMaterialInteractionCreate(opaqueSurfaceMaterial, surface, surfaceInteraction, rayInteraction,
+          /* readsShaderLayers = */ true, /* isSimpleDecal = */ SIMPLE_DECALS);
       scaleViewModelEmission(rayInteraction, opaqueSurfaceMaterialInteraction);
 
       if (ENABLE_DECALS && isDecal)

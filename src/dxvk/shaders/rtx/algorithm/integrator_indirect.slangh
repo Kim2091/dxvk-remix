@@ -376,7 +376,7 @@ void integratePathVertex(
     uint numUnorderedInteractions = 0;
     
     LayerDistance layerDistance = layerDistanceNone();  // not used here
-    resolveVertexUnordered<RAY_FLAG_CULL_OPAQUE, true, true>(
+    resolveVertexUnordered<RAY_FLAG_CULL_OPAQUE, true, true, false>(
       resolveMode, unorderedResolveRay,
       unorderedRayMask, pathState.portalSpace,
       /* useIntersectionBillboards = */ cb.enableBillboardOrientationCorrection,

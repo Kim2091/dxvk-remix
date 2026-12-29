@@ -2188,11 +2188,12 @@ bool geometryResolverBlendFirstHitDecal(
   int surfaceIndex = -1;
   LayerDistance layerDistance = layerDistanceNone();
 
-  // The same walk as in the deferred decal pass (geometryResolverApplyUnorderedDecalsPass).
+  // The same walk as in the deferred decal pass (geometryResolverApplyUnorderedDecalsPass), with simpler decals.
   resolveVertexUnordered<
     RAY_FLAG_CULL_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES,
     true,
-    false>(
+    false,
+    true>(
     resolveModeSeparateUnorderedApproximations | resolveModeDecalMaterialBlending,
     resolveRay,
     unorderedRayMask,
@@ -2686,38 +2687,24 @@ void geometryResolverVertex(
 #if GBUFFER_FEATURE_INLINE_PSR_SAMPLING
     if (!push.usePSRPrepare)
     {
-      const RNG randomStateBeforePSR = randomState;
-
-      polymorphicSurfaceMaterialInteractionCalcPSRSample(
-        polymorphicSurfaceMaterialInteraction, randomState, rayInteraction,
-        surfaceMaterialInteractionReflectionPSRSample, surfaceMaterialInteractionTransmissionPSRSample,
-        diffuseLayerWeight, geometryResolverState.reflectionSelectedIntegrationSurface, selectedIntegrationSurfacePdf,
-        geometryResolverState.insideMedium, pstrPenetrateSurface);
-
-      geometryResolverState.performPSRR =
-        enablePSRR &&
-        surfaceMaterialInteractionReflectionPSRSample.performPSR;
-      geometryResolverState.performPSTR =
-        enablePSTR &&
-        surfaceMaterialInteractionTransmissionPSRSample.performPSR;
-
-      // A PSR surface takes its decal here and is sampled again with it. The walk runs only for PSR pixels.
+      // A PSR surface takes its decal here and is sampled again with it. The decal walk runs only for PSR pixels.
       // Every other pixel, also one that the decal keeps from PSR, takes its decal in the deferred decal pass.
-      PolymorphicSurfaceMaterialInteraction decalSurfaceMaterialInteraction = polymorphicSurfaceMaterialInteraction;
-      if (geometryResolverState.performedAnyPSR() && !isRaytracedRenderTarget &&
-          geometryResolverBlendFirstHitDecal(
-            geometryResolverState.pixelCoordinate, unorderedResolveRay, unorderedRayMask, geometryResolverState.portalSpace,
-            decalSurfaceMaterialInteraction))
+      // A loop, so that the sampling code is in the kernel once.
+      const RNG randomStateBeforePSR = randomState;
+      const bool oldReflectionSelectedIntegrationSurface = geometryResolverState.reflectionSelectedIntegrationSurface;
+      PolymorphicSurfaceMaterialInteraction sampledSurfaceMaterialInteraction = polymorphicSurfaceMaterialInteraction;
+      [loop]
+      for (uint sampleIndex = 0; sampleIndex < 2; ++sampleIndex)
       {
         randomState = randomStateBeforePSR;
         diffuseLayerWeight = vec3(0.0f);
         selectedIntegrationSurfacePdf = 1.0f;
         pstrPenetrateSurface = false;
         geometryResolverState.insideMedium = oldInsideMedium;
-        geometryResolverState.reflectionSelectedIntegrationSurface = false;
+        geometryResolverState.reflectionSelectedIntegrationSurface = oldReflectionSelectedIntegrationSurface;
 
         polymorphicSurfaceMaterialInteractionCalcPSRSample(
-          decalSurfaceMaterialInteraction, randomState, rayInteraction,
+          sampledSurfaceMaterialInteraction, randomState, rayInteraction,
           surfaceMaterialInteractionReflectionPSRSample, surfaceMaterialInteractionTransmissionPSRSample,
           diffuseLayerWeight, geometryResolverState.reflectionSelectedIntegrationSurface, selectedIntegrationSurfacePdf,
           geometryResolverState.insideMedium, pstrPenetrateSurface);
@@ -2729,10 +2716,18 @@ void geometryResolverVertex(
           enablePSTR &&
           surfaceMaterialInteractionTransmissionPSRSample.performPSR;
 
-        if (geometryResolverState.performedAnyPSR())
+        if (sampleIndex != 0 || !geometryResolverState.performedAnyPSR() || isRaytracedRenderTarget ||
+            !geometryResolverBlendFirstHitDecal(
+              geometryResolverState.pixelCoordinate, unorderedResolveRay, unorderedRayMask, geometryResolverState.portalSpace,
+              sampledSurfaceMaterialInteraction))
         {
-          polymorphicSurfaceMaterialInteraction = decalSurfaceMaterialInteraction;
+          break;
         }
+      }
+
+      if (geometryResolverState.performedAnyPSR())
+      {
+        polymorphicSurfaceMaterialInteraction = sampledSurfaceMaterialInteraction;
       }
     }
     else
@@ -3182,7 +3177,7 @@ void geometryPSRResolverVertex(
   vec3 decalEmissiveRadiance = vec3(0.0f);
   int surfaceIndex;
   LayerDistance layerDistance = layerDistanceNone();  // not used here
-  resolveVertexUnordered<RAY_FLAG_CULL_OPAQUE, true, true>(
+  resolveVertexUnordered<RAY_FLAG_CULL_OPAQUE, true, true, false>(
     resolveMode, unorderedResolveRay,
     unorderedRayMask, geometryPSRResolverState.portalSpace,
     /* useIntersectionBillboards = */ cb.enableBillboardOrientationCorrection,
@@ -4502,10 +4497,11 @@ void geometryResolverApplyUnorderedDecalsPass(ivec2 pixelCoordinate) {
     RAY_FLAG_CULL_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES,
     true,
 #ifdef GBUFFER_DECAL_PARTICLES
-    true>(
+    true,
 #else
-    false>(
+    false,
 #endif
+    false>(
     resolveMode,
     unorderedResolveRay,
     convertPrimaryRayMaskToUnordered(rayMask, OBJECT_MASK_ALL_UNORDERED),
