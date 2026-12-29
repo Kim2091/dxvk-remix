@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-29
+
+### Shaders of external effects keep their name
+A shader kept only a pointer to the name of its external effect, and that name was freed right after loading. The log then showed random characters in its place, and reading freed memory can also end the game. The shader keeps a copy now.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-27
 
 ### Resolution changes free the old frame images first
