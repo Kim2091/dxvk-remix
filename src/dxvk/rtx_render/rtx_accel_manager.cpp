@@ -4957,13 +4957,22 @@ namespace dxvk {
   }
 
   void AccelManager::buildTlas(Rc<DxvkContext> ctx) {
-    // BLAS and opacity micromap builds can run on frames without TLAS instances.
     if (m_vkInstanceBuffer == nullptr) {
-      m_sssTlasActive = false;
-      m_unorderedTlasEmpty = false; // Which TLAS is bound is unknown, so it is not "empty".
-      releaseScratchMemory(ctx);
-      return;
+      // No instance yet since the start, e.g. on the first frame of a scene whose BLASes are not ready. The ray tracing
+      // passes run all the same, and tracing against a null TLAS loses the device on NVIDIA (read of address 0 in the
+      // primary rays) although nullDescriptor is on. So the TLASes are built empty; the builds read no instance.
+      DxvkBufferCreateInfo info;
+      info.usage = VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                 | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR
+                 | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+      info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+      info.access = VK_ACCESS_TRANSFER_WRITE_BIT;
+      info.size = align(sizeof(VkAccelerationStructureInstanceKHR), kBufferAlignment);
+      m_vkInstanceBuffer = m_device->createBuffer(info, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, DxvkMemoryStats::Category::RTXAccelerationStructure, "Instance Buffer");
+      Logger::info("[AccelManager] ray tracing starts without any instance: empty TLASes built");
     }
+    // The next scene with instances may replace the buffer while this command list still refers to it.
+    ctx->getCommandList()->trackResource<DxvkAccess::Read>(m_vkInstanceBuffer);
 
     m_gpuCrashRecorder.recordScene(
       m_device->getCurrentFrameId(),

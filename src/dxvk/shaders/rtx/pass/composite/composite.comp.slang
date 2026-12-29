@@ -834,21 +834,25 @@ void applySkyDisplayLimit(uint2 pixelCoordinate, bool primaryMiss, vec3 radiance
   vec3 light = added / weight * cb.skyDisplayGain;
   if (cb.skyPalette.amount > 0.0f)
   {
+    const vec3 direction = cameraPixelCoordinateToDirection(cb.camera, pixelCoordinate).worldDirection;
+    const float up = normalize(worldToAtmosphereYUp(direction, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u)).y;
+    const vec3 sky = skyPaletteAt(cb.skyPalette, degrees(asin(clamp(up, -1.0f, 1.0f))));
+    // Clouds get the same colour and limit before a mountain as before the sky: peaks that stand in low clouds were pale
+    // cut-outs in front of the darker clouds beside them.
+    const vec3 clouds = clamp(cloudOverPixel.rgb * transmittance, vec3(0.0f), added) / weight * cb.skyDisplayGain;
+    vec3 air = light - clouds;
     if (primaryMiss)
     {
-      const vec3 direction = cameraPixelCoordinateToDirection(cb.camera, pixelCoordinate).worldDirection;
-      const float up = normalize(worldToAtmosphereYUp(direction, skyArgs.isZUp != 0u, skyArgs.flipUpAxis != 0u)).y;
-      const vec3 sky = skyPaletteAt(cb.skyPalette, degrees(asin(clamp(up, -1.0f, 1.0f))));
-      const vec3 clouds = clamp(cloudOverPixel.rgb * transmittance, vec3(0.0f), added) / weight * cb.skyDisplayGain;
-      light = skyPaletteColored(light - clouds, sky, cb.skyPalette.amount)
-            + skyPaletteColored(clouds, cb.skyPalette.clouds, cb.skyPalette.amount);
-      limit = skyPaletteLimit(cb.skyPalette, limit, cloudOverPixel.a);
+      air = skyPaletteColored(air, sky, cb.skyPalette.amount);
     }
-    else
+    else if (cb.skyPalette.haze.x >= 0.0f)
     {
-      // A negative colour: the haze keeps its own (rtx.skyProvider.paletteHaze).
-      light = skyPaletteColored(light, cb.skyPalette.haze, cb.skyPalette.haze.x < 0.0f ? 0.0f : cb.skyPalette.amount);
+      // The thicker the haze, the more it goes over to the sky's colour at this height, so that land the haze hides
+      // ends in the sky and not in a flat shape of another hue. A negative colour: the haze keeps its own (rtx.skyProvider.paletteHaze).
+      air = skyPaletteColored(air, lerp(cb.skyPalette.haze, sky, share * share), cb.skyPalette.amount);
     }
+    light = air + skyPaletteColored(clouds, cb.skyPalette.clouds, cb.skyPalette.amount);
+    limit = skyPaletteLimit(cb.skyPalette, limit, cloudOverPixel.a);
   }
   const vec3 shown = skyDisplayLimited(light, limit, cb.skyPalette);
   radianceOutput += (primaryMiss ? skyDisplayLifted(shown, cb.skyDisplayFloor) : shown) * weight - added;

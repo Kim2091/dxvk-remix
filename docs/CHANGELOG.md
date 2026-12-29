@@ -47,6 +47,24 @@ Since "Resolution changes free the old frame images first" the lens code registe
 When a Direct3D 9 game released its device, to quit or to make a new one, the Remix menu's renderer and the texture loading thread still held it. The old device stayed in memory with everything on it until the process ended, and its threads were cut off while they ran. They end in order now: the mod loaders first, then the texture loader and the file watcher, the menu with its input window, the denoisers and upscalers, the neural radiance cache, and at last the shader manager and RTX IO. A Remix API host that destroys the game's device without `remixapi_Shutdown` gets `REMIX_DEVICE_WAS_NOT_REGISTERED` from later calls instead of a call into the freed device. Direct3D 11 games keep their device until the process ends, as before, and an overlay's short Direct3D 9 device beside such a game no longer shuts Remix down.
 - Options: none.
 - From upstream b5376509ad9 and d4181f42f38, with an order for the parts that only Remix Plus has.
+### No more pale squares in the haze of closed rooms and caves
+In a closed place one sky ray in thousands finds a crack between two walls or rocks. With the bright day outside, that one spot of the v3 haze became a pale square for half a second. Air that sees less than 15 % of the sky now fades to seeing none. Air under trees, in doorways and by windows sees more than that and keeps its light. It is preset-independent, because it corrects the picture.
+- Options: added `rtx.atmosphere.hazeSkyVisibilityPinholes` (0.15, 0 = every ray counts as before).
+- Commits: the commit that adds this entry.
+
+### No lost graphics device when ray tracing starts with an empty scene
+On the first ray traced frame of a scene none of whose meshes were ready, there was no acceleration structure at all, and NVIDIA drivers lost the device on it. Empty ones are built now, and the log says so once.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Water and mirrors show the sky as bright as the sky itself
+With `rtx.skyProvider.displayLimit` set, the glow that thin clouds make of the sun counted as the sun's disk in reflections and stayed far above the limit, so a lake could turn white at sunset. Only the disks themselves stay above it now. Water and polished surfaces whose reflection the indirect pass traces follow the limit as well; surfaces with a roughness above 0.4 keep the sky's true light. Nothing changes while the limit and the other display settings of the sky are off.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Clouds and thick haze look the same before mountains as before the sky
+With `rtx.skyProvider.paletteAmount` set, low clouds in front of a mountain did not get the palette's cloud colour and limit, so peaks were pale cut-outs. They get both now, and thick haze over land goes over to the sky's colour at the same height. Nothing changes while the palette is off.
+- Options: none.
 - Commits: the commit that adds this entry.
 
 ### Resolution changes free the old frame images first
