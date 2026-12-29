@@ -7103,7 +7103,7 @@ extern "C"
       // Startup and the D3D9 device's slots.
       dxvk::remix_api::fillDeviceEntries(interf);
     }
-    static_assert(sizeof(interf) == 488, "Add/remove function registration");
+    static_assert(sizeof(interf) == 496, "Add/remove function registration");
 
     // Older clients allocate a shorter interface, so only the prefix they know is written.
     std::memcpy(out_result, &interf, remixapi_version::clientInterfaceSize(info->version));
