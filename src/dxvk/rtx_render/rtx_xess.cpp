@@ -140,6 +140,15 @@ namespace dxvk {
     m_initialized = false;
   }
 
+  void DxvkXeSS::releaseOnResize(const ResizeRelease& release) {
+    // The context is made for the output resolution, and is asked for the render resolution of a preset.
+    // Without a context, dispatch() makes a new one.
+    if (release.targetExtent) {
+      destroyXeSSContext();
+      m_initialized = false;
+    }
+  }
+
   bool DxvkXeSS::supportsXeSS() {
     if (!m_supportChecked) {
       m_supported = validateXeSSSupport(device());

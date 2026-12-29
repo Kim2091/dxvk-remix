@@ -349,7 +349,7 @@ namespace dxvk {
 
     VkExtent3D setDownscaleExtent(const VkExtent3D& upscaleExtent);
 
-    VkExtent3D onInjectRtxFrameBegin(const VkExtent3D& upscaleExtent);
+    void onInjectRtxFrameBegin(const VkExtent3D& downscaledExtent, const VkExtent3D& upscaledExtent);
     void onInjectRtxFrameEnd(bool raytracedThisFrame);
     // Tells the game how long the picture shows a still object it does not draw (__world.framesToKeepStillObjects).
     void publishFramesToKeepStillObjects(bool raytracedThisFrame);

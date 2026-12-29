@@ -670,6 +670,10 @@ namespace dxvk {
      * used by the GPU can be safely destroyed.
      */
     void waitForIdle();
+
+    // Also waits until the finished command lists have dropped their references,
+    // so a resource whose last owner lets go of it afterwards is destroyed at once.
+    void waitForIdleAndReleaseResources();
     
     /**
      * \brief Adds a CPU delay to present calls.
