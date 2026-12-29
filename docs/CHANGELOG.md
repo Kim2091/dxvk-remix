@@ -34,6 +34,7 @@ Entry format:
 ### Shaders of external effects keep their name
 A shader kept only a pointer to the name of its external effect, and that name was freed right after loading. The log then showed random characters in its place, and reading freed memory can also end the game. The shader keeps a copy now.
 - Options: none.
+- Commits: the commit that adds this entry.
 
 ### No crash at the start from the lenses
 Since "Resolution changes free the old frame images first" the lens code registered itself in a list that did not exist yet. Depending on what was in memory, the game crashed right at the start, or it started and a resolution change did not free the lens images. It registers once the list exists now.
