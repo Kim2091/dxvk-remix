@@ -55,7 +55,8 @@ namespace dxvk {
 
     // A client allocates only the interface it knows, so the bytes behind it must stay untouched.
     // The client's part starts zeroed, so a null first or last pointer means that the runtime did not write it.
-    void testClientInterfaceSize(uint64_t version, size_t clientBytes, const char* pMessage) {
+    // lastSlotReserved: the last slot has no function in this runtime, and the client must find it null.
+    void testClientInterfaceSize(uint64_t version, size_t clientBytes, const char* pMessage, bool lastSlotReserved = false) {
       std::vector<uint8_t> buffer(sizeof(remixapi_Interface) + kCanaryBytes, kCanary);
       std::memset(buffer.data(), 0, clientBytes);
       require(initialize(version, buffer) == REMIXAPI_ERROR_CODE_SUCCESS, pMessage);
@@ -68,7 +69,7 @@ namespace dxvk {
       void* pLast = nullptr;
       std::memcpy(&pFirst, buffer.data(), sizeof(void*));
       std::memcpy(&pLast, buffer.data() + clientBytes - sizeof(void*), sizeof(void*));
-      require(pFirst != nullptr && pLast != nullptr, pMessage);
+      require(pFirst != nullptr && (pLast == nullptr) == lastSlotReserved, pMessage);
     }
 
     void testRejectedVersion(uint64_t version, const char* pMessage) {
@@ -112,7 +113,8 @@ namespace dxvk {
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 22, 0), kParticleBatchInterfaceBytes, "1.22.0 client keeps its canary");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 23, 0), kParticleBatchInterfaceBytes, "1.23.0 client keeps its canary");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 24, 0), kParticleBatchInterfaceBytes, "1.24.0 client keeps its canary");
-    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 25, 0), kParticleBatchInterfaceBytes + sizeof(void*), "1.25.0 client keeps its canary");
+    testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 25, 0), kParticleBatchInterfaceBytes + sizeof(void*), "1.25.0 client keeps its canary",
+                            /* lastSlotReserved */ true);
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(1, 26, 0), kCurrentInterfaceBytes, "1.26.0 client gets the whole interface");
     testClientInterfaceSize(REMIXAPI_VERSION_MAKE(REMIXAPI_VERSION_MAJOR, REMIXAPI_VERSION_MINOR, REMIXAPI_VERSION_PATCH),
                             kCurrentInterfaceBytes, "client at the runtime's version");
