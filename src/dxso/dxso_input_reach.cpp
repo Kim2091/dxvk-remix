@@ -408,6 +408,10 @@ namespace dxvk {
     return best;
   }
 
+  uint32_t dxsoAlphaOnlySamplers(const DxsoInputReach& ps) {
+    return ps.valid ? ps.alpha.samplers & ~ps.colour.samplers : 0u;
+  }
+
   uint32_t dxsoUnlitSamplers(const DxsoInputReach& ps, uint32_t candidates, uint32_t lights) {
     uint32_t unlit = 0;
     bool lit = false;

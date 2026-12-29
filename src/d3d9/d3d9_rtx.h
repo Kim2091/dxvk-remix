@@ -2087,8 +2087,11 @@ namespace dxvk {
         VkCompareOp alphaTestCompareOp = VK_COMPARE_OP_ALWAYS;
         uint8_t alphaTestReference = 0;
         std::array<uint64_t, caps::MaxTexturesPS> baseTextures = {};
-        // The pixel shader of an opaque pass whose only colour is a glow.
-        XXH64_hash_t glowShader = 0;
+        // The pixel shader of an opaque pass that can turn out to be a lighting base (D3D9Rtx::canBeLightingBase).
+        XXH64_hash_t possibleBaseShader = 0;
+        // The textures of which that pass reads only the alpha. 0 in every entry when its only colour is a glow.
+        std::array<uint64_t, caps::MaxTexturesPS> alphaOnlyTextures = {};
+        bool readsAlphaOnly = false;
         // The lighting base's emission map and how strongly it glows. The texture multiplied over the base scales it too.
         Rc<DxvkImageView> emissionMap;
         Vector3 emissionTint = Vector3(1.f);
@@ -2621,8 +2624,8 @@ namespace dxvk {
       std::vector<std::pair<uint32_t, Vector4>> keptRegisters;
       // A multiplying blend over a camera-relative draw, which is left out of the scene unless it paints a lighting base.
       bool relativeMultiply = false;
-      // The opaque draw's only colour is a glow, so a later pass can turn it into a lighting base.
-      bool glowOnly = false;
+      // A later pass can turn the opaque draw into a lighting base.
+      bool possibleBase = false;
       // The camera-relative draw was placed with its own camera from its own constants, so its
       // world positions do not depend on the main camera and it need not wait for this frame's camera.
       bool ownCamera = false;
@@ -2896,13 +2899,19 @@ namespace dxvk {
     // only in the last frame, so a prepass never shows and other untextured surfaces show at once.
     fast_frame_map<XXH64_hash_t> m_untexturedSurfaceShaders;
     fast_unordered_set m_passShaders;
-    // Pixel shaders that light a surface with its normal map and give it no colour but a glow. Such a pass is the whole
-    // surface in one engine and the lighting base of a texture multiplied over it in another, which only that later pass
-    // tells: m_paintedLater holds the mesh ranges it covered, and m_paintedLaterShaders the shaders of their first passes.
-    fast_unordered_map<bool> m_glowOnlyShaders;
-    bool glowsOnly(const D3D9CommonShader& shader);
-    fast_frame_set m_glowRanges;
-    fast_frame_set m_glowRangesPrevious;
+    // Pixel shaders that light a surface with its normal map and give it no colour but a glow, or that read a texture for
+    // its alpha alone. Such a pass is the whole surface in one engine and the lighting base of a texture multiplied over it
+    // in another, which only that later pass tells: m_paintedLater holds the mesh ranges it covered, and
+    // m_paintedLaterShaders the shaders of their first passes.
+    struct PossibleBase {
+      bool glowsOnly = false;
+      uint32_t alphaOnly = 0;
+      explicit operator bool() const { return glowsOnly || alphaOnly; }
+    };
+    fast_unordered_map<PossibleBase> m_possibleBaseShaders;
+    PossibleBase canBeLightingBase(const D3D9CommonShader& shader);
+    fast_frame_set m_possibleBaseRanges;
+    fast_frame_set m_possibleBaseRangesPrevious;
     fast_frame_set m_paintedLater;
     fast_frame_set m_paintedLaterPrevious;
     fast_unordered_set m_paintedLaterShaders;

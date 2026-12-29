@@ -542,6 +542,13 @@ namespace {
     require(dxsoUnlitSamplers(lit, 0x9u, 0x2u) == 0x1u, "Lit samplers: the glow is not told from the paint.");
     require(dxsoUnlitSamplers(lit, 0x1u, 0x2u) == 0u, "Lit samplers: a glow without a lit texture beside it is ruled out.");
     require(dxsoMostLitSamplers(lit, 0x1u) == 0u, "Lit samplers: a texture nothing multiplies is lit.");
+    require(dxsoAlphaOnlySamplers(lit) == 0u, "Alpha samplers: a texture of the colour is taken for a mask.");
+    // The same light and glow, with the alpha of s5 beside them, as the pass that draws a surface's light alone has it.
+    std::vector<uint32_t> light = house;
+    sample(light, { 5 });
+    light.insert(light.end(), { ins(kMov, 2), dst(kTemp, 4, 8), src(kTemp, 5, kWwww) });
+    light.insert(light.end(), { ins(kMov, 2), dst(kColorOut, 0), src(kTemp, 4) });
+    require(dxsoAlphaOnlySamplers(reach(light)) == 0x20u, "Alpha samplers: the texture read for its alpha alone is not found.");
 
     // Two paints blended with a weight, then lit: both are the paint, level.
     std::vector<uint32_t> blend;

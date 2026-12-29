@@ -104,6 +104,11 @@ namespace dxvk {
   // Returns 0 for a shader that could not be followed, or when nothing multiplies any of them.
   uint32_t dxsoMostLitSamplers(const DxsoInputReach& ps, uint32_t candidates);
 
+  // The samplers whose texel reaches only the alpha and never the colour, as a pass that draws a surface's light alone
+  // reads the surface's texture for its holes. One bit per sampler register.
+  // Returns 0 for a shader that could not be followed.
+  uint32_t dxsoAlphaOnlySamplers(const DxsoInputReach& ps);
+
   // Of the samplers in candidates, those whose texel colour no light multiplies, such as a glow or a light map, when
   // another of them is lit. lights holds the samplers that can only be light, such as cube maps and shadow maps; a dot
   // product counts as light too. One bit per sampler register. Returns 0 for a shader that could not be followed.

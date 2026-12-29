@@ -28,6 +28,12 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-29
+
+### Skin stays its own colour under a second lamp
+A game can draw a surface's light first, tinted by a small helper texture, and multiply the surface's own texture over it in a later pass. With `rtx.worldSpaceCapture.skipRepeatPasses` the first pass was taken for the whole surface, so people's skin turned nearly black as soon as a lamp such as the player's own light reached them. A first pass that reads a texture only for its alpha now counts as light when that same texture is multiplied over it.
+- Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
+
 ## 2026-12-28
 
 ### Marked objects keep their outline behind an effect that writes over the scene

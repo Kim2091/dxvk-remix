@@ -7306,7 +7306,7 @@ namespace dxvk {
         !draw.water && draw.instancedStreams == 0;
       // A multiplied pass changes what the passes after it do. An untextured pass is known by the passes of other draws,
       // unless it is a plain layer.
-      const bool standsAlone = followsPasses && passBlend(rs) != ShaderPassBlend::Modulate && !draw.glowOnly &&
+      const bool standsAlone = followsPasses && passBlend(rs) != ShaderPassBlend::Modulate && !draw.possibleBase &&
         (!m_untexturedDraw || (rs[D3DRS_ALPHABLENDENABLE] && !rs[D3DRS_ZWRITEENABLE] && !addsOnlyReflection()));
       const bool writesDepth = rs[D3DRS_ZENABLE] && rs[D3DRS_ZWRITEENABLE];
       if (((placedAlone && standsAlone) || unchanged_draw::endsAnywhere(end)) && rs[D3DRS_CLIPPLANEENABLE] == 0 &&
@@ -7355,9 +7355,15 @@ namespace dxvk {
     // held only its light is multiplied over it the same way, and stays.
     if (followsPasses && !m_untexturedDraw && passBlend(d3d9State().renderStates) == ShaderPassBlend::Modulate) {
       const ShaderLightingSurface& surface = lightingSurface();
-      if (surface.glowShader != 0) {
+      // A pass that read only the alpha of the very texture that is multiplied over it held the light.
+      const uint32_t paintStage = surface.possibleBaseShader != 0 && surface.readsAlphaOnly ? findAlbedoStage() : kNoAlbedoStage;
+      const D3D9CommonTexture* pPaint = paintStage < caps::MaxTexturesPS && d3d9State().textures[paintStage] != nullptr
+        ? GetCommonTexture(d3d9State().textures[paintStage]) : nullptr;
+      const bool sameTexture = pPaint != nullptr && std::find(surface.alphaOnlyTextures.begin(), surface.alphaOnlyTextures.end(),
+                                                              pPaint->remixResourceId) != surface.alphaOnlyTextures.end();
+      if (surface.possibleBaseShader != 0 && (!surface.readsAlphaOnly || sameTexture)) {
         m_paintedLater.insert(meshRangeKey(vertexContext, drawContext));
-        m_paintedLaterShaders.insert(surface.glowShader);
+        m_paintedLaterShaders.insert(surface.possibleBaseShader);
       }
       // A surface that was drawn without a texture so far gets its texture here. It is noted even where this pass is
       // left out below, so that the next frame holds the untextured pass back and shows this one.
@@ -7382,15 +7388,23 @@ namespace dxvk {
       const uint64_t surfaceParts[2] = { rangeKey, placementKey(m_worldSpaceDraw.placement) };
       const XXH64_hash_t surfaceKey = XXH3_64bits(surfaceParts, sizeof(surfaceParts));
       const XXH64_hash_t pixelShader = d3d9State().pixelShader != nullptr ? d3d9State().pixelShader->GetCommonShader()->GetBytecodeHash() : 0;
-      if (!m_untexturedDraw && followsPasses && opaqueWithDepth && rangeKey != 0 &&
-          glowsOnly(*d3d9State().pixelShader->GetCommonShader())) {
+      const PossibleBase possibleBase = !m_untexturedDraw && followsPasses && opaqueWithDepth && rangeKey != 0
+        ? canBeLightingBase(*d3d9State().pixelShader->GetCommonShader()) : PossibleBase();
+      if (possibleBase) {
         ShaderLightingSurface& surface = lightingSurface();
-        surface.glowShader = pixelShader;
-        m_worldSpaceDraw.glowOnly = true;
-        m_glowRanges.insert(rangeKey);
-        // A mesh seen for the first time follows what its shader did on others, so its glow never shows for a frame.
+        surface.possibleBaseShader = pixelShader;
+        surface.readsAlphaOnly = !possibleBase.glowsOnly;
+        surface.alphaOnlyTextures.fill(0);
+        for (const uint32_t stage : bit::BitMask(surface.readsAlphaOnly ? possibleBase.alphaOnly : 0u)) {
+          if (stage < surface.alphaOnlyTextures.size() && d3d9State().textures[stage] != nullptr) {
+            surface.alphaOnlyTextures[stage] = GetCommonTexture(d3d9State().textures[stage])->remixResourceId;
+          }
+        }
+        m_worldSpaceDraw.possibleBase = true;
+        m_possibleBaseRanges.insert(rangeKey);
+        // A mesh seen for the first time follows what its shader did on others, so its light never shows for a frame.
         if (m_paintedLaterPrevious.count(rangeKey) != 0 ||
-            (m_paintedLaterShaders.count(pixelShader) != 0 && m_glowRangesPrevious.count(rangeKey) == 0)) {
+            (m_paintedLaterShaders.count(pixelShader) != 0 && m_possibleBaseRangesPrevious.count(rangeKey) == 0)) {
           noteLightingBase(surface);
           surface.passes.noteLightingBase();
           ++m_shaderLightPassesReplaced;
@@ -10789,12 +10803,16 @@ namespace dxvk {
     return (meshSamplers->second & samplers) != 0 ? stage : kNoAlbedoStage;
   }
 
-  bool D3D9Rtx::glowsOnly(const D3D9CommonShader& shader) {
-    const auto [entry, added] = m_glowOnlyShaders.try_emplace(shader.GetBytecodeHash(), false);
+  D3D9Rtx::PossibleBase D3D9Rtx::canBeLightingBase(const D3D9CommonShader& shader) {
+    const auto [entry, added] = m_possibleBaseShaders.try_emplace(shader.GetBytecodeHash());
     if (added) {
       const DxsoInputReach& reach = shader.GetInputReach();
-      const uint32_t paints = shader.GetSamplerRoles().colorMask & ~shader.GetSamplerRoles().normalMask;
-      entry->second = reach.valid && paints != 0 && shader.GetSamplerRoles().normalMask != 0 && dxsoMostLitSamplers(reach, paints) == 0;
+      const auto& roles = shader.GetSamplerRoles();
+      const uint32_t paints = roles.colorMask & ~roles.normalMask;
+      if (reach.valid && paints != 0 && roles.normalMask != 0) {
+        entry->second.glowsOnly = dxsoMostLitSamplers(reach, paints) == 0;
+        entry->second.alphaOnly = dxsoAlphaOnlySamplers(reach) & ~roles.normalMask;
+      }
     }
     return entry->second;
   }
@@ -17420,7 +17438,7 @@ namespace dxvk {
         !capture.stableRegisters.empty()) {
       return "placed by the camera";
     }
-    if (capture.glowOnly || capture.paintMixRepeat || capture.water || capture.instancedStreams != 0) {
+    if (capture.possibleBase || capture.paintMixRepeat || capture.water || capture.instancedStreams != 0) {
       return "part of another draw's surface, water or instanced";
     }
     if (capture.check != nullptr || capture.upFacing != nullptr) {
@@ -18724,8 +18742,8 @@ namespace dxvk {
     m_untexturedRangesPrevious = std::move(m_untexturedRanges);
     m_instanceDataPrevious = std::move(m_instanceDataCurrent);
     m_instanceDataCurrent.clear();
-    m_glowRangesPrevious = std::move(m_glowRanges);
-    m_glowRanges.clear();
+    m_possibleBaseRangesPrevious = std::move(m_possibleBaseRanges);
+    m_possibleBaseRanges.clear();
     m_paintedLaterPrevious = std::move(m_paintedLater);
     m_paintedLater.clear();
     m_untexturedRanges.clear();
