@@ -307,6 +307,12 @@ namespace dxvk
       AliasedResource m_primaryVirtualMotionVector;
       ResourceQueue m_primaryScreenSpaceMotionVectorQueue;
       Resource m_primaryScreenSpaceMotionVector;
+      // The first hit's depth and motion for frame generation, copied after the primary rays and before the PSR passes.
+      // They exist only while frame generation runs with rtx.dlfg.useFirstHitMotionAndDepth.
+      ResourceQueue m_firstHitDepthQueue;
+      Resource m_firstHitDepth;  // points at a resource from m_firstHitDepthQueue
+      ResourceQueue m_firstHitScreenSpaceMotionVectorQueue;
+      Resource m_firstHitScreenSpaceMotionVector;  // points at a resource from m_firstHitScreenSpaceMotionVectorQueue
       Resource m_primaryVirtualWorldShadingNormalPerceptualRoughness;
       AliasedResource m_primaryVirtualWorldShadingNormalPerceptualRoughnessDenoising;
       Resource m_primaryHitDistance;

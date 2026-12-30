@@ -421,7 +421,8 @@ public:
   OpacityMicromapManager* getOpacityMicromapManager() const { return m_opacityMicromapManager.get(); }
   // Bindless index of the per-surface software micromap table, UINT32_MAX = none.
   uint32_t getSoftwareOmmTableIndex() const;
-  // RaytraceArgs::coreMaterialTable, UINT32_MAX while the table is not current.
+  // RaytraceArgs::coreMaterialTable, UINT32_MAX while the table is not current or the scene has
+  // the water of rtx.waterSim.sludge.
   uint32_t getCoreMaterialTableIndex() const;
   // RaytraceArgs::coreMaterialExtTable, and the core table's surfaces per class (false while not current).
   uint32_t getCoreMaterialExtTableIndex() const;
@@ -457,6 +458,10 @@ public:
 
   uint32_t getStartInMediumMaterialIndex() { return m_startInMediumMaterialIndex; }
   
+  // Returns the index into the surface materials of the water that sludge opens into, see RtxWaterSim::Sludge.
+  // Returns SURFACE_INDEX_INVALID while sludge is off.
+  uint32_t getSludgeWaterMaterialIndex() const { return m_sludgeWaterMaterialIndex; }
+
   uint32_t getActivePOMCount() {return m_activePOMCount;}
 
   float getTotalMipBias();
@@ -958,6 +963,10 @@ private:
   std::optional<MaterialData> m_persistentStartInMediumMaterial;
   uint32_t m_startInMediumMaterialIndex = SURFACE_INDEX_INVALID;
   uint32_t m_fogStartInMediumMaterialIndex_inCache = kInvalidMaterialCacheIndex;
+  // The water that sludge opens into, uploaded after the camera medium.
+  uint32_t m_sludgeWaterMaterialIndex = SURFACE_INDEX_INVALID;
+  uint32_t m_sludgeWaterMaterialIndex_inCache = kInvalidMaterialCacheIndex;
+  uint32_t m_lastUploadedSludgeWaterMaterialIndexInCache = kInvalidMaterialCacheIndex;
   uint32_t m_externalStartInMediumMaterialIndex_inCache = kInvalidMaterialCacheIndex;
   uint32_t m_startInMediumMaterialIndex_inCache = kInvalidMaterialCacheIndex;
   uint32_t m_lastResolvedStartInMediumMaterialIndexInCache = kInvalidMaterialCacheIndex;
@@ -969,6 +978,14 @@ private:
   slot_ranges::SlotRecordTable m_surfaceMaterialRecords { kSurfaceMaterialGPUSize, slot_ranges::CopySlots::WrittenByGpu };
   Rc<DxvkBuffer> m_uploadedSurfaceMaterialBuffer;
   void uploadSurfaceMaterials(const Rc<RtxContext>& ctx);
+  // Returns the number of records behind the surfaces' own: the camera medium, then the water that sludge opens into.
+  uint32_t extraSurfaceMaterialCount() const;
+  // Sets the indices of the records behind the surfaces' own.
+  void updateExtraSurfaceMaterialIndices(uint32_t surfaceCount);
+  // Tracks the material of the water that sludge opens into while the simulation uses it.
+  void trackSludgeWaterMaterial();
+  // Returns whether the scene has a surface that shows the water simulation.
+  bool hasSimulatedWater() const;
   Rc<DxvkBuffer> m_surfaceMaterialExtensionBuffer;
   Rc<DxvkBuffer> m_volumeMaterialBuffer;
 

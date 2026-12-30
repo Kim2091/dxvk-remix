@@ -732,6 +732,10 @@ struct RaytraceArgs {
   // rtx.displacement.terrainMaxLayers: the most terrain layers a hit blends. 0 = all.
   uint terrainMaxLayers;
 
+  // rtx.texturemanager.streamBySizeOnScreen: SamplerFeedbackBuffer holds SAMPLER_FEEDBACK_LEVEL_COUNT sample counts
+  // per texture. 0 = the finest mip level sampled per texture.
+  uint samplerFeedbackCountsSamples;
+
   // rtx.di.distantLightVisibility: 1 = RTXDI initial sampling traces the distant light candidate before it competes with
   // the local lights (rtxdi_distant_lights.slangh).
   uint enableRtxdiDistantLightVisibility;

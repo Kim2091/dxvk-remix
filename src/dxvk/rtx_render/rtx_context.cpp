@@ -834,6 +834,15 @@ namespace dxvk {
         rtOutput.m_primaryDepth = rtOutput.m_primaryDepthQueue.get();
         rtOutput.m_primaryScreenSpaceMotionVector = rtOutput.m_primaryScreenSpaceMotionVectorQueue.get();
 
+        // These queues are empty unless frame generation reads the first hit.
+        if (rtOutput.m_firstHitDepthQueue[1].isValid()) {
+          rtOutput.m_firstHitDepthQueue.next();
+          rtOutput.m_firstHitScreenSpaceMotionVectorQueue.next();
+        }
+
+        rtOutput.m_firstHitDepth = rtOutput.m_firstHitDepthQueue.get();
+        rtOutput.m_firstHitScreenSpaceMotionVector = rtOutput.m_firstHitScreenSpaceMotionVectorQueue.get();
+
         getCommonObjects()->getTextureManager().prepareSamplerFeedback(this);
 
         // Generate ray tracing constant buffer
@@ -1838,6 +1847,7 @@ namespace dxvk {
     constants.secondaryRayMaxInteractions = RtxOptions::secondaryRayMaxInteractions();
     constants.resolveFinalInteractionSkipsNonOpaque = RtxOptions::resolveFinalInteractionSkipsNonOpaque() ? 1u : 0u;
     constants.resolveKeepsCoplanarSurfaces = RtxOptions::resolveKeepsCoplanarSurfaces();
+    constants.samplerFeedbackCountsSamples = getCommonObjects()->getTextureManager().feedbackCountsSamples() ? 1u : 0u;
     constants.terrainMaxLayers = std::min(RtxOptions::Displacement::terrainMaxLayers(), uint32_t(TERRAIN_LAYERS_MATERIAL_MAX_LAYERS));
     // Cheaper foliage in secondary rays (rtx.foliageRays.*).
     constants.foliageRaysCullNonOpaqueFromBounce =
@@ -3841,13 +3851,23 @@ namespace dxvk {
 
     Resources::RaytracingOutput& rtOutput = getResourceManager().getRaytracingOutput();
 
+    const bool useFirstHit = rtOutput.m_firstHitDepth.isValid() && rtOutput.m_firstHitScreenSpaceMotionVector.isValid();
+    const Resources::Resource& depth = useFirstHit ? rtOutput.m_firstHitDepth : rtOutput.m_primaryDepth;
+    const Resources::Resource& motionVector = useFirstHit
+      ? rtOutput.m_firstHitScreenSpaceMotionVector : rtOutput.m_primaryScreenSpaceMotionVector;
+
+    // Frame generation can turn on before a frame has allocated its inputs.
+    if (!depth.isValid() || !motionVector.isValid()) {
+      return;
+    }
+
     DxvkFrameInterpolationInfo dlfgInfo = {
       m_device->getCurrentFrameId(),
       m_device->getCommon()->getSceneManager().getCamera(),
-      rtOutput.m_primaryScreenSpaceMotionVector.view,
-      rtOutput.m_primaryScreenSpaceMotionVector.image->info().layout,
-      rtOutput.m_primaryDepth.view,
-      rtOutput.m_primaryDepth.image->info().layout,
+      motionVector.view,
+      motionVector.image->info().layout,
+      depth.view,
+      depth.image->info().layout,
       // Camera cuts and resets reach DLSS-G as they reach the upscalers and FSR frame generation.
       m_resetHistory,
       dlfg ? m_common->metaDLFG().getInterpolatedFrameCount() : 1,

@@ -204,6 +204,13 @@ namespace dxvk {
             "Draws tear lines, pacing lines and a red bar on frames generated after a reset.");
         }
       }
+
+      if (developer && RtxOptions::frameGenerationType() != FrameGenerationType::None) {
+        RemixGui::Checkbox("Interpolate Glass and Mirrors by Their Own Surface", &DxvkDLFG::useFirstHitMotionAndDepthObject());
+        RemixGui::SetTooltipToLastRow(
+          "Generated frames move glass, mirrors and water with their own surface instead of with what is seen in or through them. "
+          "Try it when the edges or scratches of glass wobble in generated frames.");
+      }
     }
 
     void showUpscalerFailure(const Rc<DxvkContext>& ctx) {

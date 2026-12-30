@@ -85,6 +85,16 @@ interface IBasePayloadState
   // Whether to continue along the same ray past the previous hit
   property bool continueAlongRay { get; set; }
 
+#ifdef WATER_SIM_SAMPLE
+  // The water silhouettes of resolve.slangh: the distance from the flat water to the simulated surface that resolving
+  // continued past, or minus the refraction limit of the next water hit.
+  property float waterSurfaceDistance { get; set; }
+  // Whether the next water hit skips the silhouette test.
+  property bool skipWaterSilhouette { get; set; }
+  // How far behind the flat hit of the last water vertex its refraction starts, which PSR Prepare applies.
+  property float waterRefractionOffset { get; set; }
+#endif
+
 #ifdef RAY_PIPELINE
   // Returns if the caller should reorder before invokeHitObject, along with coherence hints to use
   bool shouldReorder(out uint coherenceHints, out uint numCoherenceHints);

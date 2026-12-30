@@ -207,6 +207,9 @@ namespace remix {
     Result< void >                    SetDistortionVolumes(const remixapi_DistortionVolume* volumes, uint32_t count);
     // Added in 1.17. Not available through the bridge.
     Result< void >                    DrawParticleBatch(const remixapi_ParticleBatchInfo& info);
+    // Added in 1.26. Both return REMIXAPI_ERROR_CODE_NOT_INITIALIZED on a runtime that does not have them.
+    Result< void >                    SetWaterSim(const remixapi_WaterSimInfo& info);
+    Result< void >                    AddWaterDisturbance(const remixapi_WaterDisturbanceInfo& info);
     remixapi_ErrorCode                GetGameValue(const char* key, char* out_buffer, uint32_t in_buffer_size, uint32_t* out_actual_size);
     // Added in 1.1. Both return REMIXAPI_ERROR_CODE_NOT_INITIALIZED on a runtime that does not have them.
     Result< uint32_t >                QueryStructSupport(uint32_t function, remixapi_StructType sType);
@@ -277,7 +280,7 @@ namespace remix {
         return status;
       }
 
-      static_assert(sizeof(remixapi_Interface) == 472,
+      static_assert(sizeof(remixapi_Interface) == 496,
                     "Change version, update C++ wrapper when adding new functions");
 
       remix::Interface interfaceInCpp = {};
@@ -1015,6 +1018,42 @@ namespace remix {
     info.pNext = nullptr;
     info.medium = medium;
     return m_CInterface.SetCameraMediumMaterial(&info);
+  }
+
+  struct WaterSimInfo : remixapi_WaterSimInfo {
+    WaterSimInfo() {
+      sType = REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO;
+      pNext = nullptr;
+      clearAllDisturbances = false;
+      STATIC_ASSERT_SIZEOF(remixapi_WaterSimInfo, 24);
+    }
+  };
+
+  inline Result< void > Interface::SetWaterSim(const remixapi_WaterSimInfo& info) {
+    if (!m_CInterface.SetWaterSim) {
+      return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
+    }
+    return m_CInterface.SetWaterSim(&info);
+  }
+
+  struct WaterDisturbanceInfo : remixapi_WaterDisturbanceInfo {
+    WaterDisturbanceInfo() {
+      sType = REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO;
+      pNext = nullptr;
+      position = { 0.f, 0.f, 0.f };
+      radius = 0.f;
+      strength = 0.f;
+      flags = 0;
+      sludgeClearStrength = 0.f;
+      STATIC_ASSERT_SIZEOF(remixapi_WaterDisturbanceInfo, 48);
+    }
+  };
+
+  inline Result< void > Interface::AddWaterDisturbance(const remixapi_WaterDisturbanceInfo& info) {
+    if (!m_CInterface.AddWaterDisturbance) {
+      return REMIXAPI_ERROR_CODE_NOT_INITIALIZED;
+    }
+    return m_CInterface.AddWaterDisturbance(&info);
   }
 
 

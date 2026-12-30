@@ -480,12 +480,13 @@ namespace dxvk {
     for (uint32_t i = 0; i < info.bindingCount; ++i) {
       slots.push_back(toSlot(info.bindings[i]));
     }
+    const SpirvCodeBuffer code(uint32_t(words.size()), words.data());
     p.shader = new DxvkShader(VK_SHADER_STAGE_COMPUTE_BIT, uint32_t(slots.size()), slots.data(),
                               { 0u, 0u, 0u, info.pushConstantSize },
-                              SpirvCodeBuffer(uint32_t(words.size()), words.data()),
+                              code,
                               DxvkShaderOptions(), DxvkShaderConstData());
     p.shader->setDebugName(info.name);
-    p.shader->generateShaderKey();
+    p.shader->generateShaderKey(code);
     p.shader->markBackgroundCompile();
     m_device->registerShader(p.shader, true);
     return p.shader;

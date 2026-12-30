@@ -191,6 +191,7 @@ nav:
       - Path tracing performance mode: documentation/PtPerformance.md
       - SHaRC radiance cache: documentation/SharcRadianceCache.md
       - SCCR displacement: documentation/SccrDisplacement.md
+      - Water simulation: documentation/WaterSimulation.md
       - Opacity micromaps: documentation/OpacityMicromap.md
       - Subsurface shadow rays: documentation/SubsurfaceShadowRays.md
       - Free camera: documentation/FreeCamera.md

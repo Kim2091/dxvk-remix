@@ -1093,6 +1093,34 @@ remixapi_ErrorCode REMIXAPI_CALL remixapi_SetCameraMediumMaterial(const remixapi
   return REMIXAPI_ERROR_CODE_SUCCESS;
 }
 
+remixapi_ErrorCode REMIXAPI_CALL remixapi_SetWaterSim(const remixapi_WaterSimInfo* info) {
+  ASSERT_REMIXAPI_PFN_TYPE(remixapi_SetWaterSim);
+  if (!info || info->sType != REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO) {
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  }
+  {
+    ClientMessage c(Commands::RemixApi_SetWaterSim);
+    send(c, info->clearAllDisturbances);
+  }
+  return REMIXAPI_ERROR_CODE_SUCCESS;
+}
+
+remixapi_ErrorCode REMIXAPI_CALL remixapi_AddWaterDisturbance(const remixapi_WaterDisturbanceInfo* info) {
+  ASSERT_REMIXAPI_PFN_TYPE(remixapi_AddWaterDisturbance);
+  if (!info || info->sType != REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO) {
+    return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+  }
+  {
+    ClientMessage c(Commands::RemixApi_AddWaterDisturbance);
+    send(c, info->position);
+    send(c, info->radius);
+    send(c, info->strength);
+    send(c, info->flags);
+    send(c, info->sludgeClearStrength);
+  }
+  return REMIXAPI_ERROR_CODE_SUCCESS;
+}
+
 remixapi_ErrorCode REMIXAPI_CALL remixapi_SetConfigVariable(const char* var, const char* value) {
   ASSERT_REMIXAPI_PFN_TYPE(remixapi_SetConfigVariable);
   if (!var || !value) {
@@ -1734,6 +1762,8 @@ extern "C" {
       interf.QueryStructSupport           = bridge_QueryStructSupport;
       interf.TakeIgnoredStructs           = bridge_TakeIgnoredStructs;
       interf.QueryFormatSupport           = bridge_QueryFormatSupport;
+      interf.SetWaterSim                  = remixapi_SetWaterSim;
+      interf.AddWaterDisturbance          = remixapi_AddWaterDisturbance;
       // The v-next slots are filled for clients of version 1.5 or later. Older clients keep them null, and
       // QueryStructSupport and QueryFormatSupport answer them as before. ImportD3D11Buffer stays null: a 32-bit game
       // has no D3D11 device behind the bridge.

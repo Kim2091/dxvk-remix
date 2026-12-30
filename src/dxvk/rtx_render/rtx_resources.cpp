@@ -37,6 +37,7 @@
 #include "rtx_scene_manager.h"
 #include "rtx_texture_manager.h"
 #include "rtx_debug_view.h"
+#include "rtx_dlfg.h"
 #include "rtx_xess.h"
 #include "rtx_fork_hooks.h"
 #include "rtx_external_effects.h"
@@ -448,6 +449,39 @@ namespace dxvk {
     const bool queueIsNeeded = ctx->isDLFGEnabled() || ctx->isFSRFGEnabled();
     const Resource& firstDepth = m_raytracingOutput.m_primaryDepthQueue[0];
 
+    // Pixels that are never written read as a ray miss, so frame generation and the upscalers do not take the clear
+    // value for a surface at the near plane.
+    const VkClearColorValue missDepth = {{ ctx->getCommonObjects()->getSceneManager().getGlobals().clearColorDepth, 0.0f, 0.0f, 0.0f }};
+    auto createDepth = [&](const std::string& name) {
+      return createImageResource(ctx, name.c_str(), m_downscaledExtent, VK_FORMAT_R32_SFLOAT,
+                                 1, VK_IMAGE_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D, 0, VK_IMAGE_USAGE_STORAGE_BIT, missDepth);
+    };
+
+    // The first hit images follow their option. They are separate from the primary ones, which every other pass reads.
+    const bool firstHitIsNeeded = queueIsNeeded && DxvkDLFG::useFirstHitMotionAndDepth();
+    const Resource& currentFirstHitDepth = m_raytracingOutput.m_firstHitDepthQueue[0];
+    const bool firstHitIsCurrent = firstHitIsNeeded
+      ? currentFirstHitDepth.isValid() && currentFirstHitDepth.image->info().extent == m_downscaledExtent
+      : !currentFirstHitDepth.isValid();
+
+    if (!firstHitIsCurrent) {
+      for (uint32_t queueIndex = 0; queueIndex < kDLFGMaxGPUFramesInFlight; ++queueIndex) {
+        Resource& firstHitDepth = m_raytracingOutput.m_firstHitDepthQueue[queueIndex];
+        Resource& firstHitMotionVector = m_raytracingOutput.m_firstHitScreenSpaceMotionVectorQueue[queueIndex];
+
+        if (firstHitIsNeeded) {
+          firstHitDepth = createDepth("first hit depth " + std::to_string(queueIndex));
+          firstHitMotionVector = createImageResource(ctx, std::string("first hit screen space motion vector " + std::to_string(queueIndex)).c_str(), m_downscaledExtent, VK_FORMAT_R16G16_SFLOAT);
+        } else {
+          firstHitDepth.reset();
+          firstHitMotionVector.reset();
+        }
+      }
+
+      m_raytracingOutput.m_firstHitDepthQueue.rewind();
+      m_raytracingOutput.m_firstHitScreenSpaceMotionVectorQueue.rewind();
+    }
+
     // Toggling frame generation reallocates only the queues rather than every render resolution resource.
     if (queueIsNeeded == m_dlfgResourceQueueAllocated && firstDepth.isValid() &&
         firstDepth.image->info().extent == m_downscaledExtent) {
@@ -461,7 +495,7 @@ namespace dxvk {
       Resource& motionVector = m_raytracingOutput.m_primaryScreenSpaceMotionVectorQueue[queueIndex];
 
       if (queueIndex == 0 || m_dlfgResourceQueueAllocated) {
-        primaryDepth = createImageResource(ctx, std::string("primary depth " + std::to_string(queueIndex)).c_str(), m_downscaledExtent, VK_FORMAT_R32_SFLOAT);
+        primaryDepth = createDepth("primary depth " + std::to_string(queueIndex));
         motionVector = createImageResource(ctx, std::string("primary screen space motion vector " + std::to_string(queueIndex)).c_str(), m_downscaledExtent, VK_FORMAT_R16G16_SFLOAT);
       } else {
         primaryDepth.reset();
@@ -1437,7 +1471,8 @@ namespace dxvk {
 
     // Sampler feedback buffer for texture streaming
     {
-      constexpr size_t sizeInBytes = SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT * sizeof(uint32_t);
+      // Room for the sample counts per level (rtx.texturemanager.streamBySizeOnScreen). Without them the start of it is used.
+      constexpr size_t sizeInBytes = SAMPLER_FEEDBACK_LEVEL_COUNT * SAMPLER_FEEDBACK_MAX_TEXTURE_COUNT * sizeof(uint32_t);
       {
         DxvkBufferCreateInfo feedInfo = {};
         {

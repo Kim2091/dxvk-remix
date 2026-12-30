@@ -52,7 +52,8 @@ minus `t`.
 
 A lens pixel shows a point `X`, the virtual position along `d'` at the virtual distance minus `t`. Its previous pixel
 is where the previous camera saw `X` through the previous frame's lens in the same slot
-(`lensReprojectPosition`):
+(`lensReprojectPosition`). Positions stay relative to the camera and the objectives here, so nothing is rounded to the
+float step at the camera's distance from the world origin:
 
 1. `X` includes the surface's own motion.
 2. The previous objective direction is `normalize(X - O')`, split into `dA` and `dT` along the previous axis `A'`.

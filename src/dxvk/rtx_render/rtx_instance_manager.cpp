@@ -1258,6 +1258,7 @@ namespace dxvk {
         currentInstance.surface.isHighlightHostile = currentInstance.testCategoryFlags(InstanceCategories::HighlightHostile);
         currentInstance.surface.isHeatSource = currentInstance.testCategoryFlags(InstanceCategories::HeatSource);
         currentInstance.surface.isViewerLit = currentInstance.testCategoryFlags(InstanceCategories::ViewerLit);
+        currentInstance.surface.isSludge = currentInstance.testCategoryFlags(InstanceCategories::Sludge);
 
         // Note: Skip the spritesheet adjustment logic in the surface interaction when using Ray Portal materials as this logic
         // is done later in the Surface Material Interaction (and doing it in both places will just double up the animation).

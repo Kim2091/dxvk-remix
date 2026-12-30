@@ -43,6 +43,36 @@ Since "Resolution changes free the old frame images first" the lens code registe
 
 ## 2026-12-27
 
+### Decals on glass and mirrors with the neural radiance cache or ray traced in-game screens
+Dirt, bullet holes and other decals on glass and mirrors were lost while the neural radiance cache or a ray traced in-game screen was on. Those modes choose the reflection and see-through rays during the camera ray, before the decal pass, and the decal pass then read the stored rays as if they were a surface. The camera ray now blends the decal in first, and the decal pass skips these pixels. The extra lookup runs only for glass and mirror pixels in these modes. Other modes are unchanged. To keep these kernels quick to compile, the camera ray reads such a decal without relief, a clear coat, its own reflectance and other extras, and leaves out decals made of shader layers, which stay missing there. Decals on an in-game screen itself still do not show while it is ray traced. Ported from upstream ca4d79caca8, 6d1b3eab36c and 82927c101be in an own form.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### Frame generation: glass and mirror pixels always have motion and depth
+When the glass and mirror pass resolves a pixel inline (neural radiance cache or ray traced in-game screens on), the camera ray now stores the depth and motion of the glass or mirror itself first. The mirror and glass passes replace them as before. A pixel where they find nothing to resolve no longer keeps values of an older frame, which DLSS and FSR frame generation, the upscalers and motion blur then read. New depth images start as empty sky instead of as a surface at the near plane, and frame generation is skipped for a frame whose inputs do not exist yet. The new option gives frame generation the motion and depth of the glass or mirror itself. It works for DLSS and FSR frame generation, and drifting clouds keep their own motion. Ported from upstream c0302866b6b in an own form: upstream writes a second pair of images in the G-buffer for every frame, here they are copied only while the option is on.
+- Options: added `rtx.dlfg.useFirstHitMotionAndDepth` (default off).
+- Commits: the commit that adds this entry.
+
+### Motion vectors stay exact far from the world's zero point
+Motion vectors, depth and the denoiser's camera matrices were computed from absolute world positions in 32-bit floats. Far from the world's zero point those get coarse, and the picture shimmered or smeared on things close to the camera, although nothing moved. Everything is relative to the camera now: the motion of surfaces, of what is seen in mirrors, glass and lenses, and of clouds, the depth of the G-buffer, the reprojection of ReSTIR GI, the matrices for NRD and for DLSS frame generation. It works with and without a moving render origin, which cancels out. `rtx.forceStaticSceneMotionVectors` has a corrected description.
+- Options: none added. `rtx.forceStaticSceneMotionVectors` has a new help text.
+- From upstream 4046a839b60, 78c26b74505, 113461bae0d, ab919f7e5c2 and 5d6e1408687. Lenses, clouds, depth and ReSTIR GI are our own part.
+- Docs: [LargeWorldPrecision.md](LargeWorldPrecision.md), [Lens.md](../documentation/Lens.md)
+- Commits: the commit that adds this entry.
+
+### The shaders built at the start follow the settings
+Remix builds the shaders it expects to need while the game starts. For the first ray traced pass that list was fixed. It missed kernels, for example the one for in-game screens with `rtx.enableStochasticAlphaBlend` off, so the game stuttered when the first screen came into view, and it had kernels the settings never use. The list now follows the settings: it has every kernel a scene can ask for with them, and no other. Kernels that turn out identical after compilation are built once and shared, which saves work at the start. The key that tells shaders apart now covers the whole shader. Reloading shaders while the game runs no longer races with threads that ask for one.
+Remix's own list of known shaders starts over once after this update. The driver's cache is not affected.
+- Options: none.
+- From upstream 0fd0dec77ef, with a shorter list than upstream's.
+- Commits: the commit that adds this entry.
+
+### Texture streaming by size on screen, and a texture budget by card memory (both off by default)
+Replacement textures can now be streamed by how many pixels show each mip level. When they do not fit the budget, the detail that the fewest pixels show goes first and the choice settles; before, the textures at the end of the list fell to their smallest mips. A second option limits the budget by the size of the card, and a third caps the size of every streamed texture. Ported from NVIDIA (2b67b9fed38), where the first two are on by default. `rtx.memory.keepOutOfView`, the memory limits of `rtx.vramBudget` and RTX IO work with it.
+- Options: added `rtx.texturemanager.streamBySizeOnScreen` (default off), `rtx.texturemanager.limitBudgetByGpuMemory` (default off), `rtx.texturemanager.maxResolution` (default 0, no limit).
+- Docs: [D3D9-Performance.md](D3D9-Performance.md)
+- Commits: the commit that adds this entry.
+
 ### Remix lets go of the graphics device when the game does
 When a Direct3D 9 game released its device, to quit or to make a new one, the Remix menu's renderer and the texture loading thread still held it. The old device stayed in memory with everything on it until the process ended, and its threads were cut off while they ran. They end in order now: the mod loaders first, then the texture loader and the file watcher, the menu with its input window, the denoisers and upscalers, the neural radiance cache, and at last the shader manager and RTX IO. A Remix API host that destroys the game's device without `remixapi_Shutdown` gets `REMIX_DEVICE_WAS_NOT_REGISTERED` from later calls instead of a call into the freed device. Direct3D 11 games keep their device until the process ends, as before, and an overlay's short Direct3D 9 device beside such a game no longer shuts Remix down.
 - Options: none.
@@ -125,6 +155,14 @@ While one weather blended into the next, every small move of the cloud layer thr
 ## 2026-12-26
 
 The entries of this day bring the world-space capture work of December to the trunk. World-space capture ray traces D3D9 games that draw with vertex shaders. [WorldSpaceShaderCaptureGuide.md](../documentation/WorldSpaceShaderCaptureGuide.md) is the way to set up a game, and [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md) is the reference. Every option named here is off by default unless the entry says otherwise, and `rtx.worldSpaceCapture.enable` is off by default as before. "Quiet mode" in the measurements is an RTX 5080 Laptop at reduced power.
+
+### Water can move with simulated waves (Remix API 1.26)
+Animated water scrolled a normal map over a flat surface. NVIDIA's water simulation can now move it instead: wind waves that tilt the light and hide each other, a water line that follows the shore, ripples where a game reports a splash, and a floating layer such as sludge that opens around them. The wind waves need nothing from the game, so they also work in D3D9 games. Reflection, sun sparkle, colour and shore line of a material's own water look stay and use the simulated waves. The simulation has G-buffer shaders of its own, which are bound only while it runs. All other shaders are unchanged.
+- Options: added `rtx.waterSim.*` (`rtx.waterSim.enable` off by default, `rtx.waterSim.sludge.enable` off) and `rtx.sludgeTextures`. The graphics presets leave them alone.
+- API: `SetWaterSim` and `AddWaterDisturbance`, two new interface slots, and `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE`. Both functions go through the 32-bit bridge. USD category `remix_category:sludge`.
+- Measured: no lower frame rate at a lake in Fallout 4 (three pairs, simulation off and on, in each of two runs). Compile time with a driver is not measured yet.
+- Commits: the commits that add this entry, from NVIDIA's `878b12bc5e9`, `63e281adc06` and `a5894ee531d`.
+- Docs: [WaterSimulation.md](../documentation/WaterSimulation.md), [RemixApi.md](RemixApi.md)
 
 ### Each water body can have its own look (Remix API 1.22)
 All animated water of a scene shared one wave strength, flow and layer scale, and deep water was black: it only absorbed light and scattered none back. A host can now set these per material, and give the water a colour of its own that the sky lights, a stronger or weaker reflection, a soft shore line and sun sparkle on its ripples. The colour gets darker under roofs, bridges and trees. Materials that set none of it keep their hashes and look as before.

@@ -18,6 +18,7 @@ where you set it. The full list of changes is in the [changelog](../../docs/CHAN
 | Feature | What it does | How it works | Where you set it |
 | :-- | :-- | :-- | :-- |
 | **SCCR displacement** | The default displacement mode: deep, stable relief on height-mapped surfaces, with an optional shell-tracing mode that keeps relief connected across triangle edges. | [SccrDisplacement.md](../../documentation/SccrDisplacement.md) | The graphics presets set its quality; materials in mods |
+| **Water simulation** | Wind waves, ripples and a water line that follows the shore, instead of a scrolling normal map. Off by default. From RTX Remix. | [WaterSimulation.md](../../documentation/WaterSimulation.md) | Alt+X developer menu, or a game's `rtx.conf` |
 | **Opacity micromaps** | Precomputed cut-out masks that let rays skip the transparent parts of foliage and fences in hardware. Their detail follows each texture's resolution. | [OpacityMicromap.md](../../documentation/OpacityMicromap.md) | On by default |
 | **Anti-culling** | Keeps objects the game culled outside the view in the ray traced scene, so shadows and bounced light do not flicker. From RTX Remix. | [AntiCullingSystem.md](../../documentation/AntiCullingSystem.md) | A game's `rtx.conf` |
 | **Terrain** | Bakes the game's layered terrain into one material for ray tracing. From RTX Remix. | [TerrainSystem.md](../../documentation/TerrainSystem.md) | A game's `rtx.conf` |

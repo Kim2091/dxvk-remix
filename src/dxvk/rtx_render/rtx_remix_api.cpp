@@ -1766,8 +1766,9 @@ namespace {
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE)               { result.set(InstanceCategories::HeatSource); }
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING)                { result.set(InstanceCategories::HexTiling); }
       if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT)                { result.set(InstanceCategories::ViewerLit); }
+      if (flags & REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE)                    { result.set(InstanceCategories::Sludge); }
       
-      static_assert((int)InstanceCategories::Count == 29, "Instance categories changed, please update Remix SDK");
+      static_assert((int)InstanceCategories::Count == 30, "Instance categories changed, please update Remix SDK");
       return result;
     }
 
@@ -3474,6 +3475,55 @@ namespace {
     });
     return REMIXAPI_ERROR_CODE_SUCCESS;
   } REMIXAPI_CATCH("SetupCamera")
+
+  remixapi_ErrorCode REMIXAPI_CALL remixapi_SetWaterSim(const remixapi_WaterSimInfo* info) try {
+    if (!info || info->sType != REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+    if (!remixDevice) {
+      return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+    }
+
+    std::lock_guard lock { s_mutex };
+    remixDevice->EmitCs([cInfo = *info](dxvk::DxvkContext* ctx) {
+      ctx->getCommonObjects()->metaWaterSim().setState(cInfo);
+    });
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  } REMIXAPI_CATCH("SetWaterSim")
+
+  remixapi_ErrorCode REMIXAPI_CALL remixapi_AddWaterDisturbance(const remixapi_WaterDisturbanceInfo* info) try {
+    if (!info || info->sType != REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+    // A value that is not finite would stay in the height field forever.
+    if (!std::isfinite(info->position.x) || !std::isfinite(info->position.y) || !std::isfinite(info->position.z) ||
+        !std::isfinite(info->radius) || !std::isfinite(info->strength)) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+
+    dxvk::WaterDisturbance disturbance = {};
+    disturbance.position = dxvk::Vector3(info->position.x, info->position.y, info->position.z);
+    disturbance.radius = std::max(info->radius, 0.f);
+    disturbance.strength = info->strength;
+    disturbance.clearStrength = (info->flags & REMIXAPI_WATER_DISTURBANCE_BIT_SLUDGE_CLEAR_ENABLED)
+      ? info->sludgeClearStrength
+      : std::abs(info->strength);
+    if (!std::isfinite(disturbance.clearStrength) || disturbance.clearStrength < 0.f) {
+      return REMIXAPI_ERROR_CODE_INVALID_ARGUMENTS;
+    }
+
+    dxvk::RemixApiDevice* remixDevice = tryAsDxvk();
+    if (!remixDevice) {
+      return REMIXAPI_ERROR_CODE_REMIX_DEVICE_WAS_NOT_REGISTERED;
+    }
+
+    std::lock_guard lock { s_mutex };
+    remixDevice->EmitCs([disturbance](dxvk::DxvkContext* ctx) {
+      ctx->getCommonObjects()->metaWaterSim().addDisturbance(disturbance);
+    });
+    return REMIXAPI_ERROR_CODE_SUCCESS;
+  } REMIXAPI_CATCH("AddWaterDisturbance")
 
   remixapi_ErrorCode REMIXAPI_CALL remixapi_SetCameraMediumMaterial(
     const remixapi_CameraMediumInfo* info) try {
@@ -7050,12 +7100,14 @@ extern "C"
       interf.ImportD3D9Buffer = remixapi_ImportD3D9Buffer;
       interf.SetDistortionVolumes = remixapi_SetDistortionVolumes;
       interf.DrawParticleBatch = remixapi_DrawParticleBatch;
+      interf.SetWaterSim = remixapi_SetWaterSim;
+      interf.AddWaterDisturbance = remixapi_AddWaterDisturbance;
       // The extern "C" vtable slots.
       dxvk::fork_hooks::remixApiVtableInit(interf);
       // Startup and the D3D9 device's slots.
       dxvk::remix_api::fillDeviceEntries(interf);
     }
-    static_assert(sizeof(interf) == 472, "Add/remove function registration");
+    static_assert(sizeof(interf) == 496, "Add/remove function registration");
 
     // Older clients allocate a shorter interface, so only the prefix they know is written.
     std::memcpy(out_result, &interf, remixapi_version::clientInterfaceSize(info->version));

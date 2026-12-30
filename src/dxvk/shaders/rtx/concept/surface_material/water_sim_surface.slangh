@@ -1,0 +1,275 @@
+/*
+* Copyright (c) 2026, NVIDIA CORPORATION. All rights reserved.
+*
+* Permission is hereby granted, free of charge, to any person obtaining a
+* copy of this software and associated documentation files (the "Software"),
+* to deal in the Software without restriction, including without limitation
+* the rights to use, copy, modify, merge, publish, distribute, sublicense,
+* and/or sell copies of the Software, and to permit persons to whom the
+* Software is furnished to do so, subject to the following conditions:
+*
+* The above copyright notice and this permission notice shall be included in
+* all copies or substantial portions of the Software.
+*
+* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+* IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+* FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+* THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+* LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+* FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+* DEALINGS IN THE SOFTWARE.
+*/
+#pragma once
+
+// Helpers for animated water that follows the water simulation. See documentation/WaterSimulation.md.
+// Only kernels that define WATER_SIM_SAMPLE include this file, and they are bound only while the simulation runs
+// (gbuffer_water.comp.slang). All other kernels see flat water. Closest hit and miss shaders must not define it: reading
+// the simulation's binding there faulted the GPU.
+
+#include "rtx/pass/water_sim/water_sim_detail.slangh"
+#include "rtx/utility/render_origin.slangh"
+
+// Returns the position on the water plane. The simulation is anchored in cache space, so that the waves stay where they are
+// when the host moves the render origin.
+vec2 waterSimPlanePosition(vec3 worldPosition)
+{
+  const vec3 cachePosition = renderToCachePosition(worldPosition);
+  return cb.isZUp ? cachePosition.xy : cachePosition.xz;
+}
+
+// Returns how strongly the simulated waves act at the position: 1 inside the simulated window, fading to 0 at its border.
+float waterSimWindowWeight(vec2 planePosition)
+{
+  const float gridSize = cbWaterSim.gridSize;
+  const vec2 cellOffset = abs(planePosition / cbWaterSim.cellSize - cbWaterSim.centerCell);
+  return 1.0 - smoothstep(0.3 * gridSize, 0.44 * gridSize, max(cellOffset.x, cellOffset.y));
+}
+
+// Returns, at the world position: the height with the long wind waves, the height of the simulated waves only, the landed
+// spray and the sludge clearing.
+float4 waterSimSample(vec3 worldPosition)
+{
+  const vec2 uv = frac(waterSimPlanePosition(worldPosition) / (cbWaterSim.cellSize * cbWaterSim.gridSize));
+  return WaterSimHeight.SampleLevel(uv, 0.0);
+}
+
+// Returns the slopes of the simulated waves along the two plane axes. The slopes of the wind waves come from waterSimEvalDetail.
+vec2 waterSimSlopes(vec3 worldPosition)
+{
+  const float cellSize = cbWaterSim.cellSize;
+  const vec3 axisU = vec3(cellSize, 0.0, 0.0);
+  const vec3 axisV = cb.isZUp ? vec3(0.0, cellSize, 0.0) : vec3(0.0, 0.0, cellSize);
+  const float left = waterSimSample(worldPosition - axisU).y;
+  const float right = waterSimSample(worldPosition + axisU).y;
+  const float down = waterSimSample(worldPosition - axisV).y;
+  const float up = waterSimSample(worldPosition + axisV).y;
+  return vec2(right - left, up - down) * (0.5 / cellSize);
+}
+
+// Returns how far the height field is below the view ray at height s above the rest level, from the side the ray comes from.
+// The value is positive while the ray is above the surface.
+float waterSimRayDepth(vec3 position, vec3 rayDirection, float cosUp, float side, float restDepth, float s)
+{
+  return side * (s - waterSimSample(position + rayDirection * ((s - restDepth) / cosUp)).x);
+}
+
+bool waterSimIsHorizontal(vec3 geometryNormal)
+{
+  const vec3 up = cb.isZUp ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+  return abs(dot(geometryNormal, up)) >= 0.8;
+}
+
+// Returns the normal of horizontal water with a slope along the two plane axes, on the side of the geometry normal.
+vec3 waterSimSlopeToNormal(vec2 slope, vec3 geometryNormal)
+{
+  const vec3 up = cb.isZUp ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+  const vec3 planeAxisV = cb.isZUp ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+  return normalize(up - slope.x * vec3(1.0, 0.0, 0.0) - slope.y * planeAxisV) * sign(dot(geometryNormal, up));
+}
+
+// Finds where the view ray hits the simulated surface.
+// Returns false when the position is not on water that the simulation moves.
+// The displacement goes from the flat hit to the displaced hit along the ray, faded out towards the border of the window. The
+// ray offset is the same as a signed distance along the ray, positive when the displaced hit lies behind the flat hit. The ray
+// hit distance is the distance from the ray origin to the flat hit, 0 when unknown: the walk never starts behind the origin.
+bool waterSimEvaluate(vec3 position, vec3 geometryNormal, vec3 viewDirection, float rayHitDistance,
+                      out vec3 displacement, out float rayOffset, out vec3 simNormal, out float weight, out float spray)
+{
+  displacement = vec3(0.0);
+  rayOffset = 0.0;
+  simNormal = geometryNormal;
+  weight = 0.0;
+  spray = 0.0;
+
+  const vec3 up = cb.isZUp ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+  if (!waterSimIsHorizontal(geometryNormal))
+  {
+    return false;
+  }
+
+  weight = waterSimWindowWeight(waterSimPlanePosition(position));
+  if (weight <= 0.0)
+  {
+    return false;
+  }
+
+  // Parallax: the view ray walks through the slab of possible wave heights and stops below the height field.
+  const vec3 rayDirection = -viewDirection;
+  const float cosUp = dot(rayDirection, up);
+  const float absCosUp = abs(cosUp);
+  vec3 surfacePosition = position;
+  if (cbWaterSim.pomSteps > 0 && absCosUp > 0.02)
+  {
+    const float side = cosUp < 0.0 ? 1.0 : -1.0;
+    const float slabHeight = cbWaterSim.walkBound;
+    // Heights s are measured from the rest level, restDepth below the flat hit.
+    const float restDepth = cbWaterSim.restDepth;
+    const float originDistance = rayHitDistance > 0.0 ? absCosUp * rayHitDistance + side * restDepth : slabHeight;
+    const float startHeight = clamp(originDistance, 0.0, slabHeight);
+
+    // About 3/4 of a cell per step, so that the steps cannot skip a crest at grazing angles.
+    const float cellsTravelled = (startHeight + slabHeight) * sqrt(1.0 - cosUp * cosUp) / (absCosUp * cbWaterSim.cellSize);
+    const uint stepCount = clamp(uint(ceil(cellsTravelled / 0.75)), cbWaterSim.pomSteps, max(cbWaterSim.pomMaxSteps, cbWaterSim.pomSteps));
+
+    float aboveS = side * startHeight;
+    float aboveDepth = waterSimRayDepth(position, rayDirection, cosUp, side, restDepth, aboveS);
+    // Without a crossing the ray leaves the slab below the surface.
+    float hitS = -side * slabHeight;
+    if (aboveDepth <= 0.0)
+    {
+      // The walk starts below the surface: at the slab entry that is the crossing, inside a wave the water stays flat.
+      hitS = startHeight < slabHeight ? 0.0 : aboveS;
+    }
+    else
+    {
+      for (uint i = 1; i <= stepCount; ++i)
+      {
+        float belowS = side * (startHeight - (startHeight + slabHeight) * float(i) / float(stepCount));
+        float belowDepth = waterSimRayDepth(position, rayDirection, cosUp, side, restDepth, belowS);
+        if (belowDepth <= 0.0)
+        {
+          // Bisect the crossing, then interpolate.
+          for (uint k = 0; k < 2; ++k)
+          {
+            const float middleS = 0.5 * (aboveS + belowS);
+            const float middleDepth = waterSimRayDepth(position, rayDirection, cosUp, side, restDepth, middleS);
+            if (middleDepth > 0.0)
+            {
+              aboveS = middleS;
+              aboveDepth = middleDepth;
+            }
+            else
+            {
+              belowS = middleS;
+              belowDepth = middleDepth;
+            }
+          }
+          hitS = lerp(aboveS, belowS, aboveDepth / (aboveDepth - belowDepth));
+          break;
+        }
+        aboveS = belowS;
+        aboveDepth = belowDepth;
+      }
+    }
+
+    // The waves fade out for rays almost parallel to the surface, and towards the border of the window.
+    rayOffset = (hitS * smoothstep(0.02, 0.08, absCosUp) - restDepth) / cosUp * weight;
+    displacement = rayDirection * rayOffset;
+    surfacePosition = position + displacement;
+  }
+
+  simNormal = waterSimSlopeToNormal(cbWaterSim.normalStrength * waterSimSlopes(surfacePosition), geometryNormal);
+  spray = waterSimSample(surfacePosition).z * weight;
+  return true;
+}
+
+// Returns the slope of one cascade of the wind waves along the two plane axes.
+// A pixel that covers more than a quarter of a wave would average the waves away and leave a mirror. From there on the tile
+// is laid out larger, by doublings that blend into each other, so that the water keeps its steepness at every distance.
+vec2 waterSimSampleWaves(Sampler2D<float4> waves, vec2 planePosition, vec2 footprintAlong, vec2 footprintAcross, float footprint,
+                         float invTileSize, vec2 rotation, float invWaveLength)
+{
+  const float level = clamp(log2(max(4.0 * footprint * invWaveLength, 1.0)), 0.0, 10.0);
+  const float blend = frac(level);
+  const float fineScale = invTileSize * exp2(-floor(level));
+  const float coarseScale = 0.5 * fineScale;
+
+  // Both are read unconditionally, see waterSimEvalDetail.
+  const vec2 fine = waves.SampleGrad(
+    waterSimDetailUv(planePosition, fineScale, rotation),
+    waterSimDetailRotate(footprintAlong * fineScale, rotation),
+    waterSimDetailRotate(footprintAcross * fineScale, rotation)).yz;
+  const vec2 coarse = waves.SampleGrad(
+    waterSimDetailUv(planePosition, coarseScale, rotation),
+    waterSimDetailRotate(footprintAlong * coarseScale, rotation),
+    waterSimDetailRotate(footprintAcross * coarseScale, rotation)).yz;
+
+  // The two are unrelated waves, so dividing by the length of the weights keeps their mean steepness.
+  const vec2 weights = vec2(1.0 - blend, blend);
+  return waterSimDetailUnrotate((fine * weights.x + coarse * weights.y) / length(weights), rotation);
+}
+
+// Returns the slope of the detail along the two plane axes: the wind waves of the two cascades and the droplet rings.
+// The textures are read unconditionally: a fetch
+// in divergent control flow broke the G-buffer kernel.
+vec2 waterSimEvalDetail(vec3 position, vec3 viewDirection, float coneRadius, float spray)
+{
+  const vec3 up = cb.isZUp ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+  const vec2 planePosition = waterSimPlanePosition(position);
+
+  // Axes of the footprint ellipse on the plane, as in computeAnisotropicEllipseAxes.
+  const vec2 viewOnPlane = cb.isZUp ? viewDirection.xy : viewDirection.xz;
+  const float viewOnPlaneLength = length(viewOnPlane);
+  const vec2 alongView = viewOnPlaneLength > 1e-4 ? viewOnPlane / viewOnPlaneLength : vec2(1.0, 0.0);
+  const float footprint = coneRadius / max(abs(dot(viewDirection, up)), 0.05);
+  const vec2 footprintAlong = alongView * footprint;
+  const vec2 footprintAcross = vec2(-alongView.y, alongView.x) * coneRadius;
+  // The rings have a fixed size in centimeters.
+  const float footprintCentimeters = footprint * cbWaterSim.invCentimeter;
+
+  const float gust = waterSimGust(planePosition, cbWaterSim.gustInvSize, cbWaterSim.gustTime, cbWaterSim.gustMin);
+
+  vec2 slope = gust * (
+    waterSimSampleWaves(WaterSimWaves0, planePosition, footprintAlong, footprintAcross, footprint,
+                        cbWaterSim.wave0InvTileSize, cbWaterSim.wave0Rotation, cbWaterSim.wave0InvLength) +
+    waterSimSampleWaves(WaterSimWaves1, planePosition, footprintAlong, footprintAcross, footprint,
+                        cbWaterSim.wave1InvTileSize, cbWaterSim.wave1Rotation, cbWaterSim.wave1InvLength));
+
+  if ((cbWaterSim.detailFlags & WATER_SIM_DETAIL_FLAG_RINGS) != 0)
+  {
+    // Texel: distance from the drop center over the drop radius (1 outside drops), direction from the center, phase.
+    // The texture has no mips, because the encoding does not average.
+    const vec4 ring = WaterSimRings.SampleLevel(
+      planePosition * cbWaterSim.ringInvTileSize, 0.0);
+
+    // A drop's front runs out over its cycle with a short train of ripples behind it, weaker as it grows. Late in their cycle
+    // drops stay calm where little spray drives them, so the rings thin out with the spray.
+    const float activity = saturate(spray + cbWaterSim.ringRain);
+    const float cycle = frac(cbWaterSim.ringPhase + ring.w);
+    const float behind = cycle - ring.x;
+    const float envelope = behind < 0.0 ? saturate(1.0 + behind * 10.0) : exp(-behind * 5.0);
+    const float wave = sin(behind * (2.0 * pi * 5.0)) * envelope * (1.0 - ring.x) * saturate(0.2 + 0.8 * activity - cycle);
+    const float ringFade = 1.0 - smoothstep(0.15, 0.6, footprintCentimeters);
+    slope += (ring.yz * 2.0 - 1.0) * (cbWaterSim.ringSlope * wave * activity * ringFade);
+  }
+
+  return slope;
+}
+
+// Returns the shift of the mesh texture coordinates for a world space displacement of the hit, so that the water textures
+// show the parallax too. Returns no shift when the texture coordinates are degenerate.
+vec2 waterSimCalcTextureShift(SurfaceInteraction surfaceInteraction, vec3 displacement)
+{
+  const vec3 normal = surfaceInteraction.geometryNormal;
+  const vec3 tangent = surfaceInteraction.rawTangent;
+  const vec3 bitangent = surfaceInteraction.rawBitangent;
+
+  const float determinant = dot(normal, cross(tangent, bitangent));
+  if (abs(determinant) < 1e-6 || !(surfaceInteraction.rawTangentScale > 0.0))
+  {
+    return vec2(0.0);
+  }
+
+  const vec2 shift = vec2(dot(displacement, cross(bitangent, normal)), dot(displacement, cross(normal, tangent))) / (determinant * surfaceInteraction.rawTangentScale);
+  return sanitize(shift, vec2(0.0));
+}
