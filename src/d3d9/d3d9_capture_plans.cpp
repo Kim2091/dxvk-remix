@@ -20,6 +20,7 @@ namespace dxvk {
     using capture_plan::NameOption;
     capture_plan::OptionValues values;
     values.autoDetect = Capture::autoDetect();
+    values.relativeClipMatrices = Capture::relativeClipMatrices();
     values[NameOption::Camera] = Capture::cameraConstants();
     values[NameOption::SharedCamera] = Capture::sharedCameraConstants();
     values[NameOption::Substitute] = Capture::substituteConstants();

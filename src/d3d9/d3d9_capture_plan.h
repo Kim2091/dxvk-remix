@@ -200,13 +200,17 @@ namespace dxvk::capture_plan {
 
   // Every option value a plan is built from.
   struct OptionValues {
-    // rtx.worldSpaceCapture.autoDetect, which decides whether a vertex shader's table lists its traced matrices.
+    // rtx.worldSpaceCapture.autoDetect and relativeClipMatrices, which decide whether a vertex shader's table lists its
+    // traced matrices.
     bool autoDetect = false;
+    bool relativeClipMatrices = false;
     std::array<std::string, kNameOptions> names;
 
     const std::string& operator[](NameOption option) const { return names[size_t(option)]; }
     std::string& operator[](NameOption option) { return names[size_t(option)]; }
-    bool operator==(const OptionValues& other) const { return autoDetect == other.autoDetect && names == other.names; }
+    bool operator==(const OptionValues& other) const {
+      return autoDetect == other.autoDetect && relativeClipMatrices == other.relativeClipMatrices && names == other.names;
+    }
   };
 
   // The option values with their lists taken apart.

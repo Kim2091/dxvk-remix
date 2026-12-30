@@ -24,7 +24,7 @@ namespace dxvk {
     std::vector<DxsoCtab::Constant> ctab;
     // A vertex shader's table with the matrices on its position's path that the table leaves unnamed added under
     // the name of their first register, and its named matrices oriented the way the instructions read them
-    // (rtx.worldSpaceCapture.autoDetect). Empty for a pixel shader.
+    // (see D3D9CommonShader::GetCtabConstants). Empty for a pixel shader.
     std::vector<DxsoCtab::Constant> tracedCtab;
   };
 
@@ -123,7 +123,8 @@ namespace dxvk {
     uint32_t GetMaxDefinedConstant() const { return m_maxDefinedConst; }
 
     // The named constants of the shader's constant table (CTAB), empty when the bytecode has none. With
-    // rtx.worldSpaceCapture.autoDetect on, a vertex shader's list also has its traced position matrices.
+    // rtx.worldSpaceCapture.autoDetect on, a vertex shader's list also has its traced position matrices. With
+    // rtx.worldSpaceCapture.relativeClipMatrices on, so does the list of a vertex shader without a table.
     const std::vector<DxsoCtab::Constant>& GetCtabConstants() const;
 
     // The output the vertex capture takes the normal from.

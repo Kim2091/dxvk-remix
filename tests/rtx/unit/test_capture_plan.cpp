@@ -359,6 +359,8 @@ namespace {
     }
     current.autoDetect = false;
     require(watch.refresh(++generation, read), "The change of autoDetect was not noticed.");
+    current.relativeClipMatrices = true;
+    require(watch.refresh(++generation, read), "The change of relativeClipMatrices was not noticed.");
 
     // A change that lands while the values are read has a later generation, so the next refresh reads again.
     const uint64_t before = ++generation;

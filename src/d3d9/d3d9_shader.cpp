@@ -170,7 +170,11 @@ namespace dxvk {
 
   const std::vector<DxsoCtab::Constant>& D3D9CommonShader::GetCtabConstants() const {
     const D3D9ShaderCaptureInfo& info = GetCaptureInfo();
-    return m_vertexShader && D3D9Rtx::WorldSpaceCapture::autoDetect() ? info.tracedCtab : info.ctab;
+    // rtx.worldSpaceCapture.relativeClipMatrices tells matrices apart by value, so a shader without a table offers its traced
+    // ones. A shader with a table keeps to its own names, since an unnamed register is then not meant as a matrix.
+    const bool traced = D3D9Rtx::WorldSpaceCapture::autoDetect() ||
+                        (D3D9Rtx::WorldSpaceCapture::relativeClipMatrices() && info.ctab.empty());
+    return m_vertexShader && traced ? info.tracedCtab : info.ctab;
   }
 
   D3D9CommonShader::D3D9CommonShader(
