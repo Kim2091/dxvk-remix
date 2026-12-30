@@ -25,7 +25,7 @@ the API, see [`docs/RemixApi.md`](docs/RemixApi.md).
 | `REMIXAPI_VERSION_GET_MINOR(version)` | `(((uint64_t)(version) >> 16) & (uint64_t)0xFFFFFFFF)` |
 | `REMIXAPI_VERSION_GET_PATCH(version)` | `(((uint64_t)(version)      ) & (uint64_t)0xFFFF)` |
 | `REMIXAPI_VERSION_MAJOR` | `1` |
-| `REMIXAPI_VERSION_MINOR` | `22` |
+| `REMIXAPI_VERSION_MINOR` | `26` |
 | `REMIXAPI_VERSION_PATCH` | `0` |
 | `REMIXAPI_VERSION_BASELINE` | `REMIXAPI_VERSION_MAKE(1, 0, 0)` |
 | `REMIX_WINAPI_LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` | `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` |
@@ -222,6 +222,7 @@ the API, see [`docs/RemixApi.md`](docs/RemixApi.md).
 | `remixapi_InstanceCategoryFlags` | `uint32_t` |
 | `remixapi_D3D11TextureToken` | `void*` |
 | `remixapi_BufferId` | `uint64_t` |
+| `remixapi_WaterDisturbanceFlags` | `uint32_t` |
 
 ---
 
@@ -301,6 +302,8 @@ the API, see [`docs/RemixApi.md`](docs/RemixApi.md).
 | `REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_TERRAIN_LAYERS_EXT` | `0x4E560106` |  |
 | `REMIXAPI_STRUCT_TYPE_MATERIAL_INFO_COVER_EXT` | `0x4E561010` | Added in 1.22. Flat structs. |
 | `REMIXAPI_STRUCT_TYPE_LIGHT_INFO_FALLOFF_EXT` | `0x4E561011` |  |
+| `REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO` | `0x4E560108` | Added in 1.26, for the water simulation. NVIDIA's header has the same structs as 30 and 31. |
+| `REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO` | `0x4E560109` |  |
 
 ### `remixapi_ErrorCode`
 
@@ -390,6 +393,7 @@ InstanceCategories order.
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_SMOOTH_NORMALS` | `1 << 24` |  |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HAIR_CARDS` | `1 << 25` |  |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEW_MODEL` | `1 << 26` |  |
+| `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE` | `1 << 27` | Something opaque that floats on water, such as the slime of a toxic pool. With rtx.waterSim.sludge.enable disturbances of the water open it (documentation/WaterSimulation.md). Ignored before version 1.26. |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HIGHLIGHT_HOSTILE` | `1 << 28` | Remix Plus categories are taken from the top of the field down, so upstream additions from the bottom never collide with them. A runtime that predates them ignores them. Directly visible surfaces of the instance are outlined in lenses that highlight (documentation/Lens.md). |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HEAT_SOURCE` | `1 << 29` | The instance is hot in thermal lens images. |
 | `REMIXAPI_INSTANCE_CATEGORY_BIT_HEX_TILING` | `1 << 30` | Hides the visible repetition of the instance's textures (rtx.hexTiling). Ignored before version 1.13. |
@@ -462,6 +466,12 @@ may be called from any thread.
 | `REMIXAPI_VERTEX_SEMANTIC_BLEND_INDICES` | `6` |  |
 | `REMIXAPI_VERTEX_SEMANTIC_TEXCOORD1` | `7` |  |
 | `REMIXAPI_VERTEX_SEMANTIC_LAYER_WEIGHTS` | `8` |  |
+
+### `remixapi_WaterDisturbanceFlagBit`
+
+| Member | Value | Notes |
+| :-- | :-: | :-- |
+| `REMIXAPI_WATER_DISTURBANCE_BIT_SLUDGE_CLEAR_ENABLED` | `1 << 0` | Clears sludge by sludgeClearStrength instead of by the size of strength. |
 
 ---
 
@@ -2148,6 +2158,31 @@ Batches are drawn back to front by their mean depth, before the raster pass's ow
 | `float` | `skyLight` | scene; 0 = a hard depth test |
 | `uint32_t` | `reserved1` | as remixapi_MaterialInfoOpaqueSkyLitParticleEXT gives it, scaled by rtx.particles.skyAmbientScale |
 
+### `remixapi_WaterSimInfo`
+
+The water simulation (rtx.waterSim.*, documentation/WaterSimulation.md) moves level surfaces marked as animated water
+near the camera. Wind waves need no calls. Both functions do nothing while rtx.waterSim.enable is off.
+
+| Type | Field | Notes |
+| :-- | :-- | :-- |
+| `remixapi_StructType` | `sType` | REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO |
+| `void*` | `pNext` |  |
+| `remixapi_Bool` | `clearAllDisturbances` | Flattens the ripples and drops the disturbances that still wait. |
+
+### `remixapi_WaterDisturbanceInfo`
+
+A round dent pressed into the simulated water, which spreads out as waves.
+
+| Type | Field | Notes |
+| :-- | :-- | :-- |
+| `remixapi_StructType` | `sType` | REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO |
+| `void*` | `pNext` |  |
+| `remixapi_Float3D` | `position` | In the space of this frame's instances and camera. |
+| `float` | `radius` | In game units. |
+| `float` | `strength` | Depth in game units. Negative raises the water, 0 makes no wave. |
+| `remixapi_WaterDisturbanceFlags` | `flags` | REMIXAPI_WATER_DISTURBANCE_BIT_*. Unknown bits are ignored. |
+| `float` | `sludgeClearStrength` | 0 or more, in game units. Read only with SLUDGE_CLEAR_ENABLED. |
+
 ### `remixapi_RetainedInstanceUpdate`
 
 | Type | Field | Notes |
@@ -3065,6 +3100,22 @@ Parameters:
 
 - `const remixapi_ParticleBatchInfo* info`
 
+### `PFN_remixapi_SetWaterSim`
+
+Returns: `remixapi_ErrorCode`
+
+Parameters:
+
+- `const remixapi_WaterSimInfo* info`
+
+### `PFN_remixapi_AddWaterDisturbance`
+
+Returns: `remixapi_ErrorCode`
+
+Parameters:
+
+- `const remixapi_WaterDisturbanceInfo* info`
+
 ---
 
 ## `remixapi_Interface` table
@@ -3136,3 +3187,6 @@ that existed at its own version, and the runtime writes only that prefix.
 | `PFN_remixapi_ImportD3D9TextureVNext` | `ImportD3D9TextureVNext` |  |
 | `PFN_remixapi_SetDistortionVolumes` | `SetDistortionVolumes` | Added in 1.9. The runtime writes it only for callers that pass 1.9 or later. |
 | `PFN_remixapi_DrawParticleBatch` | `DrawParticleBatch` | Added in 1.17. The runtime writes it only for callers that pass 1.17 or later. |
+| `void*` | `ReservedSetFogVolumes` | The slot of SetFogVolumes, which the Skyrim line added in 1.25. This line does not have it, so the slot is null. It must stay here: a client of 1.25 looks for SetFogVolumes in it. |
+| `PFN_remixapi_SetWaterSim` | `SetWaterSim` | Added in 1.26. The runtime writes them only for callers that pass 1.26 or later. |
+| `PFN_remixapi_AddWaterDisturbance` | `AddWaterDisturbance` |  |

@@ -2596,6 +2596,51 @@ and not recorded by the API recorder. How it works:
 
 ---
 
+## Water simulation: `SetWaterSim` / `AddWaterDisturbance` (1.26)
+
+```c
+typedef struct remixapi_WaterSimInfo {
+  remixapi_StructType sType;                // REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO
+  void*               pNext;
+  remixapi_Bool       clearAllDisturbances;
+} remixapi_WaterSimInfo;
+
+typedef struct remixapi_WaterDisturbanceInfo {
+  remixapi_StructType            sType;     // REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO
+  void*                          pNext;
+  remixapi_Float3D               position;
+  float                          radius;
+  float                          strength;
+  remixapi_WaterDisturbanceFlags flags;
+  float                          sludgeClearStrength;
+} remixapi_WaterDisturbanceInfo;
+
+remixapi_ErrorCode remixapi_SetWaterSim(const remixapi_WaterSimInfo* info);
+remixapi_ErrorCode remixapi_AddWaterDisturbance(const remixapi_WaterDisturbanceInfo* info);
+```
+
+Ripples for the [water simulation](../documentation/WaterSimulation.md), which has to be on
+(`rtx.waterSim.enable`, for example with `SetConfigVariable`). While it is off, or while no animated water is in the
+scene, disturbances are dropped.
+
+- `AddWaterDisturbance` queues a round dent. `position` is in the space of this frame's instances and camera, so it is
+  relative to a moved [render origin](LargeWorldPrecision.md). `radius` and `strength` are in game units. `strength` is the
+  depth of the dent; a negative one raises the water, and 0 makes no wave. The height of `position` does not matter:
+  water at every height shows the waves of its place. The runtime applies up to 32 disturbances per frame in the order
+  of the calls and keeps the rest for the next frames.
+- `flags` with `REMIXAPI_WATER_DISTURBANCE_BIT_SLUDGE_CLEAR_ENABLED` clears sludge by `sludgeClearStrength` (0 or more)
+  instead of by the size of `strength`.
+- `SetWaterSim` with `clearAllDisturbances` flattens the ripples and drops the disturbances that still wait. The wind
+  waves go on.
+- `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE` (`1u << 27`) marks an opaque instance that floats on the water and that
+  disturbances open.
+
+`AddWaterDisturbance` returns `INVALID_ARGUMENTS` for a value that is not finite or a negative clear strength. Both slots
+are appended to `remixapi_Interface` in 1.26 (the runtime writes them only for callers that pass 1.26 or later), and both
+go through the 32-bit bridge for clients of 1.26 or later, one message per call.
+
+---
+
 ## Game-state — `SetGameValue` / `GetGameValue`
 
 ```c
@@ -2982,8 +3027,9 @@ The runtime exports `REMIXAPI_VERSION_MAJOR`, `REMIXAPI_VERSION_MINOR`,
 `remixapi_InitializeLibrary` and check the return for
 `REMIXAPI_ERROR_CODE_INCOMPATIBLE_VERSION`.
 
-The API version is 1.22.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.22 append no slot to `remixapi_Interface`; 1.9
-appends `SetDistortionVolumes` and 1.17 appends `DrawParticleBatch`. The sType `0x4E561005` is
+The API version is 1.26.0. 1.6, 1.7, 1.8, 1.10 to 1.16 and 1.18 to 1.24 append no slot to `remixapi_Interface`; 1.9
+appends `SetDistortionVolumes`, 1.17 appends `DrawParticleBatch`, 1.25 appends a slot that stays null here, and 1.26
+appends `SetWaterSim` and `AddWaterDisturbance`. The sType `0x4E561005` is
 reserved for layered materials, which are deferred to a later version; `QueryStructSupport`
 reports revision 0 for it. See "Version numbers shared with the Fallout 4 line" below for 1.14 to 1.16
 and the sTypes `0x4E56100B` and `0x4E56100C`. The runtime accepts a caller with the same major
@@ -3033,8 +3079,16 @@ layouts, revisions and slots mean the same thing on both lines:
   (`REMIXAPI_CAMERA_FRAME_EVENT_FALLBACK`).
 - 1.22 is the cover layer (`remixapi_MaterialInfoCoverEXT`, `0x4E561010`) and the falloff of a light
   (`remixapi_LightInfoFalloffEXT`, `0x4E561011`), and the category bit `REMIXAPI_INSTANCE_CATEGORY_BIT_VIEWER_LIT`
-  (`1u << 31`), which uses up the category bits. The dielectric specular gets revision 3, and
+  (`1u << 31`). The dielectric specular gets revision 3, and
   `remixapi_MaterialInfoTranslucentAnimatedNormalEXT` comes to this line. It appends no interface slot.
+- 1.23 is a version of the Fallout 4 line: the soft edge of a particle instance (`remixapi_InstanceInfoSoftEdgeEXT`).
+  Dev does not have the struct yet. It appends no interface slot, so a 1.23 caller gets the 1.17 table.
+- 1.24 and 1.25 are versions of the Skyrim line: revision 2 of the cover layer, and banks of fog (`SetFogVolumes`).
+  Dev has neither yet. The slot of `SetFogVolumes` is kept free as `ReservedSetFogVolumes` and is null.
+- 1.26 is the water simulation: the slots `SetWaterSim` and `AddWaterDisturbance` with `remixapi_WaterSimInfo`
+  (`0x4E560108`) and `remixapi_WaterDisturbanceInfo` (`0x4E560109`), and the category bit
+  `REMIXAPI_INSTANCE_CATEGORY_BIT_SLUDGE` (`1u << 27`). NVIDIA's header numbers these structs 30 and 31, which this
+  header does not use.
 - The hex tiling bit and the D3D9 texture import flags that dev added as 1.13
   are flags, not slots; the Fallout 4 line's 1.13 was OpenPBR revision 4.
   Hosts detect each feature with `QueryStructSupport`, not by the version

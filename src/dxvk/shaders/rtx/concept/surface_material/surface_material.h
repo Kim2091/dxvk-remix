@@ -406,6 +406,12 @@ struct TranslucentSurfaceMaterialInteraction
   uint8_t flags;
 
   bool isAnimatedWater;
+
+#ifdef WATER_SIM_SAMPLE
+  // The distance along the view ray from the flat hit to the simulated water surface, positive behind the flat hit.
+  // Set only where the material is created from a hit, 0 when it is decoded.
+  float waterSimRayOffset;
+#endif
 };
 
 struct RayPortalSurfaceMaterialInteraction

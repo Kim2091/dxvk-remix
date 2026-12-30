@@ -4062,6 +4062,38 @@ void ProcessDeviceCommandQueue() {
         break;
       }
 
+      case RemixApi_SetWaterSim:
+      {
+        remixapi_WaterSimInfo info = {};
+        info.sType = REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO;
+        DeviceBridge::copy_data(info.clearAllDisturbances);
+        if (remixapi::g_remix.SetWaterSim) {
+          remixapi::g_remix.SetWaterSim(&info);
+        }
+        break;
+      }
+
+      case RemixApi_AddWaterDisturbance:
+      {
+        remixapi_WaterDisturbanceInfo info = {};
+        info.sType = REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO;
+        DeviceBridge::copy_data(info.position.x);
+        DeviceBridge::copy_data(info.position.y);
+        DeviceBridge::copy_data(info.position.z);
+        DeviceBridge::copy_data(info.radius);
+        DeviceBridge::copy_data(info.strength);
+        DeviceBridge::copy_data(info.flags);
+        DeviceBridge::copy_data(info.sludgeClearStrength);
+        if (remixapi::g_remix.AddWaterDisturbance) {
+          const remixapi_ErrorCode result = remixapi::g_remix.AddWaterDisturbance(&info);
+          static uint32_t s_failures = 0;
+          if (result != REMIXAPI_ERROR_CODE_SUCCESS && s_failures++ < 8) {
+            Logger::err(format_string("[RemixApi_AddWaterDisturbance] Remix API call failed (error %d)!", static_cast<int>(result)));
+          }
+        }
+        break;
+      }
+
       case RemixApi_UpdateLightDefinition:
       {
         LightExtensions exts;

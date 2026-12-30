@@ -43,6 +43,7 @@
 #include "../dxvk/rtx_render/rtx_material_probe.h"
 #include "../dxvk/rtx_render/rtx_numos.h"
 #include "../dxvk/rtx_render/rtx_water_normals.h"
+#include "../dxvk/rtx_render/rtx_water_sim.h"
 #include "../dxvk/dxvk_perf_counters.h"
 #if REMIX_D3D9_FRONTEND
 #include "../frontends/d3d9/d3d9_camera.h"
@@ -11291,6 +11292,10 @@ namespace dxvk {
         material.translucentLayer = layer != nullptr ? TextureRef(layer) : TextureRef();
         // The medium shows the scene behind it, so the game's fade at the shore is not blended on top.
         material.blendMode.enableBlending = false;
+        // The water simulation moves surfaces marked as animated water.
+        if (RtxWaterSim::isEnabled()) {
+          m_activeDrawCallState.setCategory(InstanceCategories::AnimatedWater, true);
+        }
         if (m_sceneCopyLogged.size() < 1024 && m_sceneCopyLogged.insert(pixelShader).second) {
           std::string bend;
           for (const uint32_t stage : bit::BitMask(water.bendSamplers)) {

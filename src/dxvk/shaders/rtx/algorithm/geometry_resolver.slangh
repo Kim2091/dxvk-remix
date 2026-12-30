@@ -139,6 +139,11 @@ GeometryResolverState geometryResolverStateCreateEmpty(u16vec2 pixelCoordinate)
   geometryResolverState.pomOpaqueSurfaceEncountered = false;
   geometryResolverState.alphaBlendSurfaceStored = false;
   geometryResolverState.continueAlongRay = false;
+#ifdef WATER_SIM_SAMPLE
+  geometryResolverState.waterSurfaceDistance = 0.0f;
+  geometryResolverState.skipWaterSilhouette = false;
+  geometryResolverState.waterRefractionOffset = 0.0f;
+#endif
 
   return geometryResolverState;
 }
@@ -2377,6 +2382,13 @@ void geometryResolverVertex(
   bool isStochasticAlphaBlend = false;
   uint8_t firstRayPortal = invalidRayPortalIndex;
   
+#ifdef WATER_SIM_SAMPLE
+  // The water silhouette test of the previous vertex leaves the distance to the simulated surface it continued past.
+  // A negative one is the refraction limit that the shore side below leaves for the next water hit.
+  const float pendingWaterSurfaceDistance = geometryResolverState.waterSurfaceDistance;
+  geometryResolverState.waterSurfaceDistance = min(pendingWaterSurfaceDistance, 0.0f);
+
+#endif
   resolveVertex<GeometryResolverState>(
     resolveMode,
     rayHitInfo, geometryResolverState,
@@ -2440,6 +2452,28 @@ void geometryResolverVertex(
       }
     }
     frameFeaturesNoteSeen(seen);
+  }
+#endif
+
+#ifdef WATER_SIM_SAMPLE
+  // Water silhouettes, shore side: this is what stood between the flat water and the simulated surface (resolve.slangh).
+  // When its relief lies deeper than the simulated surface it is under water after all, so resolving steps back and hits
+  // the water again. Otherwise it stands in air above a wave trough and is shaded as the hit.
+  if (pendingWaterSurfaceDistance > 0.0f && originalContinueResolving &&
+      rayInteractionHasHit(rayInteraction) && !geometryResolverState.continueResolving &&
+      rayInteraction.hitDistance + surfaceInteraction.pomDepthOffset > pendingWaterSurfaceDistance)
+  {
+    // The negative segment is accumulated below and the next segment adds it back. It never goes back behind the camera.
+    const float stepBack = min(cbWaterSim.shoreStepBack, 0.5f * geometryResolverState.accumulatedHitDistance);
+    geometryResolverState.origin = ray.origin - ray.direction * stepBack;
+    geometryResolverState.segmentHitDistance = -stepBack;
+    geometryResolverState.skipWaterSilhouette = true;
+    geometryResolverState.waterSurfaceDistance = -max(rayInteraction.hitDistance - cbWaterSim.shoreRefractionGap, 0.0f);
+    geometryResolverState.continueResolving = true;
+    // The transmission ray finds this surface and what lies in front of it again.
+    radianceAttenuation = vec3(1.0f);
+    emissiveRadiance = vec3(0.0f);
+    isStochasticAlphaBlend = false;
   }
 #endif
   
@@ -4254,6 +4288,14 @@ void geometryResolver(ivec2 pixelCoordinate) {
     geometryResolverOutputMiss<false, false>(geometryResolverState.pixelCoordinate);
   }
 
+#ifdef WATER_SIM_SAMPLE
+  // PSR Prepare creates the transmission ray. It reads the offset here before it writes this image's own value.
+  if (geometryResolverState.performPSTR)
+  {
+    SecondaryHitDistance[pixelCoordinate] = geometryResolverState.waterRefractionOffset;
+  }
+#endif
+
   // Write the geometry flags
 
   geometryFlagsWriteToGBuffer(geometryFlags, ivec2(pixelCoordinate), SharedFlags);
@@ -4753,6 +4795,11 @@ uint geometryPSRPreparePass(ivec2 pixelCoordinate) {
     return 0;
   }
 
+#ifdef WATER_SIM_SAMPLE
+  // Written by geometryResolver for every pixel with candidatePSTR.
+  const float waterRefractionOffset = candidatePSTR ? SecondaryHitDistance[pixelCoordinate] : 0.0f;
+#endif
+
   // Primary misses have no first-hit material state to sample from.
   if (PrimaryConeRadius[pixelCoordinate] == 0.0f)
   {
@@ -5009,9 +5056,22 @@ uint geometryPSRPreparePass(ivec2 pixelCoordinate) {
 
   if (performPSTR)
   {
+#ifdef WATER_SIM_SAMPLE
+    Ray sampledRay = rayCreateDirection(
+      minimalRayInteraction, minimalSurfaceInteraction, primaryRay,
+      transmissionPSRSample.inputDirection, pstrPenetrateSurface);
+    // Water refracts at its simulated surface where that lies behind the flat hit. Crests in front of the flat hit keep the
+    // flat origin, because the simulation has no mask and a crest can lie over a prop. Troughs too shallow for the
+    // silhouette test keep it too, because no test keeps their origin out of the shore.
+    if (waterRefractionOffset > cbWaterSim.silhouetteMinOffset)
+    {
+      sampledRay.origin += primaryRay.direction * waterRefractionOffset;
+    }
+#else
     const Ray sampledRay = rayCreateDirection(
       minimalRayInteraction, minimalSurfaceInteraction, primaryRay,
       transmissionPSRSample.inputDirection, pstrPenetrateSurface);
+#endif
     const vec4 vectorTransform =
       quaternionMultiply(accumulatedRotation, transmissionPSRSample.vectorTransform, true);
     const GbufferPSRData psrData = packPSRData(

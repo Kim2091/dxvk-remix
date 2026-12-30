@@ -31,9 +31,18 @@
 #include "../../test_utils.h"
 #include "../../../src/dxvk/rtx_render/rtx_materials.h"
 
+struct remixapi_Interface;
+
 namespace dxvk {
 
   Logger Logger::s_instance("test_surface_cutout.log");
+
+  // MSVC's linker can take an option's inline definition from rtx_remix_api.cpp.obj in libdxvk, which references
+  // this function. Its real definition is in the API frontend, which only the d3d9 DLL links, and this test never
+  // calls it.
+  namespace remix_api {
+    void fillDeviceEntries(remixapi_Interface&) { }
+  }
 
   namespace {
 
@@ -240,6 +249,14 @@ namespace dxvk {
       require((plain & (SURFACE_CUTOUT_FLAG | SURFACE_VIEWER_LIT_FLAG)) == 0, "A plain surface is not viewer lit.");
     }
 
+    void testSludgeSharesCutoutBits() {
+      const uint32_t plain = bufferFlags(pack(makeSurface()));
+      RtSurface surface = makeSurface();
+      surface.isSludge = true;
+      require((bufferFlags(pack(surface)) ^ plain) == SURFACE_SLUDGE_FLAG, "The sludge flag has a bit of its own without a cutout.");
+      require((plain & SURFACE_SLUDGE_FLAG) == 0 && (SURFACE_SLUDGE_FLAG & SURFACE_VIEWER_LIT_FLAG) == 0, "A plain surface is not sludge.");
+    }
+
   }
 
 }
@@ -254,6 +271,7 @@ int main() {
     dxvk::testAdditiveBlendSharesIndexStride();
     dxvk::testFacingSharesIndexStride();
     dxvk::testViewerLitSharesCutoutBits();
+    dxvk::testSludgeSharesCutoutBits();
   } catch (const dxvk::DxvkError& error) {
     std::cerr << "TEST FAILED: " << error.message() << std::endl;
     return -1;

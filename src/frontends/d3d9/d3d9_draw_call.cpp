@@ -161,6 +161,7 @@ namespace dxvk {
     setIf(InstanceCategories::HighlightHostile, lookupHash(RtxOptions::highlightHostileTextures(), textureHash));
     setIf(InstanceCategories::HeatSource, lookupHash(RtxOptions::heatSourceTextures(), textureHash));
     setIf(InstanceCategories::ViewerLit, lookupHash(RtxOptions::viewerLitTextures(), textureHash));
+    setIf(InstanceCategories::Sludge, lookupHash(RtxOptions::sludgeTextures(), textureHash));
     return result;
   }
 

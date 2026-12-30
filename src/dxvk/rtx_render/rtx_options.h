@@ -257,6 +257,11 @@ namespace dxvk {
                   "Other surfaces are warm when emissive and otherwise at ambient temperature with a small sun term.");
     RTX_OPTION("rtx", fast_unordered_set, viewerLitTextures, {},
                   "Textures on draw calls that get rtx.hostCalibration.viewerLight, usually people: skin, hair and clothes.");
+    RTX_OPTION("rtx", fast_unordered_set, sludgeTextures, {},
+                  "Textures of a layer that floats on water, such as sludge, duckweed or scum. It is solid until the water simulation clears it "
+                  "into open water around a disturbance (rtx.waterSim.sludge.enable).\n"
+                  "Needs geometry beneath the layer. Without it, the holes show empty space.\n"
+                  "Has no effect on surfaces with a texture cutout.");
     RTX_OPTION("rtx", float, hairCardMipBias, -32.0f,
                "The mip level bias applied to textures on materials tagged as hair cards. Large negative values preserve thin strand detail at a distance.");
     RTX_OPTION("rtx", float, hairCardRoughnessScale, 1.0f,

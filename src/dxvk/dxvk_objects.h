@@ -68,6 +68,7 @@
 #include "rtx_render/rtx_particle_system.h"
 #include "rtx_render/rtx_point_instancer_system.h"
 #include "rtx_render/rtx_raster_first_hit.h"
+#include "rtx_render/rtx_water_sim.h"
 #include "rtx_render/rtx_perf_overlay.h"
 #include "rtx_render/rtx_settings_sweep.h"
 #include "rtx_render/rtx_frame_export.h"
@@ -399,6 +400,10 @@ namespace dxvk {
       return m_particleSystem.get(m_device);
     }
 
+    RtxWaterSim& metaWaterSim() {
+      return m_waterSim.get(m_device);
+    }
+
     RtxPointInstancerSystem& metaPointInstancerSystem() {
       return m_pointInstancerSystem.get(m_device);
     }
@@ -524,6 +529,7 @@ namespace dxvk {
     Lazy<RtxRasterParticles>                m_rasterParticles;
     Lazy<RtxAirShadow>                      m_airShadow;
     Lazy<RtxParticleSystemManager>          m_particleSystem;
+    Lazy<RtxWaterSim>                        m_waterSim;
     Lazy<RtxPointInstancerSystem>            m_pointInstancerSystem;
     Lazy<RtxRasterFirstHit>                  m_rasterFirstHit;
     Lazy<RtxRayViews>                        m_rayViews;

@@ -795,4 +795,10 @@ exe = executable('test_camera_reprojection', files('test_camera_reprojection.cpp
 test('test_camera_reprojection', exe, env: test_env)
 tests += exe
 
+# The water simulation's grid and clock (self-contained, no runtime link).
+exe = executable('test_water_sim_grid', files('test_water_sim_grid.cpp', '../../../src/dxvk/rtx_render/rtx_render_origin.cpp'),
+  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_water_sim_grid', exe, env: test_env)
+tests += exe
+
 alias_target('unit_tests', tests)

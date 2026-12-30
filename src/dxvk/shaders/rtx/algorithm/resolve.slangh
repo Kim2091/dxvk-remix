@@ -32,6 +32,9 @@
 #include "rtx/concept/ray/ray.slangh"
 #include "rtx/concept/surface/surface.slangh"
 #include "rtx/concept/surface_material/surface_material.slangh"
+#ifdef WATER_SIM_SAMPLE
+#include "rtx/concept/surface_material/water_sim_sludge.slangh"
+#endif
 #include "rtx/concept/volume/volume.slangh"
 #include "rtx/concept/volume_material/volume_material.slangh"
 #include "rtx/concept/ray_portal/ray_portal.slangh"
@@ -508,7 +511,22 @@ void resolveVertex<T: IBasePayloadState>(
 
   // Create a Surface Material and Surface Material Interaction from the Surface
 
+#ifdef WATER_SIM_SAMPLE
+  // Sludge that the water simulation cleared at the hit is open water (water_sim_sludge.slangh). Other sludge rides the waves.
+  uint surfaceMaterialIndex = uint(rayInteraction.surfaceIndex);
+  bool sludgeRidesWaves = surface.isSludge && cbWaterSim.sludgeWaterMaterialIndex != SURFACE_INDEX_INVALID;
+  if (rayInteraction.materialType == surfaceMaterialTypeOpaque && waterSimSludgeIsOpen(surface, surfaceInteraction))
+  {
+    rayInteraction.materialType = surfaceMaterialTypeTranslucent;
+    surfaceMaterialIndex = cbWaterSim.sludgeWaterMaterialIndex;
+    surface.isAnimatedWater = true;
+    sludgeRidesWaves = false;
+  }
+
+  const MemoryPolymorphicSurfaceMaterial memoryPolymorphicSurfaceMaterial = surfaceMaterials[surfaceMaterialIndex];
+#else
   const MemoryPolymorphicSurfaceMaterial memoryPolymorphicSurfaceMaterial = surfaceMaterials[uint(rayInteraction.surfaceIndex)];
+#endif
   
   const uint8_t polymorphicType = rayInteraction.materialType;
 
@@ -579,6 +597,14 @@ void resolveVertex<T: IBasePayloadState>(
 
     OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteraction =
       opaqueSurfaceMaterialInteractionCreate(opaqueSurfaceMaterial, surface, surfaceInteraction, rayInteraction);
+
+#ifdef WATER_SIM_SAMPLE
+    if (sludgeRidesWaves)
+    {
+      opaqueSurfaceMaterialInteraction.shadingNormal =
+        waterSimSludgeTiltNormal(surfaceInteraction, opaqueSurfaceMaterialInteraction.shadingNormal);
+    }
+#endif
 
     scaleViewModelEmission(rayInteraction, opaqueSurfaceMaterialInteraction);
 
@@ -730,7 +756,11 @@ void resolveVertex<T: IBasePayloadState>(
     const TranslucentSurfaceMaterial translucentSurfaceMaterial = translucentSurfaceMaterialCreate(memoryPolymorphicSurfaceMaterial);
 
     TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteraction =
+#ifdef WATER_SIM_SAMPLE
+      translucentSurfaceMaterialInteractionCreate(translucentSurfaceMaterial, surface, surfaceInteraction, rayInteraction, rayInteraction.hitDistance);
+#else
       translucentSurfaceMaterialInteractionCreate(translucentSurfaceMaterial, surface, surfaceInteraction, rayInteraction);
+#endif
 
     // rtx.hostCalibration.exposureRelativeViewModelEmissive, as for opaque surfaces above.
     if (cb.viewModelEmissiveExposureScale > 0.0f && rayInteraction.isViewModel)
@@ -753,6 +783,81 @@ void resolveVertex<T: IBasePayloadState>(
 
     polymorphicSurfaceMaterialInteraction =
       polymorphicSurfaceMaterialInteractionCreateInternal(translucentSurfaceMaterialInteraction);
+
+#ifdef WATER_SIM_SAMPLE
+    // Water silhouettes: when something stands between the flat water and the parallax hit of a wave trough, resolving
+    // continues past the water, and geometryResolverVertex decides once the relief of what stands there is known
+    // (documentation/WaterSimulation.md).
+    const float waterSimRayOffset = translucentSurfaceMaterialInteraction.waterSimRayOffset;
+    const float rayUp = cb.isZUp ? ray.direction.z : ray.direction.y;
+    const bool skipWaterSilhouette = resolveVertexState.skipWaterSilhouette;
+    const float shoreRefractionLimit = -resolveVertexState.waterSurfaceDistance;
+    resolveVertexState.skipWaterSilhouette = false;
+    resolveVertexState.waterSurfaceDistance = 0.0f;
+    if ((cbWaterSim.silhouetteFlags & WATER_SIM_SILHOUETTE_FLAG_WAVES) != 0 && !skipWaterSilhouette &&
+        waterSimRayOffset > cbWaterSim.silhouetteMinOffset &&
+        rayUp < 0.0f && resolveVertexState.continueResolving)
+    {
+      RayDesc silhouetteRay;
+      // Starts on the viewer's side of the water hit: an origin pushed through the water skips ground just below it.
+      silhouetteRay.Origin = rayOffsetSurfaceOriginHelper(surfaceInteraction, false);
+      silhouetteRay.Direction = ray.direction;
+      silhouetteRay.TMin = 0.0f;
+      silhouetteRay.TMax = waterSimRayOffset + cbWaterSim.silhouettePomMargin / -rayUp;
+
+      // The first trace commits the water hit's own triangle only when that triangle is opaque in the TLAS, as cleared
+      // sludge is. A second trace then continues past it on the same ray, to look for the shore behind it.
+      // The probe cannot start just past the hit on the traversal ray: on a continued segment the origin here is offset
+      // from the previous hit, so it and the hit distance do not line up exactly.
+      bool silhouetteBlocked = false;
+      for (uint silhouetteTrace = 0; silhouetteTrace < 2; ++silhouetteTrace)
+      {
+        RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES |
+                 RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> silhouetteQuery;
+        silhouetteQuery.TraceRayInline(topLevelAS, 0,
+          uint(resolveVertexState.rayMask) & ~uint(OBJECT_MASK_PORTAL | OBJECT_MASK_ALPHA_BLEND), silhouetteRay);
+        while (silhouetteQuery.Proceed())
+        {
+          // Translucent surfaces such as glass stand in the way too, but water does not.
+          // Alpha tested surfaces are left out, because they would need the alpha test.
+          RayHitInfo candidate;
+          RAY_HIT_INFO_CREATE_RAY_QUERY_CANDIDATE(candidate, silhouetteQuery)
+          if (calculateMaterialType(candidate) == surfaceMaterialTypeTranslucent)
+          {
+            const Surface candidateSurface = surfaces[calculateSurfaceIndex(candidate)];
+            if (!candidateSurface.isAnimatedWater)
+            {
+              silhouetteQuery.CommitNonOpaqueTriangleHit();
+            }
+          }
+        }
+
+        RAY_HIT_INFO_CREATE_RAY_QUERY_COMMITTED(blocker, silhouetteQuery)
+        const bool isSelfHit = blocker.hasHit && blocker.primitiveIndex == rayHitInfo.primitiveIndex &&
+          calculateSurfaceIndex(blocker) == calculateSurfaceIndex(rayHitInfo);
+        if (!isSelfHit)
+        {
+          silhouetteBlocked = blocker.hasHit;
+          break;
+        }
+        silhouetteRay.TMin = calcRayContinueMinDistance(blocker.hitDistance);
+      }
+
+      if (silhouetteBlocked)
+      {
+        resolveVertexState.waterSurfaceDistance = waterSimRayOffset;
+
+        // Note: Must call resolve final on any return which expects resolving to continue.
+        resolveVertexFinalContinue(ray, surfaceInteraction, teleport, teleportMatrix, resolveVertexState);
+
+        return;
+      }
+    }
+
+    // The refraction starts at the simulated surface. After a shore sent resolving back here it starts just in front of
+    // that shore's mesh at the latest, so that the refracted ray cannot start behind it.
+    resolveVertexState.waterRefractionOffset = skipWaterSilhouette ? min(waterSimRayOffset, shoreRefractionLimit) : waterSimRayOffset;
+#endif
 
     // Handle translucent approximations
 

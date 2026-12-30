@@ -26,6 +26,10 @@
 #include "rtx/concept/surface_material/core_surface_material_binding.slangh"
 #endif
 
+#ifdef WATER_SIM_SAMPLE
+#include "rtx/concept/surface_material/water_sim_surface.slangh"
+#endif
+
 // Translucent Surface Material Interaction Helper Functions
 
 bool translucentSurfaceMaterialInteractionIsThinWalled(
@@ -91,7 +95,12 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
   TranslucentSurfaceMaterial translucentSurfaceMaterial,
   Surface surface,
   inout SurfaceInteraction surfaceInteraction,
-  MinimalRayInteraction minimalRayInteraction)
+  MinimalRayInteraction minimalRayInteraction
+#ifdef WATER_SIM_SAMPLE
+  // The distance from the ray origin to the hit, 0 when unknown (waterSimEvaluate).
+  , float rayHitDistance = 0.0f
+#endif
+  )
 {
   TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteraction;
 
@@ -101,6 +110,36 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
   vec4 secondNormalSample;
   vec4 transmittanceOrDiffuseSample;
   vec4 emissiveColorSample;
+
+#ifdef WATER_SIM_SAMPLE
+  // The simulation's parallax shifts the texture coordinates and its slopes tilt the normal.
+  translucentSurfaceMaterialInteraction.waterSimRayOffset = 0.0f;
+  vec2 waterSimTextureShift = vec2(0.0f);
+  vec3 waterSimNormal = surfaceInteraction.geometryNormal;
+  float waterSimWeight = 0.0f;
+  // Horizontal water takes its normal from the simulated wind waves and rings instead of the material's normal maps.
+  bool waterSimDetail = false;
+  vec2 waterSimDetailSlope = vec2(0.0f);
+  if (surface.isAnimatedWater)
+  {
+    vec3 waterSimDisplacement;
+    float waterSimRayOffset;
+    float waterSimSpray;
+    if (waterSimEvaluate(surfaceInteraction.position, surfaceInteraction.geometryNormal, minimalRayInteraction.viewDirection, rayHitDistance,
+                         waterSimDisplacement, waterSimRayOffset, waterSimNormal, waterSimWeight, waterSimSpray))
+    {
+      waterSimTextureShift = waterSimCalcTextureShift(surfaceInteraction, waterSimDisplacement);
+      translucentSurfaceMaterialInteraction.waterSimRayOffset = waterSimRayOffset;
+    }
+    if ((cbWaterSim.detailFlags & WATER_SIM_DETAIL_FLAG_ACTIVE) != 0)
+    {
+      // The detail is read at the displaced hit, where the long waves have the height that the parallax found.
+      waterSimDetailSlope = waterSimEvalDetail(surfaceInteraction.position + waterSimDisplacement, minimalRayInteraction.viewDirection,
+                                               minimalRayInteraction.coneRadius, waterSimSpray);
+      waterSimDetail = waterSimIsHorizontal(surfaceInteraction.geometryNormal);
+    }
+  }
+#endif
 
   bool secondNormalLoaded = false;
   if (cb.translucentMaterialArgs.animatedWaterEnable && surface.isAnimatedWater)
@@ -113,6 +152,11 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
       surface.spriteSheetFPS,
       uvSize,
       uvBias);
+
+#ifdef WATER_SIM_SAMPLE
+    // The shift is in mesh texture coordinates, scaled into the sprite sheet cell.
+    surfaceInteraction.textureCoordinates += waterSimTextureShift / vec2(surface.spriteSheetCols, surface.spriteSheetRows);
+#endif
 
     // The UV as it was before applying a spritesheet (in 0-1 space).
     const vec2 uvPreSpritesheet = frac(surfaceInteraction.textureCoordinates * vec2(surface.spriteSheetCols, surface.spriteSheetRows));
@@ -148,13 +192,25 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
     surfaceInteraction.textureGradientX *= secondaryGradientScale;
     surfaceInteraction.textureGradientY *= secondaryGradientScale;
     surfaceInteraction.textureCoordinates = secondaryUV;
+#ifdef WATER_SIM_SAMPLE
+    if (!waterSimDetail)
+#endif
     secondNormalLoaded = surfaceMaterialInteractionTextureReadHelper(translucentSurfaceMaterial.normalTextureIndex, translucentSurfaceMaterial.samplerIndex, surfaceInteraction, secondNormalSample, lodBias);
     surfaceInteraction.textureGradientX /= secondaryGradientScale;
     surfaceInteraction.textureGradientY /= secondaryGradientScale;
     surfaceInteraction.textureCoordinates = primaryUV;
   }
+#ifdef WATER_SIM_SAMPLE
+  else
+  {
+    surfaceInteraction.textureCoordinates += waterSimTextureShift / vec2(surface.spriteSheetCols, surface.spriteSheetRows);
+  }
+
+  const bool normalLoaded = !waterSimDetail && surfaceMaterialInteractionTextureReadHelper(translucentSurfaceMaterial.normalTextureIndex, translucentSurfaceMaterial.samplerIndex, surfaceInteraction, normalSample);
+#else
 
   const bool normalLoaded = surfaceMaterialInteractionTextureReadHelper(translucentSurfaceMaterial.normalTextureIndex, translucentSurfaceMaterial.samplerIndex, surfaceInteraction, normalSample);
+#endif
   // Note: Premultiplied alpha should really be used here for the transmittance or diffuse color as without it "transparent" regions of the texture in the diffuse color case for
   // example may cause incorrect coloration on the edges of more opaque regions due to texture filtering. This is hard to ensure on the art pipeline side of things however.
   const bool transmittanceOrDiffuseLoaded = surfaceMaterialInteractionTextureReadHelper(translucentSurfaceMaterial.transmittanceOrDiffuseTextureIndex, translucentSurfaceMaterial.samplerIndex, surfaceInteraction, transmittanceOrDiffuseSample);
@@ -185,6 +241,17 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
     }
     normal = normalize(mul(tangentToWorld, tangentNormal));
   }
+
+#ifdef WATER_SIM_SAMPLE
+  // The simulated wind waves take the material's normal intensity, as its normal maps do.
+  if (waterSimDetail)
+  {
+    normal = waterSimSlopeToNormal(waterSimDetailSlope * translucentSurfaceMaterialNormalIntensity(translucentSurfaceMaterial), surfaceInteraction.geometryNormal);
+  }
+
+  // The simulated ripples tilt the normal on top.
+  normal = normalize(normal + waterSimWeight * (waterSimNormal - surfaceInteraction.geometryNormal));
+#endif
 
   // Note: Diffuse layer override encapsulated in if the diffuse layer flag is set or not as this override is able to be done on the CPU.
   const bool useDiffuseLayer = translucentSurfaceMaterial.flags & TRANSLUCENT_SURFACE_MATERIAL_FLAG_USE_DIFFUSE_LAYER;
@@ -292,6 +359,9 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
   translucentSurfaceMaterialInteraction.flags = polymorphicSurfaceMaterialInteraction.bdata0;
   translucentSurfaceMaterialInteraction.sourceSurfaceMaterialIndex = polymorphicSurfaceMaterialInteraction.idata0;
   translucentSurfaceMaterialInteraction.sourcePackedGammaEmissiveColor = polymorphicSurfaceMaterialInteraction.idata1;
+#ifdef WATER_SIM_SAMPLE
+  translucentSurfaceMaterialInteraction.waterSimRayOffset = 0.0f;
+#endif
 
   return translucentSurfaceMaterialInteraction;
 }
@@ -382,6 +452,9 @@ TranslucentSurfaceMaterialInteraction translucentSurfaceMaterialInteractionCreat
 
   translucentSurfaceMaterialInteraction.flags =
     (useDiffuseLayer ? TRANSLUCENT_SURFACE_MATERIAL_FLAG_USE_DIFFUSE_LAYER : 0);
+#ifdef WATER_SIM_SAMPLE
+  translucentSurfaceMaterialInteraction.waterSimRayOffset = 0.0f;
+#endif
 
   return translucentSurfaceMaterialInteraction;
 }
