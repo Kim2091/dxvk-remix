@@ -587,6 +587,7 @@ namespace dxvk {
           uint32_t categories = 0;
           uint32_t frameCreated = 0;
           uint32_t frameLastSeen = 0;
+          uint32_t framesInRow = 1;     // in which it was drawn, up to frameLastSeen
           uint32_t frameMoved = ~0u;
           uint32_t frameMergedPass = 0; // The last frame mergePass ran for the object
           bool releasing = false;       // Released sent, waiting for the app thread's destroy
@@ -617,6 +618,13 @@ namespace dxvk {
           // A captured draw's mesh, while the scene holds it. The next capture keeps its index buffer (createMesh).
           std::weak_ptr<const std::vector<RasterGeometry>> capturedMesh;
           bool hiddenUnseen = false;    // hidden in the frames it is not drawn, until the app thread's destroy arrives
+
+          void seen(const uint32_t frame) {
+            if (frameLastSeen != frame) {
+              framesInRow = frameLastSeen + 1 == frame ? framesInRow + 1 : 1;
+              frameLastSeen = frame;
+            }
+          }
         };
         fast_unordered_map<Object> objects;
         // Why objects were collected although still objects are kept, for the log: how many, and the mesh and place of some.
@@ -1095,10 +1103,11 @@ namespace dxvk {
           }
         }
 
-        // Whether a new object of this frame draws the mesh of an object that was not drawn, at the same place: the same
-        // object under a new key, as after a change of its shader. The new object is as old as the one it replaces, so it
-        // is kept like that one.
-        bool isDrawnAnew(const Object& object) {
+        // Whether a new object of this frame draws the mesh of an object that was not drawn, at the same place or, when the
+        // object was drawn in every frame, next to it: the same object under a new key, as after a change of its shader, or
+        // one that starts to move farther than InstanceMatcher::Query::reach allows. The new object is as old as the one it
+        // replaces, so it is kept like that one.
+        bool isDrawnAnew(const Object& object, const uint32_t frame) {
           if (object.placed.mesh == 0 || object.placed.places != 0 || createdThisFrame.empty()) {
             return false;
           }
@@ -1112,9 +1121,16 @@ namespace dxvk {
           const auto range = createdMeshes.equal_range(object.placed.mesh);
           for (auto it = range.first; it != range.second; ++it) {
             const auto found = objects.find(it->second);
-            if (found == objects.end() || found->second.releasing || found->second.skinned || found->second.placed.places != 0 ||
-                !samePlace(object.objectToWorld * object.vertexPlacement,
-                           found->second.objectToWorld * found->second.vertexPlacement, object.bounds)) {
+            if (found == objects.end() || found->second.releasing || found->second.skinned || found->second.placed.places != 0) {
+              continue;
+            }
+            const Matrix4 last = object.objectToWorld * object.vertexPlacement;
+            const Matrix4 now = found->second.objectToWorld * found->second.vertexPlacement;
+            if (!samePlace(last, now, object.bounds) &&
+                !(object.bounds.isValid() &&
+                  translator::startedToMove(last, now, object.bounds.minPos, object.bounds.maxPos, object.framesInRow,
+                                            frame - object.frameLastSeen,
+                                            RtxOptions::AntiCulling::Object::framesToKeepStillObjects()))) {
               continue;
             }
             found->second.frameCreated = std::min(found->second.frameCreated, object.frameCreated);
@@ -1437,7 +1453,7 @@ namespace dxvk {
               }
             }
             if (previous != objects.end() && !previous->second.releasing && sameDescription && sameWorld && sameLayers) {
-              previous->second.frameLastSeen = scene.frameIndex();
+              previous->second.seen(scene.frameIndex());
               previous->second.fogHash = fogHash;
               totals.unchangedUpdates++;
               return;
@@ -1606,6 +1622,8 @@ namespace dxvk {
             if (previous != objects.end()) {
               // An update: same object, and its age carries over. The scene carries the replacement's lights over.
               object.frameCreated = previous->second.frameCreated;
+              previous->second.seen(frame);
+              object.framesInRow = previous->second.framesInRow;
               // The scene's copy stays hidden through the rebuild, so the flush still has to show it.
               object.hiddenUnseen = previous->second.hiddenUnseen;
               // An update that moves the object counts as a move, so it is not anti-culled mid-motion.
@@ -2147,7 +2165,7 @@ namespace dxvk {
               continue;
             }
             Object& object = found->second;
-            object.frameLastSeen = frame;
+            object.seen(frame);
             if (object.hiddenUnseen) {
               // Drawn again before the app thread's destroy: shown until then.
               sceneInterface.setVisible(handle, true);
@@ -2242,7 +2260,7 @@ namespace dxvk {
               continue;
             }
             if (translator::LifetimePolicy::keepUnseen(unseen, lifetime)) {
-              drawnAnew = isDrawnAnew(object);
+              drawnAnew = isDrawnAnew(object, frame);
               if (!drawnAnew) {
                 // To the scene's other systems an object that is drawn only every few frames is there in all of them.
                 if (object.frameLastSeen + lifetime.framesToKeepStillObjects > frame) {

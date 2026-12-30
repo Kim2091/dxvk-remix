@@ -29,6 +29,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-30
+
+### What a person carries leaves no copy behind
+With `rtx.antiCulling.object.framesToKeepStillObjects`, hair, a weapon or a wrist computer hung in the air for up to that many frames when their owner started to walk. They start faster than a still object is followed, so they became new objects and the old ones were kept. An object that was drawn in every frame now ends when its mesh appears anew right next to it. A wrapper that draws still objects in turns has to draw what people and creatures carry in every frame.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [AntiCullingSystem.md](../documentation/AntiCullingSystem.md)
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name
