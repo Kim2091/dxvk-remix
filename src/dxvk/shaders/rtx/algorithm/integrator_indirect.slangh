@@ -37,6 +37,7 @@
 #include "rtx/pass/sharc/sharc_integrator_hooks.slangh"
 #include "rtx/pass/sparse_rendering/sparse_rendering.slangh"
 #include "rtx/algorithm/sky_provider.slangh"
+#include "rtx/utility/sky_display_limit.slangh"
 #include "rtx/algorithm/room_light.slangh"
 #include "rtx/pass/integrate/integrate_indirect_split.h"
 #include "rtx/algorithm/translucent_medium.slangh"
@@ -293,6 +294,9 @@ uint8_t calculateIndirectUnorderedRayMask(PathState pathState)
   return convertPrimaryRayMaskToUnordered(pathState.rayMask, unorderedRayMask);
 }
 
+// The perceptual roughness up to which a surface mirrors the sky as the player sees it, and from which on the sky only lights it.
+static const float2 kSkyMirrorRoughness = float2(0.15f, 0.4f);
+
 // Returns the radiance of the sky in the direction of a path that left the scene.
 float3 evalIndirectSkyRadiance(PathState pathState)
 {
@@ -312,6 +316,25 @@ float3 evalIndirectSkyRadiance(PathState pathState)
                                       /*applySkyIndirectScale=*/ pathState.skyGatherEligible,
                                       NUMOS_SKY_DISKS_NONE);
     skyRadiance = skyProviderHazeSky(skyRadiance, pathState.origin, pathState.direction, 1u, cb.indirectHazeWeight);
+
+#if !SHARC_UPDATE
+    // Water and polished surfaces that the PSR pass left to this one mirror the sky as bright as the player sees it, like the
+    // PSR pass and the composite (rtx.skyProvider.displayLimit). With the sky's true light, a lake at sunset was white under
+    // an orange sky. Rough surfaces are lit by the sky rather than mirror it, so they keep the true light, and so does what
+    // the radiance cache stores. The ray is the first of its path and a specular lobe sent it: a diffuse one is
+    // skyGatherEligible, and one that went through a cutout or glass since then has a distanceBeforeLeg.
+    if (cb.skyVisibleToCamera != 0 && pathState.bounceIteration == 1 && !pathState.skyGatherEligible
+        && pathState.distanceBeforeLeg == 0.0f)
+    {
+      const float mirror = 1.0f - smoothstep(kSkyMirrorRoughness.x, kSkyMirrorRoughness.y, pathState.gbufferPerceptualRoughness);
+      if (mirror > 0.0f)
+      {
+        const float3 shown = skyDisplayLimitWithoutDisks(skyRadiance, cb.skyDisplayGain, cb.skyDisplayFloor,
+                                                         cb.skyDisplayLimit, cb.skyPalette, skyProviderHeight(pathState.direction));
+        skyRadiance = lerp(skyRadiance, shown, mirror);
+      }
+    }
+#endif
   }
   else
   {

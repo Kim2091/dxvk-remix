@@ -128,8 +128,10 @@ namespace dxvk {
           m_peripheralBlur[0] = {};
           m_peripheralBlur[1] = {};
         }
-      }) {
-    device->getCommon()->getResources().addEventHandler(m_resizeEvents);
+      }) { }
+
+  void LensManager::registerResizeEvents(Resources& resources) {
+    resources.addEventHandler(m_resizeEvents);
   }
 
   void LensManager::addLens(uint64_t id, const LensDesc& lens, const LensPose* previousPose) {
