@@ -392,11 +392,11 @@ namespace {
     Matrix4 other = hand;
     other[3] = Vector4(-70000.f, 20040.f, 8000.f, 1.f);
     require(!translator::startedToMove(hand, other, minPos, maxPos, 200, 1, rest), "Another person's pistol was taken for it.");
-    Matrix4 small = hand;
-    small[0] = Vector4(0.1f, 0.f, 0.f, 0.f);
-    small[1] = Vector4(0.f, 0.1f, 0.f, 0.f);
-    small[2] = Vector4(0.f, 0.f, 0.1f, 0.f);
-    require(!translator::startedToMove(small, step, minPos, maxPos, 200, 1, rest), "The size of the object in the world was not used.");
+    Matrix4 scaled = hand;
+    scaled[0] = Vector4(0.1f, 0.f, 0.f, 0.f);
+    scaled[1] = Vector4(0.f, 0.1f, 0.f, 0.f);
+    scaled[2] = Vector4(0.f, 0.f, 0.1f, 0.f);
+    require(!translator::startedToMove(scaled, step, minPos, maxPos, 200, 1, rest), "The size of the object in the world was not used.");
   }
 
   void testViewEye() {
