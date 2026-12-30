@@ -43,6 +43,11 @@ Since "Resolution changes free the old frame images first" the lens code registe
 
 ## 2026-12-27
 
+### Decals on glass and mirrors with the neural radiance cache or ray traced in-game screens
+Dirt, bullet holes and other decals on glass and mirrors were lost while the neural radiance cache or a ray traced in-game screen was on. Those modes choose the reflection and see-through rays during the camera ray, before the decal pass, and the decal pass then read the stored rays as if they were a surface. The camera ray now blends the decal in first, and the decal pass skips these pixels. The extra lookup runs only for glass and mirror pixels in these modes. Other modes are unchanged. To keep these kernels quick to compile, the camera ray reads such a decal without relief, a clear coat, its own reflectance and other extras, and leaves out decals made of shader layers, which stay missing there. Decals on an in-game screen itself still do not show while it is ray traced. Ported from upstream ca4d79caca8, 6d1b3eab36c and 82927c101be in an own form.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Remix lets go of the graphics device when the game does
 When a Direct3D 9 game released its device, to quit or to make a new one, the Remix menu's renderer and the texture loading thread still held it. The old device stayed in memory with everything on it until the process ended, and its threads were cut off while they ran. They end in order now: the mod loaders first, then the texture loader and the file watcher, the menu with its input window, the denoisers and upscalers, the neural radiance cache, and at last the shader manager and RTX IO. A Remix API host that destroys the game's device without `remixapi_Shutdown` gets `REMIX_DEVICE_WAS_NOT_REGISTERED` from later calls instead of a call into the freed device. Direct3D 11 games keep their device until the process ends, as before, and an overlay's short Direct3D 9 device beside such a game no longer shuts Remix down.
 - Options: none.

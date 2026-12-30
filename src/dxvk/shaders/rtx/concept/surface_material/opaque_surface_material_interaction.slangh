@@ -2873,12 +2873,16 @@ void opaqueSurfaceMaterialInteractionFinishThinWalledTransmission(
 
 // readsShaderLayers: whether the caller needs the colour, or the opacity of a decal, of a layered albedo. Rays that only ask
 // what blocks or emits light pass false, which leaves the layer code out of their kernels.
+// isSimpleDecal: whether the caller reads a decal in a kernel that has this code already, where a full second copy makes the
+// kernel compile up to 80 % longer. It leaves out relief, terrain layers, the cover, eyes, shader layers and everything in the
+// material's extension entries: the second texture coordinate set, the coat, the material's own F0, specular occlusion.
 OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   OpaqueSurfaceMaterial opaqueSurfaceMaterial,
   Surface surface,
   inout SurfaceInteraction surfaceInteraction,
   MinimalRayInteraction minimalRayInteraction,
-  const bool readsShaderLayers = true)
+  const bool readsShaderLayers = true,
+  const bool isSimpleDecal = false)
 {
   OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteraction;
   // Note: need initialize the flags explicitely to get rid of garbage data.
@@ -2906,7 +2910,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   // comes from the G-buffer.
   const bool marchRelief = cb.pomEnableIndirectHit != 0;
 #else
-  const bool marchRelief = true;
+  const bool marchRelief = !isSimpleDecal;
 #endif
 
   // The SCCR shell march already placed the texture coordinates, re-framed the interaction and set the depth offset
@@ -2958,7 +2962,8 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   bool wallProjectionNormalMap = false;
 #if SCCR_WALL_PROJECTION_ENABLED && defined(OPAQUE_MATERIAL_USE_POM)
   g_sccrWallProjection.mode = SCCR_WALL_PROJECTION_MODE_OFF;
-  if ((surfaceInteraction.pomShellDone || (cb.pomMode == DisplacementMode::SCCR && opaqueSurfaceMaterial.hasValidDisplacement())) &&
+  if (!isSimpleDecal &&
+      (surfaceInteraction.pomShellDone || (cb.pomMode == DisplacementMode::SCCR && opaqueSurfaceMaterial.hasValidDisplacement())) &&
       surface.texcoordGenerationMode != uint(TexGenMode::CascadedViewPositions))
   {
     sccrWallProjectionAtHit(opaqueSurfaceMaterial, surfaceInteraction, surfaceInteraction.pomShellDone);
@@ -2979,7 +2984,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   const bool normalLoaded = surfaceMaterialInteractionTextureReadHelper(opaqueSurfaceMaterial.normalTextureIndex, opaqueSurfaceMaterial.samplerIndex, surfaceInteraction, normalSample, materialLodBias);
 
   bool secondNormalLoaded = false;
-  if (cb.opaqueMaterialArgs.layeredWaterNormalEnable && surface.isAnimatedWater)
+  if (!isSimpleDecal && cb.opaqueMaterialArgs.layeredWaterNormalEnable && surface.isAnimatedWater)
   {
     // take a second sample from a higher LOD using a modified texture xform
     const vec2 motionScale = vec2(cb.opaqueMaterialArgs.layeredWaterNormalMotionX, cb.opaqueMaterialArgs.layeredWaterNormalMotionY) * cb.opaqueMaterialArgs.layeredWaterNormalMotionScale;
@@ -3030,7 +3035,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
   // Terrain layers replace the albedo, the normal and the roughness. Opacity still comes from the base albedo texture.
   const uint terrainLayersIndex = opaqueSurfaceMaterialTerrainLayersIndex(opaqueSurfaceMaterial);
-  const bool terrainLayersActive = terrainLayersIndex != SURFACE_INDEX_INVALID;
+  const bool terrainLayersActive = !isSimpleDecal && terrainLayersIndex != SURFACE_INDEX_INVALID;
   vec3 terrainTangentNormal = vec3(0.0f, 0.0f, 1.0f);
   float terrainRoughness = opaqueSurfaceMaterial.roughnessConstant;
   if (terrainLayersActive)
@@ -3144,7 +3149,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   float coverage = 0.0f;
   float coverRoughness = 1.0f;
   const uint coverIndex = opaqueSurfaceMaterialCoverIndex(opaqueSurfaceMaterial);
-  if (coverIndex != SURFACE_INDEX_INVALID)
+  if (!isSimpleDecal && coverIndex != SURFACE_INDEX_INVALID)
   {
     const OpaqueSurfaceMaterialCover cover = opaqueSurfaceMaterialLoadCover(
       coverIndex, surfaceInteraction, minimalRayInteraction, normal, surfaceInteraction.vertexColor.a,
@@ -3187,7 +3192,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 #if OPAQUE_MATERIAL_SHADER_LAYERS
   ShaderLayersRelief layersRelief = (ShaderLayersRelief)0;
   const bool albedoAlreadyLinear =
-    (readsShaderLayers && opaqueSurfaceMaterialApplyShaderLayers(
+    (readsShaderLayers && !isSimpleDecal && opaqueSurfaceMaterialApplyShaderLayers(
       opaqueSurfaceMaterial, surface, surfaceInteraction, layerVertexColor.rgb, worldToTangent, albedo, opacity, layersRelief)) ||
     (albedoOpacityLoaded && (opaqueSurfaceMaterial.flags & OPAQUE_SURFACE_MATERIAL_FLAG_ALBEDO_TEXTURE_IS_SRGB));
 #else
@@ -3339,7 +3344,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   const vec3 undarkenedAlbedo = albedo;
 
   // The layers read with the second texture coordinate set (remixapi_MaterialInfoOpaqueDetailLayersEXT).
-  if (opaqueSurfaceMaterial.subsurfaceMaterialIndex != SURFACE_INDEX_INVALID)
+  if (!isSimpleDecal && opaqueSurfaceMaterial.subsurfaceMaterialIndex != SURFACE_INDEX_INVALID)
   {
     const SubsurfaceMaterial extensionMaterial =
       subsurfaceMaterialCreate(surfaceMaterialExtensions[opaqueSurfaceMaterial.subsurfaceMaterialIndex]);
@@ -3385,7 +3390,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   OpaqueCoat materialCoat = (OpaqueCoat)0;
   float coatDielectricScale = 1.0f;
 #endif
-  if (!surface.isMatte && opaqueSurfaceMaterial.subsurfaceMaterialIndex != SURFACE_INDEX_INVALID)
+  if (!isSimpleDecal && !surface.isMatte && opaqueSurfaceMaterial.subsurfaceMaterialIndex != SURFACE_INDEX_INVALID)
   {
     const SubsurfaceMaterial extensionMaterial =
       subsurfaceMaterialCreate(surfaceMaterialExtensions[opaqueSurfaceMaterial.subsurfaceMaterialIndex]);
@@ -3494,7 +3499,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
   // The material's BSDF entry (SURFACE_MATERIAL_EXTENSION_FLAG_BSDF_ENTRY) follows its extension entry.
   // See documentation/SurfaceMaterialExtension.md.
-  if (!surface.isMatte && opaqueSurfaceMaterial.subsurfaceMaterialIndex != SURFACE_INDEX_INVALID &&
+  if (!isSimpleDecal && !surface.isMatte && opaqueSurfaceMaterial.subsurfaceMaterialIndex != SURFACE_INDEX_INVALID &&
       (surfaceMaterialExtensions[opaqueSurfaceMaterial.subsurfaceMaterialIndex].data[0].x & SURFACE_MATERIAL_EXTENSION_FLAG_BSDF_ENTRY) != 0)
   {
     const uint bsdfEntryIndex = opaqueSurfaceMaterial.subsurfaceMaterialIndex + 1;
@@ -3628,7 +3633,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
 
   opaqueSurfaceMaterialInteraction.subsurfaceMaterialInteraction =
     subSurfaceMaterialReadHelper(opaqueSurfaceMaterial.subsurfaceMaterialIndex, surfaceInteraction, opaqueSurfaceMaterial.samplerIndex);
-  if (opaqueSurfaceMaterialInteractionUsesThinWalledTransmission(opaqueSurfaceMaterialInteraction))
+  if (!isSimpleDecal && opaqueSurfaceMaterialInteractionUsesThinWalledTransmission(opaqueSurfaceMaterialInteraction))
   {
     opaqueSurfaceMaterialInteractionFinishThinWalledTransmission(
       opaqueSurfaceMaterialInteraction, opaqueSurfaceMaterial.subsurfaceMaterialIndex,
@@ -3637,7 +3642,7 @@ OpaqueSurfaceMaterialInteraction opaqueSurfaceMaterialInteractionCreate(
   opaqueSurfaceMaterialInteraction.dlssControlMask = opaqueSurfaceMaterial.dlssControlMask;
 
   // For an eye, load a secondary texture (iris) and blend on top of primary texture (whites)
-  if (cb.eyeArgs.enableEyes && surface.isEye)
+  if (!isSimpleDecal && cb.eyeArgs.enableEyes && surface.isEye)
   {
     overrideMaterialInteractionForEye(
       opaqueSurfaceMaterialInteraction,
