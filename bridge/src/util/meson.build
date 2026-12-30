@@ -69,6 +69,7 @@ util_header = files([
 	'util_sharedheap_allocator.h',
 	'util_sharedmemory.h',
 	'util_singleton.h',
+	'util_float_picture.h',
 	'util_texture_and_volume.h',
 	'util_version.h',
 	'util_monitor.h',

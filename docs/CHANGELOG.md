@@ -53,6 +53,11 @@ A game that draws light first and textures later needs each pass matched to its 
 A game can draw a surface's light first, tinted by a small helper texture, and multiply the surface's own texture over it in a later pass. With `rtx.worldSpaceCapture.skipRepeatPasses` the first pass was taken for the whole surface, so people's skin turned nearly black as soon as a lamp such as the player's own light reached them. A first pass that reads a texture only for its alpha now counts as light when that same texture is multiplied over it.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
 
+### A game's own screenshot no longer crashes with HDR output
+With HDR on in Windows, the renderer's back buffer is a float one with twice the bytes of the 8-bit one the game asked for. With `client.enableBackbufferCapture` on, the bridge copied the larger rows into the game's surface, past its end, so the screenshot key could end the game. The picture is now turned into the game's own format, with highlights above white cut off, and a picture that does not fit is refused.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-28
 
 ### Marked objects keep their outline behind an effect that writes over the scene

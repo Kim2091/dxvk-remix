@@ -24,6 +24,7 @@
 #include "util_bridge_assert.h" 
 #include "util_devicecommand.h"
 #include "util_texture_and_volume.h"
+#include "util_float_picture.h"
 
 #include <assert.h>
 #include <vector>
@@ -77,12 +78,28 @@ static HRESULT copyServerSurfaceRawData(Direct3DSurface9_LSS* const pLssSurface,
   if (SUCCEEDED(res)) {
     // Copying server side render target buffer to client surface
     const size_t rowSize = bridge_util::calcRowSize(width, format);
+    D3DSURFACE_DESC desc;
+    pLssSurface->GetDesc(&desc);
+    // With HDR output the server's back buffer is a float one, while the game was given an 8-bit one.
+    const bool floatToUnorm8 = bridge_util::canConvertFloatRowToUnorm8(format, desc.Format);
+    if (width != desc.Width || height != desc.Height ||
+        (!floatToUnorm8 && rowSize != bridge_util::calcRowSize(desc.Width, desc.Format))) {
+      Logger::err(format_string("getServerSurfaceBufferData(): the server's %ux%u picture of format %u does not fit the game's "
+                                "%ux%u surface of format %u.", width, height, (uint32_t) format,
+                                desc.Width, desc.Height, (uint32_t) desc.Format));
+      return D3DERR_INVALIDCALL;
+    }
     D3DLOCKED_RECT lockedRect;
     pLssSurface->keepClientCopy();
     res = pLssSurface->LockRect(&lockedRect, NULL, D3DLOCK_DISCARD);
     if (S_OK == res) {
       FOR_EACH_RECT_ROW(lockedRect, height, format,
-        memcpy(ptr, data.data() + y * rowSize, rowSize);
+        const uint8_t* const pRow = data.data() + y * rowSize;
+        if (floatToUnorm8) {
+          bridge_util::convertFloatRowToUnorm8(ptr, pRow, width, desc.Format);
+        } else {
+          memcpy(ptr, pRow, rowSize);
+        }
       );
       res = pLssSurface->UnlockRect();
     }
