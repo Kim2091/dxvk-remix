@@ -57,6 +57,10 @@ namespace dxvk {
 
     explicit LensManager(DxvkDevice* device);
 
+    // Lets a resolution change release the lens images. DxvkObjects calls this once Resources exists: it makes the
+    // SceneManager, which owns this, before Resources, so the constructor must not use Resources.
+    void registerResizeEvents(Resources& resources);
+
     LensManager(LensManager const&) = delete;
     LensManager& operator=(LensManager const&) = delete;
 

@@ -23,6 +23,7 @@
 
 #include "rtx.h"
 #include "rtx_context.h"
+#include "rtx_device_state.h"
 #include "dxvk_device.h"
 #include "dxvk_scoped_annotation.h"
 #include "rtx_options.h"
@@ -4893,7 +4894,7 @@ namespace dxvk {
       uint32_t dispatchFrame = 0;
       Rc<DxvkBuffer> results;
     };
-    static SelfTestState s;
+    SelfTestState& s = deviceState<SelfTestState>();
     DxvkDevice* device = ctx->getDevice().ptr();
     const uint32_t frame = device->getCurrentFrameId();
 

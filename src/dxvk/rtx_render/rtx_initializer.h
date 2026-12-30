@@ -44,6 +44,9 @@ namespace dxvk {
     void onDestroy() override;
 
     void initialize();
+
+    // Releases the shader manager and RTX IO, which all devices share.
+    // Does nothing when this device never set them up or has released them already, since a newer device may use them.
     void release();
 
     void waitForShaderPrewarm();
@@ -143,6 +146,9 @@ namespace dxvk {
     void setBsdfLayersPrewarm(BsdfLayersPrewarm state);
 
     dxvk::thread m_asyncAssetLoadThread;
+
+    // Set while this device's shader manager and RTX IO are set up.
+    bool m_ownsSharedObjects = false;
 
     // rtx.automation.writeShaderStatus
     std::unique_ptr<ShaderStatusFile> m_shaderStatusFile;

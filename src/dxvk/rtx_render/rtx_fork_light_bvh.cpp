@@ -21,6 +21,7 @@
 #include <cstring>
 #include <limits>
 
+#include "rtx_device_state.h"
 #include "rtx_lights.h"
 #include "rtx_options.h"
 #include "rtx_imgui.h"
@@ -195,8 +196,7 @@ namespace dxvk {
 
 
     LightSamplingStatsState& statsState() {
-      static LightSamplingStatsState s;
-      return s;
+      return deviceState<LightSamplingStatsState>();
     }
 
     const char* modeName(LightSamplingMode m) {

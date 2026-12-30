@@ -273,13 +273,14 @@ namespace dxvk {
      */
     std::string debugName() const {
       // NV-DXVK start
-      return m_debugName ? m_debugName : m_key.toString();
+      return !m_debugName.empty() ? m_debugName : m_key.toString();
       // NV-DXVK end
     }
 
     // NV-DXVK start
+    // Copies the name: an external effect builds it at runtime and frees it after loading.
     void setDebugName(const char* debugName) {
-      m_debugName = debugName;
+      m_debugName = debugName != nullptr ? debugName : "";
     }
     // NV-DXVK end
 
@@ -349,7 +350,7 @@ namespace dxvk {
     size_t m_o1LocOffset = 0;
 
     // NV-DXVK start
-    const char* m_debugName = nullptr;
+    std::string m_debugName;
     // NV-DXVK end
 
     bool m_remixShader = false;
