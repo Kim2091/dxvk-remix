@@ -5,8 +5,7 @@ that uses the Remix API can add ripples where something touches the water: a spl
 the light, hide each other at low angles, and the water line follows the shore. The simulation comes from NVIDIA's RTX
 Remix. This page describes it as it is in Remix Plus.
 
-It is off by default and costs nothing while it is off. At a lake in Fallout 4 it did not lower the frame rate
-(measured before the larger waves in the distance were added).
+It is off by default and costs nothing while it is off. At a lake in Fallout 4 it did not lower the frame rate.
 
 ## Using it
 
