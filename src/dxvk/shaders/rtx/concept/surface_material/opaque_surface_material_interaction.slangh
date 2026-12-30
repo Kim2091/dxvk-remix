@@ -1677,10 +1677,10 @@ void storeColorOverlayedWithTextureResolutionCheckersInDebugView(vec3 colorValue
   }
 }
 
-uint8_t calcMipLevelAccessedForSamplerFeedback(vec2 gradientX, vec2 gradientY)
+uint8_t calcMipLevelAccessedForSamplerFeedback(vec2 gradientX, vec2 gradientY, uint referenceSizeLog2)
 {
-  // assume fixed 4k size to report stable accessed mip for differently sized textures
-  const uint2 fullBoxSize = uint2(4096, 4096);
+  // assume a fixed reference size to report stable accessed mip for differently sized textures
+  const uint2 fullBoxSize = uint2(1u << referenceSizeLog2);
 
   vec2 ddx_tex = gradientX * cb.upscaleFactor;
   vec2 ddy_tex = gradientY * cb.upscaleFactor;
@@ -1695,11 +1695,26 @@ void storeSamplerFeedback(uint32_t samplerFeedbackStamp, vec2 gradientX, vec2 gr
 {
   if (samplerFeedbackStamp != SAMPLER_FEEDBACK_INVALID)
   {
-    uint32_t oldvalue;
-    InterlockedMin(
-      SamplerFeedbackBuffer[samplerFeedbackStamp],
-      uint32_t(calcMipLevelAccessedForSamplerFeedback(gradientX, gradientY)),
-      oldvalue);
+    uint32_t oldvalue = 0;
+    if (cb.samplerFeedbackCountsSamples != 0)
+    {
+      // Counts the sample at its level. Levels past the last need only the smallest mip, so they count there.
+      const uint32_t level = min(
+        uint32_t(calcMipLevelAccessedForSamplerFeedback(gradientX, gradientY, SAMPLER_FEEDBACK_REFERENCE_SIZE_LOG2)),
+        uint32_t(SAMPLER_FEEDBACK_LEVEL_COUNT - 1));
+      InterlockedAdd(
+        SamplerFeedbackBuffer[samplerFeedbackStamp * uint32_t(SAMPLER_FEEDBACK_LEVEL_COUNT) + level],
+        1u,
+        oldvalue);
+    }
+    else
+    {
+      const uint kMinReferenceSizeLog2 = 12; // 4096
+      InterlockedMin(
+        SamplerFeedbackBuffer[samplerFeedbackStamp],
+        uint32_t(calcMipLevelAccessedForSamplerFeedback(gradientX, gradientY, kMinReferenceSizeLog2)),
+        oldvalue);
+    }
   }
 }
 

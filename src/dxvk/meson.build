@@ -547,6 +547,8 @@ dxvk_src = files([
   'rtx_render/rtx_texture_manager.cpp',
   'rtx_render/rtx_texture_manager.h',
   'rtx_render/rtx_texture_slot_uses.h',
+  'rtx_render/rtx_texture_streaming.cpp',
+  'rtx_render/rtx_texture_streaming.h',
   'rtx_render/rtx_texture_update.h',
   'rtx_render/rtx_vram_budget.cpp',
   'rtx_render/rtx_vram_budget.h',
