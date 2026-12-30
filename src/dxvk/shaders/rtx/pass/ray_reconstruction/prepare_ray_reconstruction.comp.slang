@@ -249,9 +249,17 @@ void preprocessInputsForRR(uint2 pixelCoordinate)
     vec4 secondaryAttenuation = hasSecondarySurface ? vec4(r11g11b10ToColor(SecondaryAttenuation[pixelCoordinate]), 1.0) : vec4(0,0,0,1);
 
     // Normalize attenuation to get the color tinting without any dimmming
-    const float maxPrimaryAttenuation = max3(primaryAttenuation.r, primaryAttenuation.g, primaryAttenuation.b);
+    float maxPrimaryAttenuation = max3(primaryAttenuation.r, primaryAttenuation.g, primaryAttenuation.b);
+    float maxSecondaryAttenuation = max3(secondaryAttenuation.r, secondaryAttenuation.g, secondaryAttenuation.b);
+
+    // The two layers of a split coat share one scale, so that a faint mirror image does not hide the texture of the base.
+    if (cb.enableSplitCoatPsr && geometryFlags.splitPSR)
+    {
+      maxPrimaryAttenuation = max(maxPrimaryAttenuation, maxSecondaryAttenuation);
+      maxSecondaryAttenuation = maxPrimaryAttenuation;
+    }
+
     primaryAttenuation = maxPrimaryAttenuation <= 0.f ? vec4(0.f) : primaryAttenuation / maxPrimaryAttenuation;
-    const float maxSecondaryAttenuation = max3(secondaryAttenuation.r, secondaryAttenuation.g, secondaryAttenuation.b);
     secondaryAttenuation = maxSecondaryAttenuation <= 0.f ? vec4(0.f) : secondaryAttenuation / maxSecondaryAttenuation;
 
     // Read PrimaryAlbedo and SecondaryAlbedo from remapped coordinate, write to separate DLSS-RR output at screen-space

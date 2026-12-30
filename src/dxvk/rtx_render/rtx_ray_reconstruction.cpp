@@ -233,6 +233,7 @@ namespace dxvk {
       constants.enableReSTIRGI = RtxOptions::useReSTIRGI();
       constants.skyGuides = skyGuides() ? 1 : 0;
       constants.albedoGuideFloor = std::clamp(albedoGuideFloor(), 0.0f, 1.0f);
+      constants.enableSplitCoatPsr = rtOutput.m_raytraceArgs.opaqueMaterialArgs.enableSplitCoatPsr;
 
       ctx->updateBuffer(m_constants, 0, sizeof(constants), &constants);
       ctx->getCommandList()->trackResource<DxvkAccess::Read>(m_constants);

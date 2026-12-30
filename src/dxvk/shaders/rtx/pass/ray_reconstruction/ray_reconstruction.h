@@ -76,4 +76,9 @@ struct RayReconstructionArgs {
   uint enableReSTIRGI;
   uint skyGuides;  // rtx.rayreconstruction.skyGuides
   float albedoGuideFloor;  // rtx.rayreconstruction.albedoGuideFloor
+
+  uint enableSplitCoatPsr;
+  uint pad0;
+  uint pad1;
+  uint pad2;
 };
