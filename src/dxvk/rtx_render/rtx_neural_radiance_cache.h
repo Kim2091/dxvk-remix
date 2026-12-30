@@ -175,6 +175,9 @@ namespace dxvk {
     NeuralRadianceCache(DxvkDevice* device);
     ~NeuralRadianceCache();
 
+    // Destroys the NRC context, which waits for the GPU, while the device can still do that.
+    void onDestroy();
+
     // Returns if NRC is supported
     static bool checkIsSupported(const DxvkDevice* device);
 

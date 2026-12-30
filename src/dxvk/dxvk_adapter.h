@@ -266,6 +266,12 @@ namespace dxvk {
       const Rc<DxvkInstance>&   instance,
             DxvkDeviceFeatures  enabledFeatures,
             bool                initRtx = true);
+
+    // NV-DXVK start: Unified frontend device ownership
+    // Lets go of the module's references on devices whose last D3D9 device is gone.
+    // They are then destroyed with their last user, not while the module unloads.
+    static void releaseRetiredDevices();
+    // NV-DXVK end
     
     /**
      * \brief Registers memory allocation

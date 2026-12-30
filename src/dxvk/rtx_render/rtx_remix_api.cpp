@@ -4036,22 +4036,26 @@ namespace {
     return REMIXAPI_ERROR_CODE_SUCCESS;
   } REMIXAPI_CATCH("dxvk_SetDefaultOutput")
 
+  // Frees what the API made with the device. The buffers must go before the device does. The caller holds s_mutex.
+  void releaseDeviceContent() {
+    s_buffers.clear();
+    s_refreshSlots.clear();
+    s_updatableMeshes.clear();
+    s_updatableMeshSources.clear();
+    s_deformingMeshes.clear();
+    s_deformingMeshCount.store(0, std::memory_order_relaxed);
+    s_vnextInstances.clear();
+    s_conventions = SceneConventions {};
+    s_vnextContentMade = false;
+  }
+
   remixapi_ErrorCode REMIXAPI_CALL remixapi_Shutdown(void) try {
     dxvk::ApiRecorder::onShutdown();
     // Clears the frame-boundary callback state.
     dxvk::fork_hooks::shutdownCallbacks();
     {
       std::lock_guard lock { s_mutex };
-      s_buffers.clear();
-      s_refreshSlots.clear();
-      // Updatable meshes hold device buffers, which must go before the device does.
-      s_updatableMeshes.clear();
-      s_updatableMeshSources.clear();
-      s_deformingMeshes.clear();
-      s_deformingMeshCount.store(0, std::memory_order_relaxed);
-      s_vnextInstances.clear();
-      s_conventions = SceneConventions {};
-      s_vnextContentMade = false;
+      releaseDeviceContent();
     }
     if (s_dxvkDevice) {
       releaseAllHostConfigLayers(s_dxvkDevice.get());
@@ -7156,6 +7160,20 @@ namespace dxvk {
       s_dxvkDevice = std::move(device);
       g_dxvkDeviceNative = s_dxvkDevice->GetDXVKDevice().ptr();
       ApiRecorder::onDeviceRegistered(false, outputWidth, outputHeight);
+    }
+
+    void onD3D9DeviceDestroyed(const void* d3d9Device) {
+      std::unique_ptr<RemixApiDevice> device;
+      {
+        std::lock_guard lock { s_mutex };
+        if (!s_dxvkDevice || !s_dxvkDevice->onD3D9DeviceDestroyed(d3d9Device)) {
+          return;
+        }
+        releaseDeviceContent();
+        g_dxvkDeviceNative = nullptr;
+        device = std::move(s_dxvkDevice);
+      }
+      remix_material::clear();
     }
 
     void applyStartupInfo(const remixapi_StartupInfo& info) {

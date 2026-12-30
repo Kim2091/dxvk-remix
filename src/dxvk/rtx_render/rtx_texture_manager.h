@@ -77,6 +77,9 @@ namespace dxvk {
 
     void startAsync();
 
+    // Joins the async runner threads, which read and write texture data and hold a device reference.
+    void onDestroy() override;
+
     /**
       * \return Linearized table of textures in the texture cache.
       */
