@@ -82,6 +82,10 @@ namespace dxvk {
     ImGUI(DxvkDevice* device);
     ~ImGUI();
 
+    // Releases the renderer backend, which holds a reference to the DxvkDevice.
+    // Must be called before the DxvkDevice is destroyed.
+    void onDestroy();
+
     bool isInit() const {
       return m_init;
     }
@@ -159,13 +163,19 @@ namespace dxvk {
     Rc<DxvkImageView>     m_fontTextureView;
     DxvkRasterizerState   m_rsState;
     DxvkBlendMode         m_blendMode;
-    VkDescriptorPool      m_imguiPool;
+    VkDescriptorPool      m_imguiPool = VK_NULL_HANDLE;
     Rc<ImGuiAbout>        m_about;
     Rc<ImGuiFirstUseGuide> m_firstUseGuide;
     Rc<ImGuiSplash>       m_splash;
     Rc<ImGuiCapture>      m_capture;
     ImGuiOptionSearch     m_optionSearch;
     Rc<class GameOverlay>  m_overlayWin;
+    // Set while the renderer backend is torn down, so that no input event reaches it.
+    std::atomic<bool>      m_inputStopped { false };
+    // Set once onDestroy() has run.
+    bool                   m_destroyed = false;
+    // Counts the game-window callbacks that are inside wndProcHandler().
+    std::atomic<uint32_t>  m_inputInFlight { 0 };
 
     // Note: May be NULL until the font loads, needs to be checked before use.
     ImFont*               m_regularFont = nullptr;

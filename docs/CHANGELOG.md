@@ -73,6 +73,12 @@ A game that locks the back buffer to save a screenshot got an empty picture. The
 
 ## 2026-12-27
 
+### Remix lets go of the graphics device when the game does
+When a Direct3D 9 game released its device, to quit or to make a new one, the Remix menu's renderer and the texture loading thread still held it. The old device stayed in memory with everything on it until the process ended, and its threads were cut off while they ran. They end in order now: the mod loaders first, then the texture loader and the file watcher, the menu with its input window, the denoisers and upscalers, the neural radiance cache, and at last the shader manager and RTX IO. A Remix API host that destroys the game's device without `remixapi_Shutdown` gets `REMIX_DEVICE_WAS_NOT_REGISTERED` from later calls instead of a call into the freed device. Direct3D 11 games keep their device until the process ends, as before, and an overlay's short Direct3D 9 device beside such a game no longer shuts Remix down.
+- Options: none.
+- From upstream b5376509ad9 and d4181f42f38, with an order for the parts that only Remix Plus has.
+- Commits: the commit that adds this entry.
+
 ### Faint glows stay faint
 Games add glows to a finished, gamma encoded picture, where an opacity of 10 % is hardly visible. The renderer adds light, so the same opacity looked about a third as bright as a solid layer, and the soft glow around a muzzle flash turned into a bright disc. The opacity of such layers can now fade as it does in the game's picture. On view models these layers also followed the rule for lit screens, which has no upper limit; with the option on they stay at the level of other effects.
 - Options: added `rtx.hostCalibration.emissiveBlendsFadeInGamma` (default off).

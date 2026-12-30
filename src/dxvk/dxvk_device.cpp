@@ -37,6 +37,7 @@
 #include "rtx_render/rtx_fork_fsr_framegen.h"
 #include "rtx_render/rtx_fork_rcas.h"
 #include "rtx_render/rtx_external_effects.h"
+#include "rtx_render/rtx_device_state.h"
 #include "rtx_render/rtx_gpu_breadcrumbs.h"
 
 #include "rtx_render/rtx_sparse_rendering.h"
@@ -164,7 +165,10 @@ namespace dxvk {
     // shaders they own are the only device resources with no owner that dies
     // alongside the device. Released here, after waitForIdle, for the same
     // reason everything else in this destructor is.
-    RtxExternalEffects::instance().onDestroyDevice(this);
+    // A retired device has released them in DxvkObjects::onDestroy(), and they may serve a newer device by now.
+    if (!isRetired()) {
+      RtxExternalEffects::instance().onDestroyDevice(this);
+    }
     // NV-DXVK end
 
 #ifdef TRACY_ENABLE
@@ -715,6 +719,14 @@ namespace dxvk {
     metaSccrShell().onDestroy();
     metaFrameExport().onDestroy();
 
+    // The order matters from here on.
+    // The external effects remove their file watch callback, and the texture manager then ends the watcher's thread.
+    RtxExternalEffects::instance().onDestroyDevice(m_device);
+    // Joins the texture upload threads (staging or RTX IO), which hold a device reference.
+    getTextureManager().onDestroy();
+    // Stops the menu's input and its overlay window, and frees the menu's renderer, which holds a device reference.
+    getImgui().onDestroy();
+
     m_primaryDirectLightDenoiser.get().onDestroy();
     m_primaryIndirectLightDenoiser.get().onDestroy();
     m_primaryCombinedLightDenoiser.get().onDestroy();
@@ -731,5 +743,13 @@ namespace dxvk {
     m_device->waitForIdle();
     m_ngxContext.get().shutdown();
     // NV-DXVK end
+
+    // The NRC context waits for the GPU when it goes, which ~DxvkDevice() can no longer do for its members.
+    m_neuralRadianceCache.get().onDestroy();
+
+    // Nothing may outlive the device that was made with it: the readback buffers of file-scope states, and then the
+    // shader manager and RTX IO. RTX IO goes after the texture manager's thread, which feeds it.
+    DeviceStates::onDestroy();
+    getRtxInitializer().release();
   }
 }

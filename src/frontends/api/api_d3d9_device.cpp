@@ -184,6 +184,14 @@ namespace {
       }
     }
 
+    bool onD3D9DeviceDestroyed(const void* device) override {
+      if (device != static_cast<const void*>(m_device)) {
+        return false;
+      }
+      m_d3d9->Release();
+      return true;
+    }
+
   protected:
     // Takes the device lock, so API calls from any thread and the device's own calls write the chunk one at a time.
     void emitCs(RemixApiCsCommand& command, bool allowFlush) override {
