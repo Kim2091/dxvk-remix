@@ -121,6 +121,25 @@ namespace {
            "SHaRC with stochastic alpha binds Lean");
   }
 
+  // The prewarm of a configuration has every feature set its frames select, and none that they cannot.
+  void testPrewarmedFeatureSets() {
+    for (const bool stochasticAlpha : { false, true }) {
+      for (const bool raytracedRenderTargetAllowed : { false, true }) {
+        uint32_t selected = 0;
+        gbufferForEachVariantCase(false, [&](const GbufferVariantCase& c) {
+          if (c.inputs.stochasticAlpha == stochasticAlpha && (raytracedRenderTargetAllowed || !c.inputs.raytracedRenderTarget)) {
+            selected |= 1u << c.featureVariant;
+          }
+        });
+        expect(selected == gbufferReachableRayQueryFeatureVariants(raytracedRenderTargetAllowed, stochasticAlpha),
+               "the prewarmed feature sets are the ones frames select");
+      }
+    }
+    // The default: raytraced render targets allowed, stochastic alpha on.
+    expect(gbufferReachableRayQueryFeatureVariants(true, true) == ((1u << 2) | (1u << 3) | (1u << 6) | (1u << 7) | (1u << 9) | (1u << 10)),
+           "the default configuration has six feature sets");
+  }
+
   // The table's own invariants: Full is last, matches every key and removes nothing.
   void testTableShape() {
     const VariantTableEntry& last = kGbufferVariantEntries[kGbufferVariantEntryCount - 1];
@@ -139,6 +158,7 @@ namespace {
 int main() {
   testTableShape();
   testReportedConfigurations();
+  testPrewarmedFeatureSets();
   testCoverage();
   if (g_failures != 0) {
     std::printf("test_gbuffer_variant_coverage: %d failures\n", g_failures);
