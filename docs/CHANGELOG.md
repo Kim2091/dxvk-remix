@@ -31,6 +31,16 @@ Entry format:
 
 ## 2026-12-29
 
+### Shaders of external effects keep their name
+A shader kept only a pointer to the name of its external effect, and that name was freed right after loading. The log then showed random characters in its place, and reading freed memory can also end the game. The shader keeps a copy now.
+- Options: none.
+- Commits: the commit that adds this entry.
+
+### No crash at the start from the lenses
+Since "Resolution changes free the old frame images first" the lens code registered itself in a list that did not exist yet. Depending on what was in memory, the game crashed right at the start, or it started and a resolution change did not free the lens images. It registers once the list exists now.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### Replacement meshes keep their own normals under generated smooth normals
 A mesh replacement took over the Smooth Normals category of the draw it replaces, so the runtime generated new normals over the ones its author made. With `rtx.worldSpaceCapture.smoothNormals` (on by default) that reached every replacement of a captured draw without normals, and round shapes got hard edges. A replacement with normals now keeps them, unless it sets the category itself.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
@@ -42,11 +52,6 @@ A game that draws light first and textures later needs each pass matched to its 
 ### Skin stays its own colour under a second lamp
 A game can draw a surface's light first, tinted by a small helper texture, and multiply the surface's own texture over it in a later pass. With `rtx.worldSpaceCapture.skipRepeatPasses` the first pass was taken for the whole surface, so people's skin turned nearly black as soon as a lamp such as the player's own light reached them. A first pass that reads a texture only for its alpha now counts as light when that same texture is multiplied over it.
 - Docs: [WorldSpaceShaderCapture.md](../documentation/WorldSpaceShaderCapture.md)
-
-### No crash at the start from the lenses
-Since "Resolution changes free the old frame images first" the lens code registered itself in a list that did not exist yet. Depending on what was in memory, the game crashed right at the start, or it started and a resolution change did not free the lens images. It registers once the list exists now.
-- Options: none.
-- Commits: the commit that adds this entry.
 
 ## 2026-12-28
 
