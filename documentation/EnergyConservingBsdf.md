@@ -91,7 +91,7 @@ A pixel where only one of the two specular lobes is a mirror (a mirror coat over
 
 ### Split coat PSR
 
-`rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr` (default off; "OpenPBR Coat Split PSR" in the menu) gives reflection PSR to coated pixels where only one of the two specular lobes is a mirror. Off, these pixels take no PSR, as in "Coat and PSR".
+`rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr` (default off; "Sharp Reflections in Clear Coat" in the menu) gives reflection PSR to coated pixels where only one of the two specular lobes is a mirror. Off, these pixels take no PSR, as in "Coat and PSR".
 
 The mirror lobe leaves as a reflection PSR ray, and its surface becomes the primary surface (the mirror image, with RTXDI and the dense passes). The first hit with its other lobes stays as the secondary surface (the kept surface), the way glass keeps its reflection beside its transmission. Each frame one of the two is integrated, the PSR surface with probability p and the kept surface with 1 - p, each weighted by 1 / its probability (`SharedIntegrationSurfacePdf`). p is the PSR throughput's luminance over the sum of it and the kept surface's reflectance, clamped to [0.25, 0.75] (`bsdf_split_psr.h`), so neither surface goes many frames unlit. The choice draws from its own blue-noise stream (offset `kSplitCoatPsrRngOffset`), since the prepare pass's default stream is the one Integrate Direct starts from, and sharing it would restrict Integrate Direct's first sample to one side of p. Glass's selection still shares that stream.
 

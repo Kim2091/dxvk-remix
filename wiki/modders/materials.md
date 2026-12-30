@@ -94,6 +94,11 @@ An opaque material can have a [clear coat and a pearlescent tint](../../document
 `clear_coat_weight`, `clear_coat_roughness`, `pearlescent_color`, `pearlescent_weight` and `pearlescent_exponent`.
 They work with the legacy BSDF and with the energy-conserving BSDF.
 
+For car paint, lacquer and wet ground, also set `rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr = True` in the
+game's `rtx.conf` and give the coat a `clear_coat_roughness` of 0.03 or less (the default is 0.05). Without it, the
+reflections in the coat look smeared
+([Sharp reflections in clear coat](../../documentation/EnergyConservingBsdfGuide.md#sharp-reflections-in-clear-coat)).
+
 ### Energy-conserving BSDF and OpenPBR inputs
 
 `inputs:bsdf_model = 1` opts a material in to the energy-conserving opaque BSDF, which follows OpenPBR Surface: rough

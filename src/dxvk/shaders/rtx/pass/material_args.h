@@ -184,7 +184,10 @@ struct EnergyConservingBsdfOptions {
              "brighten them at grazing angles (energy-preserving Oren-Nayar), closer to the legacy diffuse term's "
              "look on rough materials. Only used while rtx.opaqueMaterial.energyConservingBsdf.mode is not Legacy.");
   RTX_OPTION("rtx.opaqueMaterial.energyConservingBsdf", bool, enableSplitCoatPsr, false,
-             "Gives reflection PSR to OpenPBR coats where only one of the two specular lobes is a mirror: a mirror "
+             "Keeps mirror reflections sharp in a smooth clear coat over a rougher material, such as car paint, "
+             "polished wood and wet streets. Turn it on when the reflections in such a coat look smeared. It works on "
+             "coats with a roughness of about 0.03 or less, and costs some GPU time on the pixels they cover.\n"
+             "It gives reflection PSR to coats where only one of the two specular lobes is a mirror: a mirror "
              "coat over a rough or diffuse base (wet surfaces, clear lacquer), and a rough coat over a mirror base. The "
              "mirror lobe is followed as a PSR ray and the rest of the material is kept as a second surface, like the "
              "two sides of glass, and each frame one of the two is lit. Mirror reflections in such coats get the "

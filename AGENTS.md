@@ -45,6 +45,8 @@ Each workflow has one skill file. Claude Code loads `.claude/skills/` and `.agen
 ## Working Rules
 
 - Every new setting gets a control in the Remix ImGui menu and defaults off.
+- The energy-conserving BSDF is the default for every opaque material. New material features are built for it, and the Legacy BSDF only has to keep working.
+- A setting that improves the picture but stays off is documented for modders in the same change. The feature's guide says what it does to the picture, which games need it, how to turn it on (the `rtx.conf` line and the menu name), what it costs, and what to check when nothing changes. For materials that guide is [`documentation/EnergyConservingBsdfGuide.md`](documentation/EnergyConservingBsdfGuide.md), with a pointer in `wiki/modders/materials.md`.
 - Delete losing or superseded code instead of keeping it behind an option. Git keeps the history.
 - No game-specific code in the runtime. Derive parameters from the scene. Game-specific values belong in that game's `rtx.conf`.
 - The D3D9 path must keep working.
@@ -202,6 +204,7 @@ Anything added to the Remix menu is named for what it does, never for a game or 
 
 - No "FNV", "FO4", "Fallout", other game names or branch names in labels, tooltips, section headers or option descriptions.
 - Game-specific values belong in that game's `rtx.conf`, not in the UI.
+- A label says what the user sees change, not the technique behind it: "Sharp Reflections in Clear Coat", not "Coat Split PSR".
 - Do not sweep existing labels now. Fix them when you touch that code.
 
 ## Shader Code

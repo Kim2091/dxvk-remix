@@ -29,6 +29,15 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-30
+
+### Sharp reflections in clear coat: lettering stays, and the guide says how to turn it on
+With `rtx.opaqueMaterial.energyConservingBsdf.enableSplitCoatPsr`, Ray Reconstruction's albedo guide gave the mirror image in a coat the same weight as the base below it, so lettering on lacquered paint vanished behind a reflection of a few percent. Both layers are now weighted by their attenuation on one scale. The option was also hard to find, so its menu entry is now "Sharp Reflections in Clear Coat" (was "OpenPBR Coat Split PSR"), and the BSDF guide has a setup list for games.
+- Options: none added or flipped. `enableSplitCoatPsr` stays off by default.
+- Measured (on the branch `feat/20261230-rtxdi-quality`): a car with metallic paint under a clear coat in a tunnel, Medium preset, DLSS Performance to 2560x1440 with Ray Reconstruction, RTX 5080. Correlation of the paint's mid-size detail with an accumulated reference, option off and on: boot lid 0.88 and 0.96, bumper 0.67 and 0.90. GPU 8.5 and 8.8 to 9.0 ms per frame.
+- Commits: the commits of branch `fix/20261230-coat-reflections`.
+- Docs: [EnergyConservingBsdfGuide.md](../documentation/EnergyConservingBsdfGuide.md) ("Setup for a game"), [EnergyConservingBsdf.md](../documentation/EnergyConservingBsdf.md)
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name
