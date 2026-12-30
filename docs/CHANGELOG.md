@@ -48,6 +48,18 @@ Dirt, bullet holes and other decals on glass and mirrors were lost while the neu
 - Options: none.
 - Commits: the commit that adds this entry.
 
+### Frame generation: glass and mirror pixels always have motion and depth
+When the glass and mirror pass resolves a pixel inline (neural radiance cache or ray traced in-game screens on), the camera ray now stores the depth and motion of the glass or mirror itself first. The mirror and glass passes replace them as before. A pixel where they find nothing to resolve no longer keeps values of an older frame, which DLSS and FSR frame generation, the upscalers and motion blur then read. New depth images start as empty sky instead of as a surface at the near plane, and frame generation is skipped for a frame whose inputs do not exist yet. The new option gives frame generation the motion and depth of the glass or mirror itself. It works for DLSS and FSR frame generation, and drifting clouds keep their own motion. Ported from upstream c0302866b6b in an own form: upstream writes a second pair of images in the G-buffer for every frame, here they are copied only while the option is on.
+- Options: added `rtx.dlfg.useFirstHitMotionAndDepth` (default off).
+- Commits: the commit that adds this entry.
+
+### Motion vectors stay exact far from the world's zero point
+Motion vectors, depth and the denoiser's camera matrices were computed from absolute world positions in 32-bit floats. Far from the world's zero point those get coarse, and the picture shimmered or smeared on things close to the camera, although nothing moved. Everything is relative to the camera now: the motion of surfaces, of what is seen in mirrors, glass and lenses, and of clouds, the depth of the G-buffer, the reprojection of ReSTIR GI, the matrices for NRD and for DLSS frame generation. It works with and without a moving render origin, which cancels out. `rtx.forceStaticSceneMotionVectors` has a corrected description.
+- Options: none added. `rtx.forceStaticSceneMotionVectors` has a new help text.
+- From upstream 4046a839b60, 78c26b74505, 113461bae0d, ab919f7e5c2 and 5d6e1408687. Lenses, clouds, depth and ReSTIR GI are our own part.
+- Docs: [LargeWorldPrecision.md](LargeWorldPrecision.md), [Lens.md](../documentation/Lens.md)
+- Commits: the commit that adds this entry.
+
 ### Remix lets go of the graphics device when the game does
 When a Direct3D 9 game released its device, to quit or to make a new one, the Remix menu's renderer and the texture loading thread still held it. The old device stayed in memory with everything on it until the process ended, and its threads were cut off while they ran. They end in order now: the mod loaders first, then the texture loader and the file watcher, the menu with its input window, the denoisers and upscalers, the neural radiance cache, and at last the shader manager and RTX IO. A Remix API host that destroys the game's device without `remixapi_Shutdown` gets `REMIX_DEVICE_WAS_NOT_REGISTERED` from later calls instead of a call into the freed device. Direct3D 11 games keep their device until the process ends, as before, and an overlay's short Direct3D 9 device beside such a game no longer shuts Remix down.
 - Options: none.

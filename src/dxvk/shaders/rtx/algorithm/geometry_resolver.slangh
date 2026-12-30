@@ -168,10 +168,11 @@ bool geometryResolverLensHistoryDiscardActive()
 
 // Replaces the virtual motion of a hit seen through a lens with the motion through the previous frame's lens,
 // so the previous virtual position projects to the previous pixel (documentation/Lens.md, section Motion).
+// The hit is given relative to the camera (translated world space).
 // Returns true for lens pixels.
 // Sets historyDiscard when the pixel's history is from the other side of a lens rim.
 bool geometryResolverLensReprojectHit(
-  uvec2 pixelCoordinate, Ray originalCameraRay, float depthHitDistance, vec3 virtualHitPosition,
+  uvec2 pixelCoordinate, Ray originalCameraRay, float depthHitDistance, vec3 translatedHitPosition,
   inout vec3 virtualMotion, out bool historyDiscard)
 {
   historyDiscard = false;
@@ -182,7 +183,8 @@ bool geometryResolverLensReprojectHit(
   {
     if (lensAnyPreviousActive())
     {
-      const vec3 previousEyeVector = virtualHitPosition + virtualMotion - cameraGetPreviousWorldPosition(cb.camera);
+      const vec3 previousEyeVector =
+        cameraSumCancellingTerms(translatedHitPosition, virtualMotion, -cb.camera.previousCameraPositionDelta);
       historyDiscard = lensPreviousDirectionInsideAnyLens(normalize(previousEyeVector));
     }
 
@@ -190,10 +192,11 @@ bool geometryResolverLensReprojectHit(
   }
 
   const LensPrimaryRay lensRay = lensCreatePrimaryRayForSlot(lensSlot, originalCameraRay.origin, originalCameraRay.direction);
-  const vec3 lensHitPosition = lensRay.origin + lensRay.direction * max(depthHitDistance - lensRay.eyeDistance, 0.0f);
-  const LensReprojection reprojection = lensReprojectPosition(lensSlot, lensHitPosition + virtualMotion);
+  // The lens ray starts at the objective.
+  const vec3 objectiveOffset = lensRay.direction * max(depthHitDistance - lensRay.eyeDistance, 0.0f);
+  const LensReprojection reprojection = lensReprojectPosition(lensSlot, objectiveOffset, virtualMotion);
 
-  virtualMotion = reprojection.previousVirtualPosition - virtualHitPosition;
+  virtualMotion = lensVirtualMotion(reprojection, translatedHitPosition);
   historyDiscard = !reprojection.historyValid;
 
   return true;
@@ -471,10 +474,11 @@ void geometryResolverOutputSurface<
 
   // Output Linear View Z (Primary/secondary surface coherent)
 
-  // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position
+  // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position.
+  // The primary ray starts at the camera, so direction * distance is the camera-relative position (translated world space).
   const float depthHitDistance = geometryResolverDepthHitDistance(virtualHitDistance, surfaceInteraction);
-  const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, depthHitDistance);
-  const float linearViewZ = cameraWorldPosToLinearViewZ(cb.camera, virtualHitPosition);
+  const vec3 translatedHitPosition = originalCameraRay.direction * depthHitDistance;
+  const float linearViewZ = cameraTranslatedWorldPosToLinearViewZ(cb.camera, translatedHitPosition);
   float primaryDepth = 0.0f;
 
   // Note: Virtual motion used to account for the ray traversing ray portals and through PSR interactions.
@@ -482,11 +486,11 @@ void geometryResolverOutputSurface<
 
   bool lensHistoryDiscard;
   const bool isLensPixel = geometryResolverLensReprojectHit(
-    pixelCoordinate, originalCameraRay, depthHitDistance, virtualHitPosition, virtualMotion, lensHistoryDiscard);
+    pixelCoordinate, originalCameraRay, depthHitDistance, translatedHitPosition, virtualMotion, lensHistoryDiscard);
 
   if (PRIMARY_SURFACE)
   {
-    const float4 projectionSpacePosition = mul(cb.camera.worldToProjectionJittered, float4(virtualHitPosition, 1.f));
+    const float4 projectionSpacePosition = mul(cb.camera.translatedWorldToProjectionJittered, float4(translatedHitPosition, 1.f));
     // Note: This division will result in -infinity when the hit point is equal to the camera's position (z is negative assuming a non-zero near plane and w = 0).
     // This is "fine" though as in theory things should be able to handle this value properly (as it's not a NaN, though it could be if the near plane was 0). If
     // this causes problems in the future though, simply clamp this to some very negative value (e.g. negative float 16 or 32 max).
@@ -527,14 +531,14 @@ void geometryResolverOutputSurface<
       imageStore(PrimaryVirtualMotionVector, ivec2(pixelCoordinate), vec4(virtualMotion, 0));
     }
 
-    const vec2 prevNDC = cameraWorldPosToPrevNDC(cb.camera, virtualHitPosition + virtualMotion);
+    const vec2 prevNDC = cameraTranslatedWorldPosToPrevNDC(cb.camera, translatedHitPosition, virtualMotion);
 
     const vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
     vec2 motionVectorPixel = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);
 
     // When forcing static-scene motion vectors, reproject the precise current NDC + depth into the
-    // previous frame (camera motion accounted for) instead of reprojecting the imprecise absolute
-    // world position (see cameraCalcStaticSceneMotionVectorPixel).
+    // previous frame (camera motion accounted for) and leave the surface's own motion out
+    // (see cameraCalcStaticSceneMotionVectorPixel).
     // A lens pixel keeps its lens motion, which a camera-only reprojection cannot express.
     if (cb.forceStaticSceneMotionVectors && !isLensPixel)
     {
@@ -731,12 +735,13 @@ void geometryResolverDLSSRROutputSurface(
 
   const Ray originalCameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate, false);
 
-  // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position
+  // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position.
+  // The primary ray starts at the camera, so direction * distance is the camera-relative position (translated world space).
   const float depthHitDistance = geometryResolverDepthHitDistance(virtualHitDistance, surfaceInteraction);
-  const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, depthHitDistance);
-  const float linearViewZ = cameraWorldPosToLinearViewZ(cb.camera, virtualHitPosition);
+  const vec3 translatedHitPosition = originalCameraRay.direction * depthHitDistance;
+  const float linearViewZ = cameraTranslatedWorldPosToLinearViewZ(cb.camera, translatedHitPosition);
 
-  const float4 projectionSpacePosition = mul(cb.camera.worldToProjectionJittered, float4(virtualHitPosition, 1.f));
+  const float4 projectionSpacePosition = mul(cb.camera.translatedWorldToProjectionJittered, float4(translatedHitPosition, 1.f));
   const float depth = projectionSpacePosition.z / projectionSpacePosition.w;
   imageStore(PrimaryDepthDLSSRR, pixelCoordinate, depth);
 
@@ -749,9 +754,9 @@ void geometryResolverDLSSRROutputSurface(
 
   bool lensHistoryDiscard;
   const bool isLensPixel = geometryResolverLensReprojectHit(
-    pixelCoordinate, originalCameraRay, depthHitDistance, virtualHitPosition, virtualMotion, lensHistoryDiscard);
+    pixelCoordinate, originalCameraRay, depthHitDistance, translatedHitPosition, virtualMotion, lensHistoryDiscard);
 
-  const vec2 prevNDC = cameraWorldPosToPrevNDC(cb.camera, virtualHitPosition + virtualMotion);
+  const vec2 prevNDC = cameraTranslatedWorldPosToPrevNDC(cb.camera, translatedHitPosition, virtualMotion);
 
   vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
   vec2 motionVectorPixel = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);
@@ -2116,6 +2121,37 @@ void updateNrcOnGBufferHitTrainingAndQueryPaths(
 #endif
 }
 
+// Stores the primary depth and screen-space motion vector of the first hit of a pixel that a PSR pass resolves.
+// The PSR pass replaces them. Until then, and where it finds nothing to resolve, the pixel would hold those of an older frame.
+void geometryResolverOutputPsrFirstHitMotion(
+  uvec2 pixelCoordinate, SurfaceInteraction surfaceInteraction, vec4 accumulatedRotation, float virtualHitDistance)
+{
+  // The same projection as in geometryResolverOutputSurface.
+  const Ray originalCameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate, false);
+  const float depthHitDistance = geometryResolverDepthHitDistance(virtualHitDistance, surfaceInteraction);
+  const vec3 translatedHitPosition = originalCameraRay.direction * depthHitDistance;
+  const float4 projectionSpacePosition = mul(cb.camera.translatedWorldToProjectionJittered, float4(translatedHitPosition, 1.f));
+  const float depth = projectionSpacePosition.z / projectionSpacePosition.w;
+
+  vec3 virtualMotion = quaternionTransformVector(accumulatedRotation, surfaceInteraction.motion, true);
+
+  bool lensHistoryDiscard;
+  const bool isLensPixel = geometryResolverLensReprojectHit(
+    pixelCoordinate, originalCameraRay, depthHitDistance, translatedHitPosition, virtualMotion, lensHistoryDiscard);
+
+  const vec2 prevNDC = cameraTranslatedWorldPosToPrevNDC(cb.camera, translatedHitPosition, virtualMotion);
+  const vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
+  vec2 motionVectorPixel = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);
+
+  if (cb.forceStaticSceneMotionVectors && !isLensPixel)
+  {
+    motionVectorPixel = cameraCalcStaticSceneMotionVectorPixel(cb.camera, ndc, depth);
+  }
+
+  PrimaryDepth[pixelCoordinate] = depth;
+  PrimaryScreenSpaceMotionVector[pixelCoordinate] = motionVectorPixel;
+}
+
 // How much of what is behind it a see-through layer hides, for the distance of the layers (layer_distance.h).
 float layerOpacity(vec3 attenuation)
 {
@@ -2982,6 +3018,11 @@ void geometryResolverVertex(
 
   if (GBUFFER_FEATURE_INLINE_PSR_SAMPLING && !push.usePSRPrepare && geometryResolverState.performedAnyPSR())
   {
+    // With the PSR prepare pass the first hit is stored above.
+    geometryResolverOutputPsrFirstHitMotion(
+      geometryResolverState.pixelCoordinate, surfaceInteraction,
+      geometryResolverState.accumulatedRotation, geometryResolverState.accumulatedHitDistance);
+
     PrimaryAttenuation[geometryResolverState.pixelCoordinate] = colorToR11G11B10(geometryResolverState.attenuation);
   }
   
@@ -3548,10 +3589,11 @@ void geometryPSRResolverVertex(
       // Recreate the original primary camera ray
       const Ray originalCameraRay = rayCreatePrimaryFromPixel(cb.camera, pixelCoordinate, false);
 
-      // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position
+      // Note: Using virtual hit distance accumulated through PSR and Ray Portals used to calculate a virtual hit position.
+      // The primary ray starts at the camera, so direction * distance is the camera-relative position (translated world space).
       const float depthHitDistance = geometryResolverDepthHitDistance(geometryPSRResolverState.accumulatedHitDistance, surfaceInteraction);
-      const vec3 virtualHitPosition = rayEvaluate(originalCameraRay, depthHitDistance);
-      const float4 projectionSpacePosition = mul(cb.camera.worldToProjectionJittered, float4(virtualHitPosition, 1.f));
+      const vec3 translatedHitPosition = originalCameraRay.direction * depthHitDistance;
+      const float4 projectionSpacePosition = mul(cb.camera.translatedWorldToProjectionJittered, float4(translatedHitPosition, 1.f));
       const float depth = projectionSpacePosition.z / projectionSpacePosition.w;
       imageStore(PrimaryDepthDLSSRR, pixelCoordinate, depth);
 
@@ -3561,9 +3603,9 @@ void geometryPSRResolverVertex(
 
       bool lensHistoryDiscard;
       const bool isLensPixel = geometryResolverLensReprojectHit(
-        pixelCoordinate, originalCameraRay, depthHitDistance, virtualHitPosition, virtualMotion, lensHistoryDiscard);
+        pixelCoordinate, originalCameraRay, depthHitDistance, translatedHitPosition, virtualMotion, lensHistoryDiscard);
 
-      const vec2 prevNDC = cameraWorldPosToPrevNDC(cb.camera, virtualHitPosition + virtualMotion);
+      const vec2 prevNDC = cameraTranslatedWorldPosToPrevNDC(cb.camera, translatedHitPosition, virtualMotion);
 
       vec2 ndc = cameraPixelCoordinateToNDC(cb.camera, pixelCoordinate);
       vec2 motionVectorPixel = cameraCalcMotionVectorPixel(cb.camera, ndc, prevNDC);

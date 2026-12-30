@@ -47,7 +47,8 @@ These are the places that most often lose it:
 - **Fixed ray offsets.** A ray that starts at a surface is pushed off by a small offset. When that offset is smaller
   than the coordinate step, the ray starts inside the surface.
 - **Temporal history.** Motion vectors are differences of two nearly equal large numbers, so their error is the full
-  coordinate step.
+  coordinate step. Remix forms its own motion vectors relative to the camera, so its math adds no such error. What
+  the game's own positions and matrices lost before they reached Remix stays lost.
 
 ## 3. The fix: keep the numbers small near the camera
 
@@ -141,6 +142,14 @@ wrong for at least one frame, so a new feature that keeps a render position has 
 - **Caches in world space** (SHaRC, the NEE cache, the neural radiance cache). They are keyed in a space of their own
   that never moves: render position plus `RenderOrigin::renderToCacheOffset()`, in shaders `renderToCachePosition()`
   (`render_origin.slangh`). Upscalers and frame generation get their camera in the same space.
+
+**Motion vectors need no special case.** They are formed from camera-relative positions and from
+`RtCamera::getPreviousPositionDelta`, the previous ray origin minus the current one. A shift moves both origins by the
+same amount, so it cancels. Reprojecting relative to the camera and moving the render origin complete each other: the
+first works in every game without a setting, but only for the camera's own math. The second needs a host that supports
+it, and also makes vertices, acceleration structures, ray origins and light positions precise. For a new pass, reproject
+with `cameraTranslatedWorldPosToPrevNDC` and take depth from `translatedWorldToProjectionJittered` (`camera.slangh`).
+Do not multiply an absolute position with a world matrix.
 
 One pattern does not follow yet and jumps when the origin moves: the banks of the v3 haze's rolling fog
 (`rtx.atmosphere.hazeRollPatchiness`, off by default), which the NUMOS sky module ties to render positions.

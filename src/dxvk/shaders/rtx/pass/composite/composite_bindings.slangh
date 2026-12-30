@@ -257,6 +257,10 @@ layout(r32f, binding = COMPOSITE_PRIMARY_DEPTH_DLSSRR_INPUT_OUTPUT)
 RWTexture2D<float> PrimaryDepthDLSSRR;
 layout(rg16f, binding = COMPOSITE_PRIMARY_SCREEN_SPACE_MOTION_VECTOR_DLSSRR_INPUT_OUTPUT)
 RWTexture2D<float2> PrimaryScreenSpaceMotionVectorDLSSRR;
+layout(r32f, binding = COMPOSITE_FIRST_HIT_DEPTH_INPUT_OUTPUT)
+RWTexture2D<float> FirstHitDepth;
+layout(rg16f, binding = COMPOSITE_FIRST_HIT_SCREEN_SPACE_MOTION_VECTOR_INPUT_OUTPUT)
+RWTexture2D<float2> FirstHitScreenSpaceMotionVector;
 
 layout(binding = COMPOSITE_PREVIOUS_SKY_COVER_INPUT)
 Texture2D<float> PreviousSkyCover;
