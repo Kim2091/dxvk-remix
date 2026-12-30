@@ -1124,12 +1124,14 @@ namespace dxvk {
             if (found == objects.end() || found->second.releasing || found->second.skinned || found->second.placed.places != 0) {
               continue;
             }
+            // The scene takes a jump of uniqueObjectDistance for another object. A step of one frame is far shorter.
+            const float reach = 0.1f * std::sqrt(RtxOptions::getUniqueObjectDistanceSqr());
             const Matrix4 last = object.objectToWorld * object.vertexPlacement;
             const Matrix4 now = found->second.objectToWorld * found->second.vertexPlacement;
             if (!samePlace(last, now, object.bounds) &&
                 !(object.bounds.isValid() &&
-                  translator::startedToMove(last, now, object.bounds.minPos, object.bounds.maxPos, object.framesInRow,
-                                            frame - object.frameLastSeen,
+                  translator::startedToMove(last, now, object.bounds.minPos, object.bounds.maxPos, reach,
+                                            object.framesInRow, frame - object.frameLastSeen,
                                             RtxOptions::AntiCulling::Object::framesToKeepStillObjects()))) {
               continue;
             }
