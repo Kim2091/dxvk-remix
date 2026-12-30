@@ -81,6 +81,7 @@ namespace dxvk {
   }
 
   void RtxInitializer::initialize() {
+    m_ownsSharedObjects = true;
     ShaderManager::getInstance()->setDevice(m_device);
     DxvkObjects* pCommon = m_device->getCommon();
 
@@ -176,6 +177,11 @@ namespace dxvk {
   }
 
   void RtxInitializer::release() {
+    if (!m_ownsSharedObjects) {
+      return;
+    }
+    m_ownsSharedObjects = false;
+
     if (asyncShaderFinalizing()) {
       m_device->getCommon()->pipelineManager().dropQueuedPipelines();
       // Wait for all prewarming to complete 

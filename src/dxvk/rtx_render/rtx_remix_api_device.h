@@ -107,6 +107,10 @@ namespace dxvk {
     // Releases the host's device at remixapi_Shutdown.
     virtual void shutdown() = 0;
 
+    // Called when a D3D9 device is destroyed. When it is this device's, releases what this device holds of the host and
+    // returns true.
+    virtual bool onD3D9DeviceDestroyed(const void*) { return false; }
+
     // Submits the host's initial texture uploads that an import source left unsubmitted (initFlushDeferred).
     // Runs on the CS thread.
     virtual void flushDeferredUploads() { }
@@ -189,6 +193,10 @@ namespace dxvk {
 
     // Registers the API's D3D9 device. outputWidth and outputHeight are its swapchain's size, which a recording keeps.
     void registerDevice(std::unique_ptr<RemixApiDevice> device, uint32_t outputWidth, uint32_t outputHeight);
+
+    // Called when a D3D9 device is destroyed. When the API uses it, frees the API's buffers and forgets the device, so
+    // later calls return REMIX_DEVICE_WAS_NOT_REGISTERED until a device registers again.
+    void onD3D9DeviceDestroyed(const void* d3d9Device);
 
     // Registers the device of a host that keeps its own swapchain and has Remix render into its textures (the D3D11
     // host). create runs under the API mutex, and only when no device is registered.

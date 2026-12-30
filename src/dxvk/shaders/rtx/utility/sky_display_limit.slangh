@@ -103,22 +103,15 @@ float skyPaletteLimit(SkyPaletteArgs palette, float limit, float clouds)
   return limit * lerp(1.0f, palette.cloudLimit, palette.amount * saturate(clouds));
 }
 
-// For a sky that already holds the disks of the sun and the moons (reflections): what is a thousand times brighter than the
-// limit is a disk, and stays. gain: rtx.skyProvider.displayGain, for the sky alone; without a limit the disks cannot be told
-// from it and take it too. darkest: rtx.skyProvider.displayFloor. Its clouds are in it too, so palette's colour for this height
-// takes their share from how much of the sky they cover.
-vec3 skyDisplayLimitWithDisks(vec3 radiance, vec3 gain, vec3 darkest, float limit, SkyPaletteArgs palette, float height)
+// The sky as reflections show it, without the disks of the sun and the moons (the caller adds those). gain:
+// rtx.skyProvider.displayGain, for the sky alone. darkest: rtx.skyProvider.displayFloor. Its clouds are in it too, so palette's
+// colour for this height takes their share from how much of the sky they cover.
+vec3 skyDisplayLimitWithoutDisks(vec3 radiance, vec3 gain, vec3 darkest, float limit, SkyPaletteArgs palette, float height)
 {
-  const float luminance = skyDisplayLuminance(radiance);
   vec3 sky = radiance * gain;
   if (palette.amount > 0.0f)
   {
     sky = skyPaletteColored(sky, lerp(skyPaletteAt(palette, height), palette.clouds, palette.cloudCover), palette.amount);
   }
-  const vec3 shown = skyDisplayLifted(skyDisplayLimited(sky, skyPaletteLimit(palette, limit, palette.cloudCover), palette), darkest);
-  if (limit <= 0.0f || !(luminance > 0.0f))
-  {
-    return shown;
-  }
-  return shown + radiance * max(1.0f - 1000.0f * limit / luminance, 0.0f);
+  return skyDisplayLifted(skyDisplayLimited(sky, skyPaletteLimit(palette, limit, palette.cloudCover), palette), darkest);
 }

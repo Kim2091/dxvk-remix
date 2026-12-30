@@ -57,6 +57,11 @@ exe = executable('test_wait_limit', files('test_wait_limit.cpp'),
 test('test_wait_limit', exe, env: test_env)
 tests += exe
 
+exe = executable('test_device_state', files('test_device_state.cpp'),
+  include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_device_state', exe, env: test_env)
+tests += exe
+
 exe = executable('test_shader_light', files('test_shader_light.cpp', '../../../src/d3d9/d3d9_shader_light.cpp'),
   include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_shader_light', exe, env: test_env)
