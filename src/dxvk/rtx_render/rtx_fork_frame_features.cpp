@@ -10,6 +10,7 @@
 #include "rtx_sparse_rendering.h"
 #include "rtx_fork_light_bvh.h"
 #include "rtx_fork_sccr_shell.h"
+#include "rtx_lens.h"
 #include "rtx_pathtracer_gbuffer.h"
 #include "rtx_pathtracer_integrate_direct.h"
 #include "rtx_pathtracer_integrate_indirect.h"
@@ -87,6 +88,7 @@ namespace dxvk {
       { RtFrameFeatures::kModeReliefExtras, "reliefExtras" },
       { RtFrameFeatures::kModeDebugView, "debugView" },
       { RtFrameFeatures::kModeIndirectUnordered, "indirectUnordered" },
+      { RtFrameFeatures::kModeLenses, "lenses" },
     };
 
     template<typename Bit, size_t N>
@@ -121,6 +123,10 @@ namespace dxvk {
 
   bool indirectUnorderedConfigured() {
     return RtxOptions::enableSeparateUnorderedApproximations() && RtxOptions::enableUnorderedResolveInIndirectRays();
+  }
+
+  bool lensesConfigured() {
+    return LensManager::enable();
   }
 
   bool selectsBsdfLayersKernels(const SceneManager& sceneManager) {
@@ -246,6 +252,9 @@ namespace dxvk {
     // The options, not args.enableSeparateUnorderedApproximations, which is also off while the scene has no unordered
     // geometry. The kernels then stay the same from frame to frame.
     mode |= indirectUnorderedConfigured() ? RtFrameFeatures::kModeIndirectUnordered : 0u;
+    // On the frame after rtx.lens.enable goes off, the pixels of the last lenses still discard their history.
+    mode |= lensesConfigured() || (args.lensMask | args.previousLensMask | args.lensFeatureMask) != 0
+      ? RtFrameFeatures::kModeLenses : 0u;
     f.mode = mode;
 
     // With diffusion profiles on, the SSS extension (and so class 2) exists exactly when the SSS TLAS is built.

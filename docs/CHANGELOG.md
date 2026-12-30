@@ -29,6 +29,15 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-30
+
+### Lens code is left out of the camera ray while lenses are off
+The camera ray's G-buffer pass carried the code for scope and other lenses even with `rtx.lens.enable` off, and that alone slowed it. Its kernels are now built without that code, and `lens` twins that have it are bound while the option is on. The picture does not change.
+- Options: none.
+- Measured: G-buffer pass 2.56 to 2.20 ms and 63.3 to 65.1 fps in a large interior at 1920x1200, DLSS Quality (separate runs of both builds on an RTX 5080 Laptop).
+- Commits: the commit that adds this entry.
+- Docs: [ShaderVariants.md](ShaderVariants.md), [Lens.md](../documentation/Lens.md)
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name

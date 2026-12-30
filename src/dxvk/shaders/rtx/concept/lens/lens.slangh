@@ -26,6 +26,7 @@
 
 #include "rtx/concept/lens/lens.h"
 #include "rtx/concept/camera/camera.slangh"
+#include "rtx/utility/shared_constants.h"
 
 // A camera ray remapped by a lens.
 struct LensPrimaryRay
@@ -53,12 +54,12 @@ struct LensReprojection
 
 bool lensAnyActive()
 {
-  return cb.lensMask != 0;
+  return PRIMARY_RAY_LENSES && cb.lensMask != 0;
 }
 
 bool lensAnyPreviousActive()
 {
-  return cb.previousLensMask != 0;
+  return PRIMARY_RAY_LENSES && cb.previousLensMask != 0;
 }
 
 // Returns the distance along the ray to the lens' eyepiece plane.

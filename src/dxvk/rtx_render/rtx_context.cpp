@@ -850,6 +850,7 @@ namespace dxvk {
         // The frame feature mask, after the TLAS build and the light upload, before every pass that reads it.
         m_frameFeatures = computeFrameFeatures(*this, rtOutput.m_raytraceArgs);
         logFrameFeatures(m_frameFeatures);
+        ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Lens, m_frameFeatures.lenses());
         ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Relief, m_frameFeatures.reliefExtras());
         ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Unordered, m_frameFeatures.indirectUnordered());
         // The `layers` twins also carry the layered albedo, so they have no `paints` twins (docs/ShaderVariants.md, "Twins").

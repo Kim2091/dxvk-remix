@@ -72,6 +72,12 @@ static const uint8_t surfaceMaterialTypeMask = uint8_t(0x3u);
 #define INDIRECT_UNORDERED_RESOLVE 1
 #endif
 
+// 1 compiles the lenses (rtx.lens, documentation/Lens.md) into a kernel. A kernel with a `lens` twin compiles them out
+// (PRIMARY_RAY_LENSES=0) and its twin carries them. Every other kernel that reads the primary ray carries them.
+#ifndef PRIMARY_RAY_LENSES
+#define PRIMARY_RAY_LENSES 1
+#endif
+
 // The base reflectivity at and above which the grazing reflectance stays 1 when it follows the base reflectivity.
 // The standard dielectric F0 is 0.04; 0.039 absorbs the 16-bit float rounding of the stored base reflectivity.
 #define GRAZING_FOLLOWS_BASE_REFLECTIVITY_REFERENCE 0.039f

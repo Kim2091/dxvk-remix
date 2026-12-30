@@ -242,7 +242,8 @@ namespace dxvk {
 
     // The kinds of shader twins (//!twin lines, shader_twins.h), in the order getShaderVariant looks them up.
     enum class TwinKind : uint32_t {
-      Relief = 0, // `<name>_relief`, from RtFrameFeatures::reliefExtras
+      Lens = 0,   // `<name>_lens`, from RtFrameFeatures::lenses
+      Relief,     // `<name>_relief`, from RtFrameFeatures::reliefExtras
       Unordered,  // `<name>_unordered`, from RtFrameFeatures::indirectUnordered
       Layers,     // `<name>_layers`, from RtFrameFeatures::bsdfLayers
       Paints,     // `<name>_paints`, from RtFrameFeatures::shaderLayers

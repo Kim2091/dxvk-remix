@@ -260,10 +260,15 @@
 //!>       GBUFFER_PSR ENABLE_NRC=1 UNORDERED_RESOLVE_WBOIT
 //!>       GBUFFER_SLIM_NO_THIN_FILM GBUFFER_SLIM_NO_PORTALS GBUFFER_SLIM_NO_SSS
 
+// The kernels of the default feature set get a `lens` twin: the variant itself compiles out the lenses
+// (PRIMARY_RAY_LENSES=0) and is bound while rtx.lens.enable is off (RtFrameFeatures::lenses). This line comes first, so the
+// lens twins get twins of the later kinds too.
+//!twin lens PRIMARY_RAY_LENSES=0 gbuffer_rayquery_psr_prepare_stochastic_alpha_*
+
 // The displaced kernels the default feature set binds get a `relief` twin: the variant itself compiles out the SCCR shell
 // march and the wall projection (OPAQUE_MATERIAL_RELIEF_EXTRAS=0) and is bound while both options are off
 // (RtFrameFeatures::reliefExtras). This line comes before the layers line, so a relief twin carries the layer code too.
-//!twin relief OPAQUE_MATERIAL_RELIEF_EXTRAS=0 gbuffer_rayquery_psr_prepare_stochastic_alpha_wboit_slimpom gbuffer_rayquery_psr_prepare_stochastic_alpha_wboit_leanpom
+//!twin relief OPAQUE_MATERIAL_RELIEF_EXTRAS=0 gbuffer_rayquery_psr_prepare_stochastic_alpha_wboit_slimpom gbuffer_rayquery_psr_prepare_stochastic_alpha_wboit_leanpom gbuffer_rayquery_psr_prepare_stochastic_alpha_wboit_slimpom_lens gbuffer_rayquery_psr_prepare_stochastic_alpha_wboit_leanpom_lens
 
 // The kernels the default settings bind get a `layers` twin: the variant itself compiles out the BSDF layer code
 // (OPAQUE_MATERIAL_BSDF_LAYERS=0) and is bound until a material with layers exists (RtFrameFeatures::bsdfLayers). The other

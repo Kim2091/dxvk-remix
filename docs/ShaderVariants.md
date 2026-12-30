@@ -77,6 +77,12 @@ On AMD GPUs the driver chooses between waves of 32 and 64 threads for each compu
 
 Do not add wave operations to code that ray query kernels share. Count with a plain `InterlockedAdd` instead, as `softOmmCountCandidate` does. Statistics that need whole waves belong in a variant of their own, as the wave counts of `[LightSamplingStats]` do (`FRAME_FEATURES_VALIDATE`).
 
+### The `lens` twins
+
+`PRIMARY_RAY_LENSES` (default 1, `shared_constants.h`) holds the lenses ([Lens.md](../documentation/Lens.md)) in the camera ray's G-buffer pass and the mirror and glass passes. `rtx.lens.enable` is off by default, and the kernels then never run this code, but carrying it still costs time. `RtFrameFeatures::lenses()` binds the twins while the option is on, and for one more frame after it goes off, since that frame still discards the history of the last lens pixels. Like the `unordered` twins they follow the option, not whether a lens is in view, so raising a scope never changes kernels. The prewarm compiles the set the option needs (`lensesConfigured`).
+
+The slim and compact kernels of the default feature set (PSR prepare with stochastic alpha) have a `lens` twin, and each of those has twins of its own for the later kinds. The other G-buffer kernels, the RTXDI passes and the composite always carry the lenses.
+
 ### The `paints` twins
 
 `OPAQUE_MATERIAL_SHADER_LAYERS` (default 1, `shared_constants.h`) holds the albedo mixed from several textures ([ShaderLayers.md](../documentation/ShaderLayers.md)). The kernels that mix it at a ray hit have a `paints` twin next to their `layers` twin: the base has neither feature, `<name>_paints` has the mixed albedo only, and `<name>_layers` has both and no `paints` twin of its own. So a scene with mixed ground and no clear coat does not pay for the BSDF layer code in every pass.

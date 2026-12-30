@@ -108,7 +108,7 @@ namespace dxvk {
   }
 
   void ShaderManager::findTwin(TwinKind kind, const char*& name, size_t& codeSize, const uint32_t*& staticCode) {
-    static constexpr const char* kSuffixes[] = { "relief", "unordered", "layers", "paints" };
+    static constexpr const char* kSuffixes[] = { "lens", "relief", "unordered", "layers", "paints" };
     static_assert(std::size(kSuffixes) == size_t(TwinKind::Count));
     const char* suffix = kSuffixes[uint32_t(kind)];
     for (const ShaderTwin& twin : kShaderTwins) {

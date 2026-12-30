@@ -287,7 +287,7 @@ AlphaBlendSurface geometryResolverLoadAlphaBlendSurface(uvec2 pixelCoordinate, b
 void geometryResolverWriteLensFeatures(
   uvec2 pixelCoordinate, bool isHit, bool isHighlighted, bool isHeatSource, float emissiveLuminance, vec3 normal)
 {
-  if (cb.lensFeatureMask == 0u)
+  if (!PRIMARY_RAY_LENSES || cb.lensFeatureMask == 0u)
   {
     return;
   }
