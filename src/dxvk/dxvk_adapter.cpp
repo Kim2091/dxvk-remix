@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <unordered_set>
 
@@ -389,28 +390,44 @@ namespace dxvk {
     return driverStr;
   }
 
+  // NV-DXVK start: One Remix device per adapter in the unified module
+  // Keep ownership outside the adapter/instance to avoid a reference cycle.
+  // A device stays listed until module teardown, or until the last D3D9 device on it retires it.
+  namespace {
+    struct SharedDevice {
+      Rc<DxvkDevice> device;
+      bool rtxInitialized;
+    };
+    std::mutex s_sharedDeviceMutex;
+    std::vector<SharedDevice> s_sharedDevices;
+  }
+
+  void DxvkAdapter::releaseRetiredDevices() {
+    std::vector<SharedDevice> retired;
+    {
+      std::lock_guard<std::mutex> lock(s_sharedDeviceMutex);
+      const auto firstRetired = std::stable_partition(s_sharedDevices.begin(), s_sharedDevices.end(), [](const SharedDevice& shared) {
+        return !shared.device->isRetired();
+      });
+      std::move(firstRetired, s_sharedDevices.end(), std::back_inserter(retired));
+      s_sharedDevices.erase(firstRetired, s_sharedDevices.end());
+    }
+    // The references go here, outside the lock, in case one is the last.
+  }
+  // NV-DXVK end
+
   Rc<DxvkDevice> DxvkAdapter::createDevice(
     const Rc<DxvkInstance>&   instance,
           DxvkDeviceFeatures  enabledFeatures,
           bool                initRtx) {
     // NV-DXVK start: One Remix device per adapter in the unified module
-    // Keep ownership outside the adapter/instance to avoid a reference cycle.
-    // A device stays listed until module teardown, or until the last D3D9 device on it retires it.
-    struct SharedDevice {
-      Rc<DxvkDevice> device;
-      bool rtxInitialized;
-    };
-    static std::mutex deviceMutex;
-    static std::vector<SharedDevice> devices;
-    std::lock_guard<std::mutex> lock(deviceMutex);
-
     // A retired device has destroyed its common objects and cannot serve a new frontend.
-    devices.erase(std::remove_if(devices.begin(), devices.end(), [this](const SharedDevice& shared) {
-      return shared.device->adapter().ptr() == this && shared.device->isRetired();
-    }), devices.end());
+    releaseRetiredDevices();
 
-    for (auto& shared : devices) {
-      if (shared.device->adapter().ptr() == this) {
+    std::lock_guard<std::mutex> lock(s_sharedDeviceMutex);
+
+    for (auto& shared : s_sharedDevices) {
+      if (shared.device->adapter().ptr() == this && !shared.device->isRetired()) {
         if (initRtx && !shared.rtxInitialized) {
           // Dummy resources may already be in use by the raster frontend.
           shared.device->getCommon()->getRtxInitializer().initialize();
@@ -1441,7 +1458,7 @@ namespace dxvk {
     // NV-DXVK end
 
     // NV-DXVK start: Publish only fully initialized devices
-    devices.push_back({ result, initRtx });
+    s_sharedDevices.push_back({ result, initRtx });
     Logger::info(str::format("DxvkAdapter: created shared VkDevice ", result->handle()));
     // NV-DXVK end
     return result;

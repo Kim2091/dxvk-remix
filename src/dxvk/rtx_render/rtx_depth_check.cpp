@@ -7,6 +7,7 @@
 
 #include "dxvk_device.h"
 #include "rtx_context.h"
+#include "rtx_device_state.h"
 
 namespace dxvk {
 
@@ -40,8 +41,7 @@ namespace dxvk {
     };
 
     State& state() {
-      static State s;
-      return s;
+      return deviceState<State>();
     }
 
     // Returns the depth of a texel copied out of a depth aspect.

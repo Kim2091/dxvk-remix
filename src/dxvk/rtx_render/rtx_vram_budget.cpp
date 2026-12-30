@@ -31,6 +31,7 @@
 
 #include "dxvk_device.h"
 #include "rtx_accel_manager.h"
+#include "rtx_device_state.h"
 #include "rtx_numos.h"
 #include "rtx_opacity_micromap_manager.h"
 #include "rtx_out_of_view_memory.h"
@@ -412,7 +413,9 @@ namespace dxvk {
 
     namespace {
       std::mutex s_releasedMutex;
-      std::vector<Rc<DxvkImage>> s_releasedImages;
+      struct ReleasedImages {
+        std::vector<Rc<DxvkImage>> images;
+      };
       std::atomic<ReleasedImportHandler> s_releasedHandler { nullptr };
       // CS thread.
       uint64_t s_releasedQueued = 0, s_releasedDetached = 0, s_releasedBytes = 0;
@@ -423,7 +426,7 @@ namespace dxvk {
 
     void noteImportReleased(DxvkImage* image) {
       std::lock_guard lock { s_releasedMutex };
-      s_releasedImages.emplace_back(image);
+      deviceState<ReleasedImages>().images.emplace_back(image);
     }
 
     void setReleasedImportHandler(ReleasedImportHandler handler) {
@@ -434,12 +437,13 @@ namespace dxvk {
       std::vector<Rc<DxvkImage>> batch;
       {
         std::lock_guard lock { s_releasedMutex };
-        if (s_releasedImages.empty()) {
+        std::vector<Rc<DxvkImage>>& images = deviceState<ReleasedImages>().images;
+        if (images.empty()) {
           return;
         }
-        const size_t take = std::min(s_releasedImages.size(), kMaxReleasedPerFrame);
-        batch.assign(s_releasedImages.begin(), s_releasedImages.begin() + take);
-        s_releasedImages.erase(s_releasedImages.begin(), s_releasedImages.begin() + take);
+        const size_t take = std::min(images.size(), kMaxReleasedPerFrame);
+        batch.assign(images.begin(), images.begin() + take);
+        images.erase(images.begin(), images.begin() + take);
       }
       const ReleasedImportHandler handler = s_releasedHandler.load(std::memory_order_relaxed);
       for (const Rc<DxvkImage>& image : batch) {

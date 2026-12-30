@@ -363,11 +363,15 @@ namespace dxvk {
         PostMessageW(window, WM_ACTIVATEAPP, 1, GetCurrentThreadId());
     }
 
-    // Safe from bSkipSwapchainActions as we're just getting a handle that shouldn't
-    // be invalidated
-    auto& gui = windowData.swapchain->getDxvkDevice()->getCommon()->getImgui();
-    if(gui.isInit()) {
-      gui.wndProcHandler(window, message, wParam, lParam);
+    bool menuHoldsGameInput = false;
+    {
+      // The reference keeps the device alive while the menu handles the message.
+      const auto device = windowData.swapchain->getDxvkDevice();
+      auto& gui = device->getCommon()->getImgui();
+      if (gui.isInit()) {
+        gui.wndProcHandler(window, message, wParam, lParam);
+      }
+      menuHoldsGameInput = gui.holdsGameInput();
     }
 
     if(!bSkipSwapchainActions) {
@@ -390,7 +394,7 @@ namespace dxvk {
                                 message == WM_RBUTTONUP || message == WM_MBUTTONUP || message == WM_XBUTTONUP;
     const bool inputMessage = (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
                               (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) || message == WM_INPUT;
-    if (windowData.proc && inputMessage && !releaseMessage && GameOverlay::holdsNativeGameInput() && gui.holdsGameInput()) {
+    if (windowData.proc && inputMessage && !releaseMessage && GameOverlay::holdsNativeGameInput() && menuHoldsGameInput) {
       return message == WM_INPUT
         ? CallCharsetFunction(DefWindowProcW, DefWindowProcA, unicode, window, message, wParam, lParam)
         : 0;

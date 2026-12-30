@@ -1023,16 +1023,26 @@ namespace dxvk {
     }
   }
 
-  RtxTextureManager::~RtxTextureManager() {
+  void RtxTextureManager::onDestroy() {
+    // Joins the file watch thread when this is the last texture manager, so no hot reload request comes later.
     FileWatch::get().clearTextureManager(this);
 
-    delete m_sf.m_cachedGpubuf;
-    delete m_sf.m_cachedAssetMipcount;
-    delete m_sf.m_accumulatedMipcount;
-    delete m_sf.m_noisyMipcount;
-    delete m_sf.m_related;
     delete m_asyncThread;
+    m_asyncThread = nullptr;
+
     delete m_asyncThread_rtxio;
+    m_asyncThread_rtxio = nullptr;
+  }
+
+  RtxTextureManager::~RtxTextureManager() {
+    // A device that never served a D3D9 device is destroyed without onDestroy().
+    RtxTextureManager::onDestroy();
+
+    delete[] m_sf.m_cachedGpubuf;
+    delete[] m_sf.m_cachedAssetMipcount;
+    delete[] m_sf.m_accumulatedMipcount;
+    delete[] m_sf.m_noisyMipcount;
+    delete[] m_sf.m_related;
   }
 
   static ManagedTexture::State processManagedTextureState(ManagedTexture* tex) {

@@ -26,6 +26,7 @@
 #include <ctime>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <tuple>
 #include <string>
 #include <sstream>
@@ -820,34 +821,79 @@ namespace dxvk {
     }
   }
 
-  ImGUI::~ImGUI() {
-    {
-      const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
-      g_imguiTextureMap.clear();
-      g_imguiKeptTextures.clear();
-      g_imguiRemovedTextureIds.clear();
+  void ImGUI::onDestroy() {
+    m_destroyed = true;
+
+    // Input events read the backend data that ImGui_ImplWin32_Shutdown() frees.
+    // The overlay thread dispatches them too, so it must be joined first.
+    m_inputStopped.store(true);
+    while (m_inputInFlight.load() != 0) {
+      std::this_thread::yield();
+    }
+
+    if (m_overlayWin.ptr() != nullptr) {
+      m_overlayWin->stop();
+      m_overlayWin = nullptr;
     }
 
     ImGui::SetCurrentContext(m_context);
     ImPlot::SetCurrentContext(m_plotContext);
+
+    // The backend is shared by all instances.
+    // Leave it alone when another instance's backend has replaced this one's.
+    // The IO then holds a dangling pointer to the freed backend.
+    const bool ownsBackend = ImGui_ImplDxvk::OwnsBackend(m_context);
+
+    {
+      // The texture lists are shared by all instances too, so only the textures of this device are released.
+      // This includes those that rtx.keepTexturesForTagging keeps.
+      const std::lock_guard<std::recursive_mutex> lock(g_imguiTextureMapMutex);
+      for (auto it = g_imguiTextureMap.begin(); it != g_imguiTextureMap.end();) {
+        if (it->second.imageView == nullptr || it->second.imageView->image()->device() != m_device) {
+          ++it;
+          continue;
+        }
+        if (it->second.texID != VK_NULL_HANDLE) {
+          g_imguiRemovedTextureIds.push_back(it->second.texID);
+        }
+        if (it->second.keptKey) {
+          g_imguiKeptTextures.erase(it->second.keptKey);
+        }
+        it = g_imguiTextureMap.erase(it);
+      }
+      if (ownsBackend) {
+        // The IDs name entries of the backend that is freed below.
+        g_imguiRemovedTextureIds.clear();
+      }
+    }
 
     if(m_init) {
       ImGui_ImplWin32_Shutdown();
     }
 
     //add the destroy the imgui created structures
-    if(m_imguiPool != VK_NULL_HANDLE)
+    if(m_imguiPool != VK_NULL_HANDLE) {
       m_device->vkd()->vkDestroyDescriptorPool(m_device->handle(), m_imguiPool, nullptr);
+      m_imguiPool = VK_NULL_HANDLE;
+    }
 
     if (m_init) {
-      // FontView and FontImage will be released by m_fontTextureView and m_fontTexture later
-      ImGuiIO& io = ImGui::GetIO();
-      ImGui_ImplDxvk::Data* bd = (ImGui_ImplDxvk::Data*) io.BackendRendererUserData;
-      bd->FontView = VK_NULL_HANDLE;
-      bd->FontImage = VK_NULL_HANDLE;
+      if (ownsBackend) {
+        // FontView and FontImage will be released by m_fontTextureView and m_fontTexture later
+        ImGuiIO& io = ImGui::GetIO();
+        ImGui_ImplDxvk::Data* bd = (ImGui_ImplDxvk::Data*) io.BackendRendererUserData;
+        bd->FontView = VK_NULL_HANDLE;
+        bd->FontImage = VK_NULL_HANDLE;
 
-      ImGui_ImplDxvk::Shutdown();
+        ImGui_ImplDxvk::Shutdown();
+      }
       m_init = false;
+    }
+  }
+
+  ImGUI::~ImGUI() {
+    if (!m_destroyed) {
+      onDestroy();
     }
 
     // Destroy the ImGui and ImPlot context
@@ -898,6 +944,16 @@ namespace dxvk {
   }
 
   void ImGUI::wndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    m_inputInFlight.fetch_add(1);
+    struct InFlightGuard {
+      std::atomic<uint32_t>& count;
+      ~InFlightGuard() { count.fetch_sub(1); }
+    } inFlightGuard { m_inputInFlight };
+
+    if (m_inputStopped.load()) {
+      return;
+    }
+
     fork_hooks::imguiContextPin(m_context, m_plotContext);
     if (m_overlayWin.ptr() != nullptr) {
       m_overlayWin->gameWndProcHandler(hWnd, msg, wParam, lParam);
