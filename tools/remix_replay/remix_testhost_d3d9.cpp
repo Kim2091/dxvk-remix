@@ -1654,6 +1654,36 @@ namespace {
     return 0;
   }
 
+  // new-device: a game that releases its device and makes a new one, some do for a resolution change. Every device draws
+  // --frames frames. A pause after each release shows in the card's memory use whether the old device is really gone.
+  int runNewDevice(const fs::path& runtime, HWND hwnd, uint32_t width, uint32_t height, const D3D9ScenarioArgs& a) {
+    constexpr int kDevices = 3;
+    for (int i = 0; i < kDevices; ++i) {
+      {
+        Host h;
+        h.create(runtime, hwnd, width, height);
+        Mesh ground = h.ground();
+        Mesh crate = h.crate();
+        for (int frame = 0; frame < a.frames; ++frame) {
+          h.begin();
+          drawGrid(h, ground, crate);
+          h.end();
+        }
+        ground.destroy();
+        crate.destroy();
+        h.m_device->SetStreamSource(0, nullptr, 0, 0);
+        h.m_device->SetIndices(nullptr);
+        h.m_device->SetTexture(0, nullptr);
+        std::printf("event: device %d drew %d frames, releasing it\n", i + 1, a.frames);
+        std::fflush(stdout);
+      }
+      std::printf("event: device %d released\n", i + 1);
+      std::fflush(stdout);
+      Sleep(5000);
+    }
+    return 0;
+  }
+
   int runNoPresent(Host& h, const D3D9ScenarioArgs& a) {
     Mesh ground = h.ground();
     Mesh crate = h.crate();
@@ -2699,6 +2729,13 @@ int runD3D9Scenario(const std::wstring& name, const fs::path& runtime, HWND hwnd
   }
   if (replacementDecal) {
     writeDecalMod(runtime);
+  }
+  if (name == L"new-device") {
+    const int result = runNewDevice(runtime, hwnd, width, height, args);
+    if (result == 0) {
+      std::printf("testhost: %d frames done (d3d9 scenario %ls)\n", args.frames, name.c_str());
+    }
+    return result;
   }
   Host host;
   host.create(runtime, hwnd, width, height);
