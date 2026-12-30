@@ -106,6 +106,11 @@ Full guide: [`documentation/CONTRIBUTING-style-guide.md`](documentation/CONTRIBU
   - Break long or complex ternaries after the condition, with `? A` and `: B` on the two following lines, each indented one level. Keep short ones on one line.
 - **Includes**: Place them at the start of the file, after the copyright header, never partway through the code. Standard library first, then third-party, then local. Separate groups with blank lines.
 - **Memory**: Prefer smart pointers (`std::unique_ptr`, `std::shared_ptr`). Use `Rc<T>` for GPU resources.
+- **Common device objects**: Any class owned by `DxvkObjects` that may hold an `Rc<DxvkDevice>`, or a resource that holds one, MUST release it in `onDestroy()`.
+  - Examples are `DxvkContext`, `RtxStagingDataAlloc`, async worker threads and renderer backends such as `ImGUI`.
+  - `DxvkObjects::onDestroy()` must call the `onDestroy()` of every such class, because `DxvkDevice` cannot be destroyed while they hold it.
+  - A leak is reported at exit as `common device objects were not disposed of`.
+  - State that a file keeps outside of these classes and that holds buffers, images or queries uses `deviceState<T>()` (`rtx_device_state.h`), which lets go of them with the device.
 - **Enums**: Assign enum-typed variables with the named constant (`skyMode = SkyMode::Numos`), never a bare integer (`= 1`) or `static_cast<Enum>(1)`. Convert to an integer only at the CPU -> GPU boundary, via `static_cast<uint32_t>(value)` when populating a shader-args struct.
 - **Profiling**: Use `ScopedCpuProfileZone()` / `ScopedGpuProfileZone(ctx, "name")` for performance-critical code.
 

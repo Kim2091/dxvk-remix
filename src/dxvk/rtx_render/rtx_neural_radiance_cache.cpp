@@ -215,6 +215,10 @@ namespace dxvk {
 
   NeuralRadianceCache::~NeuralRadianceCache() { }
 
+  void NeuralRadianceCache::onDestroy() {
+    m_nrcCtx = nullptr;
+  }
+
   // Initializes state and resources that can be created once on initialization and do not depend on runtime state
   // Returns true on success
   bool NeuralRadianceCache::initialize(dxvk::DxvkDevice& device) {
