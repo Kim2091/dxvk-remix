@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-31
+
+### Unlit pixels of sparse rendering no longer ask the upscaler for their own colour
+With the NUMOS sky, each pixel tells Ray Reconstruction how far to take this frame's colour instead of its history, by the share of sky and air in it. A surface that sparse rendering left unlit in a frame shows little more than the air in front of it, so its share came out near 1 on the pixels that need the history most. Such surfaces are no longer marked. Sky pixels, lit surfaces and frames without sparse rendering are as before.
+- Options: none (`rtx.numos.upscalerSkyMask` 1, the default, is what changes; 0 and 2 are as before).
+- Commits: the commit that adds this entry.
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name

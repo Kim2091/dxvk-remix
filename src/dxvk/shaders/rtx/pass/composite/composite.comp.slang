@@ -1953,8 +1953,10 @@ void main(uint2 threadIndex : SV_DispatchThreadID, uint2 localIndex : SV_GroupTh
     {
       layerShare = isOpenSky(pixelCoordinate, primaryMiss) ? 1.0f : 0.0f;
     }
-    else
+    else if (pixelIsActive || primaryMiss)
     {
+      // Not for a surface that sparse rendering left unlit this frame: its colour is little more than the air in
+      // front of it, so the share comes out near 1 and asks for the one colour the upscaler should not take.
       const float total = calcBt709Luminance(max(finalOutput.rgb, vec3(0.0f)));
       layerShare = total > 0.0f ? saturate(calcBt709Luminance(max(skyLayer, vec3(0.0f))) / total) : 0.0f;
     }

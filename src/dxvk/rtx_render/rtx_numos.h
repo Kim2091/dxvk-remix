@@ -254,7 +254,8 @@ namespace dxvk {
       "its history, because the sky, its clouds and the air move on their own. 0: Off, none. 1: Everywhere, every "
       "pixel by its share of sky, clouds and air. 2: Open sky, only sky with no surface within 3 pixels, and fully. "
       "NVIDIA's guide asks for a mask of only 0 and 1 on few spots. With 1, leaves around every gap to the sky "
-      "can turn into flat grey squares, and in dense fog every surface loses part of its history.");
+      "can turn into flat grey squares, and in dense fog every surface loses part of its history. A surface that "
+      "sparse rendering left unlit this frame is never marked.");
     RTX_OPTION_FLAG("rtx.numos", std::string, gameMoonMaps, std::string(""), RtxOptionFlags::NoSave,
       "A folder with the surfaces of a game's own moons: moon0.bin for rtx.atmosphere.moon0, up to moon3.bin, in the "
       "format of numos/nightsky/moon.bin. A moon with a map shows its pattern and colour on its disc; its light keeps "
