@@ -38,6 +38,8 @@ To remove a mod, delete its folder in `rtx-remix\mods`. The `owners` files it le
 
 All meshes of a mod are read at the start. With `rtx.usd.loadMeshesOnDemand = True` in `rtx.conf`, a mesh is read when the game first draws what it replaces, so the start is shorter and less system memory is used. In a new place, a replaced object can then be missing for a few frames while it is read. After `rtx.usd.loadMeshesOnDemandTimeLimit` seconds (5 by default) the game's own mesh is shown until the replacement is there. The `[ModMeshes]` lines in `rtx-remix\logs\remix-dxvk.log` say how many meshes were read, how long it took and how much memory they hold.
 
+Mesh parts with fewer than 65,536 vertices need less memory for their triangles than bigger ones. The same log lines say how many such parts were read and how much system memory that saves.
+
 ## Checking the result
 
 - The Remix menu's **Enhancements > Mod Conflicts** lists your Remix mods from lowest to highest priority, how much each replaces, and every conflict with the winner and why it won (ownership file, dependency, name or load order).

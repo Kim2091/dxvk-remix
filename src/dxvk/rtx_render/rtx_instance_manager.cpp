@@ -2482,11 +2482,13 @@ namespace dxvk {
     };
     const VkIndexType indexType = geometryData.indexBuffer.indexType();
     const bool uint32Indices = indexType == VK_INDEX_TYPE_UINT32;
+    // The quads of a mod's mesh are modelled surfaces and not a game's particles, so they follow the rule for 32-bit indices.
+    const bool isModMesh = geometryData.sharedVertexCopy != nullptr;
 
     // Check if this is a supported geometry first
     if (geometryData.indexCount < indicesPerQuad || 
         (geometryData.indexCount % indicesPerQuad) != 0 ||
-        !secondary_rays::billboardIndicesReadable(indexType == VK_INDEX_TYPE_UINT16, uint32Indices, geometryData.vertexCount, secondaryOnly) ||
+        !secondary_rays::billboardIndicesReadable(indexType == VK_INDEX_TYPE_UINT16 && !isModMesh, uint32Indices || isModMesh, geometryData.vertexCount, secondaryOnly) ||
         geometryData.topology != VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST) {
       secondaryFallback(1u << 0, "not a list of quads with indices (or more than 65536 vertices)");
       return;

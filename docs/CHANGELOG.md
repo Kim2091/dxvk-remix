@@ -29,6 +29,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-31
+
+### Mod meshes use less memory
+The triangle lists of a mod's meshes always used 4 bytes per corner. Mesh parts with fewer than 65,536 vertices use 2 now, which saves 6 bytes per triangle in system memory, and again in video memory for the meshes that are drawn. The `[ModMeshes]` log lines say how many parts that are and how much system memory it saves.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixModsForPlayers.md](../documentation/RemixModsForPlayers.md)
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name

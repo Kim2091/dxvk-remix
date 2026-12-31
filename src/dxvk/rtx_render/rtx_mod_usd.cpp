@@ -42,6 +42,7 @@
 #include "rtx_utils.h"
 #include "rtx_asset_data_manager.h"
 #include "rtx_texture_manager.h"
+#include "rtx_geometry_utils.h"
 #include "rtx_lights_data.h"
 #include "rtx_file_watch.h"
 #include "rtx_zone_usd.h"
@@ -135,12 +136,21 @@ private:
     uint32_t meshes = 0;
     uint64_t triangles = 0;
     uint64_t bytes = 0;
+    // Mesh parts whose triangle list has 2-byte indices, and what that saves over 4-byte ones.
+    uint32_t shortLists = 0;
+    uint64_t shortListSavings = 0;
 
     MeshTotals& operator+=(const MeshTotals& other) {
       meshes += other.meshes;
       triangles += other.triangles;
       bytes += other.bytes;
+      shortLists += other.shortLists;
+      shortListSavings += other.shortListSavings;
       return *this;
+    }
+
+    std::string shortListSummary() const {
+      return str::format(shortLists, " parts with short triangle lists save ", shortListSavings >> 20, " MB");
     }
   };
 
@@ -2410,7 +2420,7 @@ bool UsdMod::Impl::processUSD(const Rc<DxvkContext>& context, AssetReplacements&
     const auto meshMs = std::chrono::duration_cast<std::chrono::milliseconds>(dxvk::high_resolution_clock::now() - meshStart).count();
     Logger::info(str::format("[ModMeshes] ", getLogName(), ": ",
                              meshTotals.meshes, " meshes with ", meshTotals.triangles, " triangles read in ", meshMs, " ms, ",
-                             meshTotals.bytes >> 20, " MB in system memory"));
+                             meshTotals.bytes >> 20, " MB in system memory, ", meshTotals.shortListSummary()));
   }
 
   // Process Secret Meshes
@@ -2781,7 +2791,7 @@ void UsdMod::Impl::publishMeshReads() {
     Logger::info(str::format("[ModMeshes] ", getLogName(), ": ", m_readSummary.totals.meshes, " meshes with ", m_readSummary.totals.triangles,
                              " triangles read when first drawn, ", static_cast<uint32_t>(m_readSummary.readMs), " ms of reading, longest wait ",
                              static_cast<uint32_t>(m_readSummary.longestWaitMs), " ms, ", m_owner.m_replacements->getGeometryBytes() >> 20,
-                             " MB in system memory, ", m_meshReads.size(), " waiting"));
+                             " MB in system memory, ", m_readSummary.totals.shortListSummary(), ", ", m_meshReads.size(), " waiting"));
     m_readSummary = ReadSummary{};
     m_lastReadSummary = now;
   }
@@ -3094,17 +3104,26 @@ bool UsdMod::Impl::processMesh(const pxr::UsdPrim& prim, Args& args) {
       MeshReplacement newReplacement(replacement);
       RasterGeometry& newGeomData = newReplacement.data;
 
-      const size_t indexDataSize = submesh.GetNumIndices() * sizeof(uint32_t);
+      const VkIndexType indexType = RtxGeometryUtils::getOptimalIndexFormat(geometryData.vertexCount);
+      const uint32_t indexStride = indexType == VK_INDEX_TYPE_UINT16 ? sizeof(uint16_t) : sizeof(uint32_t);
+      const size_t indexDataSize = submesh.GetNumIndices() * indexStride;
       info.size = dxvk::align(indexDataSize, CACHE_LINE_SIZE);
 
       // Buffer contains: indices
       Rc<DxvkBuffer> indexBuffer = args.device->createBuffer(info, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, DxvkMemoryStats::Category::RTXReplacementGeometry, "Mesh index buffer staging");
-      memcpy(indexBuffer->mapPtr(0), submesh.indexBuffer.data(), indexDataSize);
+      if (indexType == VK_INDEX_TYPE_UINT16) {
+        std::transform(submesh.indexBuffer.begin(), submesh.indexBuffer.end(), static_cast<uint16_t*>(indexBuffer->mapPtr(0)),
+                       [](uint32_t index) { return static_cast<uint16_t>(index); });
+        ++args.totals.shortLists;
+        args.totals.shortListSavings += dxvk::align(submesh.GetNumIndices() * sizeof(uint32_t), CACHE_LINE_SIZE) - info.size;
+      } else {
+        memcpy(indexBuffer->mapPtr(0), submesh.indexBuffer.data(), indexDataSize);
+      }
       args.totals.triangles += submesh.GetNumIndices() / 3;
       args.totals.bytes += info.size;
 
       const DxvkBufferSlice& indexSlice = DxvkBufferSlice(indexBuffer);
-      newGeomData.indexBuffer = RasterBuffer(indexSlice, 0, sizeof(uint32_t), VK_INDEX_TYPE_UINT32);
+      newGeomData.indexBuffer = RasterBuffer(indexSlice, 0, indexStride, indexType);
       newGeomData.indexCount = submesh.GetNumIndices();
       // Set these as hashed so that the geometryData acts like it's static.
       newGeomData.hashes[HashComponents::Indices] = newGeomData.hashes[HashComponents::VertexPosition] = getNextGeomHash();
