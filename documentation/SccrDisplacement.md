@@ -236,19 +236,21 @@ Quality levels):
 - **A larger pixel hand-off** (`rtx.displacement.shell.minDepthPixels`, 1; Max: 8): layer 1 takes relief
   whose depth covers fewer pixel footprints than this, where the two look the same.
 - **Flat skip** (`rtx.displacement.shell.flatSkipMaxErrorPixels`, 0 = off; Max: 1 pixel): layer 1 also takes the pixels on
-  which its relief would lie within that many pixels of the shell's. The error is estimated per pixel as the relief
-  depth in pixels × the sine of the largest angle between two of the triangle's corner shell directions × how far the
-  ray travels sideways under the surface, relative to the triangle's size. It is an upper bound, and it grows with
-  distance and for views from above by itself, so it needs no view-angle or distance settings.
+  which its relief would lie within that many pixels of the shell's. For the same texel at full depth the two lie
+  `|s(b) − D·n| + |s(b′) − s(b)|` apart: `s` is the interpolated shell vector, `n` layer 1's direction, `b` the hit and
+  `b′` where the ray reaches the full depth under the triangle. That is an upper bound for every depth. The skip grows
+  with distance and for views from above by itself, so it needs no view-angle or distance settings. Where `b′` lies
+  outside the triangle there is no bound, since the shell follows the next triangle from there, and the shell marches.
   - `flatSkipShellFrame` (on): layer 1 on such a pixel extends the relief along the shell's direction at the hit
     instead of the face normal, so it matches the shell there. With it off, the tilt of the shell directions against
-    the face counts in full towards the error.
+    the face and the curvature correction count towards the error.
   - `flatSkipShadows` (on): such a pixel keeps the shell's self-shadows, marched from the layer 1 relief point.
 - **Distortion limit** (`rtx.displacement.shell.distortionLimit`, 0 or 1 = off; Max: 1.2): where an edge of a triangle's
-  inner shell is longer or shorter than the triangle's own edge by more than this factor, or the inner triangle turns
-  over, layer 1 runs instead: the shell's spreading directions would smear the texture there (bumpy scans with relief
-  as deep as their bumps are wide). It does not apply below `distortionKeepAngle` (20 degrees; Max: 0), so
-  silhouettes stay carved, nor on triangles with an open mesh edge.
+  inner shell (`e − f`, the edge minus the difference of its ends' shell vectors) is longer or shorter than the
+  triangle's own edge by more than this factor, or the inner triangle turns over, layer 1 runs instead: the shell's
+  spreading directions would smear the texture there (bumpy scans with relief as deep as their bumps are wide). It does
+  not apply below `distortionKeepAngle` (20 degrees; Max: 0), so silhouettes stay carved, nor on triangles with an open
+  mesh edge.
 - **Depth follows the world-unit option** (`rtx.displacement.shell.followWorldUnitDepth`, off; Max: on): see
   Depth across modes.
 
@@ -355,9 +357,9 @@ which pixels the shell marched, which left through the surface and which layer 1
   or a wall stays steeper than the soften angle, colour streaks remain.
 - **Softening changes the relief itself.** Ramps fill the foot of tall edges, so narrow gaps between tall features fill
   in. `softenMinHeight` and `softenMaxAngle` limit it.
-- **The flat skip is an estimate.** On strongly curved triangles a larger step than `flatSkipMaxErrorPixels` can show
-  between shell and layer 1 pixels; lower the value there. Flat-skipped pixels still pay for the shell's self-shadows
-  unless `flatSkipShadows` is off.
+- **The flat skip helps little on small triangles.** A pixel whose ray leaves its triangle before the full relief depth
+  always marches the shell, also on flat ground. Flat-skipped pixels still pay for the shell's self-shadows unless
+  `flatSkipShadows` is off.
 - **The wall projection reaches camera rays only.** Reflections and indirect light see the top-down normal map. Its
   wall steepness uses UV sizes relative to the larger UV axis, so on a tile larger than one world unit per UV walls
   count as steeper.
@@ -370,7 +372,8 @@ which pixels the shell marched, which left through the surface and which layer 1
   built or when the data would exceed `shell.maxMB`. Every boundary that is not an open mesh edge is a wall:
   non-manifold edges, flipped winding and degenerate directions stop the march.
 - **The unit test's CPU copy of the shell march** (`test_sccr_shell_march.cpp`) mirrors the march at the defaults: it
-  does not check the grazing step budget, the flat skip, the distortion limit or `followWorldUnitDepth`.
+  does not check the grazing step budget or `followWorldUnitDepth`. It checks the estimates of the flat skip and the
+  distortion limit on their own.
 
 ## Cost
 

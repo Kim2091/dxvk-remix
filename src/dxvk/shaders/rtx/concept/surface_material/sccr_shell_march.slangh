@@ -167,8 +167,8 @@ struct SccrShellResult
   // 1 when the flat skip handed the pixel to plain SCCR (reason DISTANCE); triangle and orientation are then the entry's,
   // for the shell marker of its self-shadows (SCCR_SHELL_MARCH_FLAG_FLAT_SKIP_SHADOWS).
   uint flatSkipped;
-  // With flatSkipped: the entry prism's shell vector at the hit (object space, pointing into the relief).
-  float3 flatShellVector;
+  // With flatSkipped: plain SCCR's parallax normal there (sccrShellFlatFrameNormal), 0 for the usual one.
+  vec3 flatFrameNormal;
 };
 
 // A step-limited rising march is extrapolated to the top (depth 0) only within this many prism sizes of travel: the
@@ -648,6 +648,51 @@ bool sccrShellCross(
   return true;
 }
 
+// The parallax normal of plain SCCR on a flat-skipped pixel (rtx.displacement.shell.flatSkipShellFrame): the unit world
+// direction of the entry prism's shell vector at the hit. The shell follows the welded vertex directions and plain SCCR
+// the flat face, so the switch would show otherwise.
+// 0, which keeps the usual frame, when the option is off or the direction is over 60 degrees from the usual normal.
+vec3 sccrShellFlatFrameNormal(Surface surface, float3 shellVector, vec3 usualNormal)
+{
+  if ((cb.pomSccrShellFlags & SCCR_SHELL_MARCH_FLAG_FLAT_SKIP_SHELL_FRAME) == 0u)
+  {
+    return vec3(0.0f, 0.0f, 0.0f);
+  }
+  const vec3 worldShell = mul(surface.objectToWorld, float4(shellVector, 0.0f)).xyz;
+  const float cosine = dot(worldShell, usualNormal);
+  const float shellLength = length(worldShell);
+  const bool usable = shellLength > 0.0f && isValidValue(worldShell) && abs(cosine) > 0.5f * shellLength;
+  return usable ? worldShell * ((cosine < 0.0f ? -1.0f : 1.0f) / shellLength) : vec3(0.0f, 0.0f, 0.0f);
+}
+
+// How far plain SCCR's relief lies from the shell's at most, in world units, for a view ray that enters the prism at
+// entryBary. plainShell is plain SCCR's shell vector there (object space): its direction times its depth, the same over
+// the whole triangle.
+//
+// Plain SCCR puts the texel at barycentrics b and depth h at P(b) - h plainShell, and the shell at P(b) - h s(b), with
+// P(b) on the triangle and s(b) the interpolated shell vector. The view ray meets plain SCCR's depth h at
+// b = entryBary + h reach, so the two points lie h (s(entryBary) - plainShell) + h^2 (reach.x f1 + reach.y f2) apart.
+//
+// Returns -1 when the ray leaves the triangle before the full depth. Past the side the shell follows the next
+// triangle, which this one says nothing about, so there is no bound.
+float sccrShellPlainOffset(
+  Surface surface, SccrShellPrism prism, float3 entryBary, float3 rayDirection, float3 plainShell)
+{
+  const float3 normal = cross(prism.e1, prism.e2);
+  const float3 travel = plainShell - rayDirection * (dot(plainShell, normal) / dot(rayDirection, normal));
+  const float2 reach = float2(dot(cross(travel, prism.e2), normal), dot(cross(prism.e1, travel), normal)) / dot(normal, normal);
+  const float3 end = entryBary + float3(-(reach.x + reach.y), reach.x, reach.y);
+  // NaN fails the test.
+  if (!(min(end.x, min(end.y, end.z)) >= 0.0f))
+  {
+    return -1.0f;
+  }
+  const float3 atEntry = prism.s0 + entryBary.y * prism.f1 + entryBary.z * prism.f2 - plainShell;
+  const float3 alongRay = reach.x * prism.f1 + reach.y * prism.f2;
+  return length(mul(surface.objectToWorld, float4(atEntry, 0.0f)).xyz) +
+         length(mul(surface.objectToWorld, float4(alongRay, 0.0f)).xyz);
+}
+
 // The march. viewDistance is the hit's distance from the camera along the possibly reflected ray.
 // Returns false where plain SCCR must run instead (OFF, NO_DATA, DISTANCE, FAILED, LIMIT or SOLVE).
 // Returns true with HIT, or with the exits BOUNDARY and OUTER, each carrying the texture coordinates where it stopped.
@@ -675,7 +720,7 @@ bool sccrShellMarch(
   result.entryNormal = float3(0.0f, 0.0f, 0.0f);
   result.exitDistance = -1.0f;
   result.flatSkipped = 0u;
-  result.flatShellVector = float3(0.0f, 0.0f, 0.0f);
+  result.flatFrameNormal = vec3(0.0f, 0.0f, 0.0f);
 
   if (cb.pomMode != DisplacementMode::SCCR || !(cb.pomSccrShellMaxDistance > 0.0f) ||
       !opaqueSurfaceMaterial.hasValidDisplacement())
@@ -740,54 +785,29 @@ bool sccrShellMarch(
   result.orientation = orientation;
   result.entryNormal = cross(prism.e1, prism.e2) * orientation;
 
-  // Flat skip (rtx.displacement.shell.flatSkipMaxErrorPixels): plain SCCR runs where its relief would lie within that
-  // many pixels of the shell's, since it gives the same picture there for less. Plain SCCR extends the relief along one
-  // direction, the shell's at the hit (flatSkipShellFrame); the shell's directions turn by up to the angle between two
-  // corners' directions over the triangle. So over the ray's sideways reach under the surface, as a share of the
-  // triangle, the relief moves by about depth x sin(turn) x that share. In pixels this falls with distance and vanishes
-  // for views straight down, so it needs no view angle or distance settings. Without flatSkipShellFrame plain SCCR
-  // extends the relief along the flat face's normal instead, and the relief also moves by depth x sin(tilt) of the
-  // shell directions against it.
-  // The estimate is an upper bound: the move is counted in full, though the view foreshortens the part along it.
+  // Flat skip (rtx.displacement.shell.flatSkipMaxErrorPixels): plain SCCR runs where its relief lies within that many
+  // pixels of the shell's (sccrShellPlainOffset), since it gives the same picture there for less. In pixels the offset
+  // falls with distance, and it vanishes for views along the shell direction, so it needs no view angle or distance
+  // settings. It is counted in full, though the view foreshortens the part along it.
   const float flatSkipErrorPixels = cb.pomSccrShellFlatSkipErrorPixels;
   if (flatSkipErrorPixels > 0.0f)
   {
-    const float3 faceNormal = normalize(cross(prism.e1, prism.e2));
-    const float viewSin = sccrShellViewSin(faceNormal, rayDirection, rayLength);
-    const float3 direction0 = normalize(prism.s0);
-    const float3 direction1 = normalize(prism.s0 + prism.f1);
-    const float3 direction2 = normalize(prism.s0 + prism.f2);
-    // The largest turn between two corners' shell directions.
-    const float turnCos01 = dot(direction0, direction1);
-    const float turnCos02 = dot(direction0, direction2);
-    const float turnCos12 = dot(direction1, direction2);
-    const float turnCos = clamp(min(turnCos01, min(turnCos02, turnCos12)), 0.0f, 1.0f);
-    const float turnSin = sqrt(max(1.0f - turnCos * turnCos, 0.0f));
-    const float viewCos = sqrt(max(1.0f - viewSin * viewSin, 0.0f));
-    // The ray's sideways travel over the full depth, as a share of the triangle's size (world units; rayLength
-    // converts the prism's object size).
-    const float reach = worldDepth * viewCos / max(viewSin, 1e-4f);
-    const float triangleSize = prism.size / rayLength;
-    const float reachShare = saturate(reach / max(triangleSize, 1e-20f));
-    const float depthPixels = worldDepth / max(2.0f * rayInteraction.coneRadius, 1e-20f);
-    float errorShare = turnSin * reachShare;
-    if ((cb.pomSccrShellFlags & SCCR_SHELL_MARCH_FLAG_FLAT_SKIP_SHELL_FRAME) == 0u)
-    {
-      // Plain SCCR in the flat face's frame: the largest tilt of a shell direction against the face normal, in full.
-      const float tiltCos0 = abs(dot(faceNormal, direction0));
-      const float tiltCos1 = abs(dot(faceNormal, direction1));
-      const float tiltCos2 = abs(dot(faceNormal, direction2));
-      const float tiltCos = min(tiltCos0, min(tiltCos1, tiltCos2));
-      errorShare = max(errorShare, sqrt(max(1.0f - tiltCos * tiltCos, 0.0f)));
-    }
-    const float errorPixels = depthPixels * errorShare;
-    if (isValidValue(errorPixels) && errorPixels <= flatSkipErrorPixels)
+    const vec3 usualNormal = pomParallaxFrameNormal(surfaceInteraction);
+    const vec3 frameNormal = sccrShellFlatFrameNormal(
+      surface, prism.s0 + entryBary.y * prism.f1 + entryBary.z * prism.f2, usualNormal);
+    const bool shellFrame = dot(frameNormal, frameNormal) > 0.0f;
+    const float plainDepth = sccrWorldDepth(sccrTotalHeight(opaqueSurfaceMaterial), surfaceInteraction.pomUvToWorld);
+    const float3 plainShell = mul(transpose(surface.normalObjectToWorld), (shellFrame ? frameNormal : usualNormal) * plainDepth);
+    const float offset = sccrShellPlainOffset(surface, prism, entryBary, rayDirection, plainShell);
+    // In the usual frame the curvature correction also moves plain SCCR's relief (sccrPrimaryRay).
+    const float curvatureOffset = shellFrame ? 0.0f :
+      min(max(cb.pomSccrCurvatureScale, 0.0f) * surfaceInteraction.pomBaseLinear.w, kSccrMaxBaseDepth * plainDepth);
+    if (offset >= 0.0f && offset + curvatureOffset <= flatSkipErrorPixels * 2.0f * rayInteraction.coneRadius)
     {
       result.reason = SCCR_SHELL_RESULT_DISTANCE;
       result.distance = viewDistance;
       result.flatSkipped = 1u;
-      // The shell vector at the hit, for plain SCCR's parallax normal there (rtx.displacement.shell.flatSkipShellFrame).
-      result.flatShellVector = prism.s0 + entryBary.y * prism.f1 + entryBary.z * prism.f2;
+      result.flatFrameNormal = frameNormal;
       return false;
     }
   }
@@ -803,8 +823,9 @@ bool sccrShellMarch(
     const float viewSin = sccrShellViewSin(normalize(faceCross), rayDirection, rayLength);
     if (viewSin > cb.pomSccrShellDistortionKeepSin)
     {
-      const float3 inner1 = prism.e1 + prism.f1;
-      const float3 inner2 = prism.e2 + prism.f2;
+      // The inner shell lies at p - s, so its edges are e - f.
+      const float3 inner1 = prism.e1 - prism.f1;
+      const float3 inner2 = prism.e2 - prism.f2;
       const float3 outer3 = prism.e2 - prism.e1;
       const float3 inner3 = inner2 - inner1;
       const float r1 = length(inner1) / max(length(prism.e1), 1e-20f);
@@ -1231,27 +1252,7 @@ bool sccrShellResolve(
     {
       surfaceInteraction.pomShellMarker = sccrShellMarkerEncode(result.triangle, result.orientation);
     }
-    // Plain SCCR on a flat-skipped pixel takes the shell's direction at the hit as its parallax normal
-    // (rtx.displacement.shell.flatSkipShellFrame): the shell follows the welded vertex directions and plain SCCR the flat
-    // face, so the switch would show otherwise. Kept only within 60 degrees of the usual frame normal.
-    if (result.flatSkipped != 0u && (cb.pomSccrShellFlags & SCCR_SHELL_MARCH_FLAG_FLAT_SKIP_SHELL_FRAME) != 0u)
-    {
-      const vec3 frameNormal = pomParallaxFrameNormal(surfaceInteraction);
-      const vec3 worldShell = mul(surface.objectToWorld, float4(result.flatShellVector, 0.0f)).xyz;
-      const float shellLength = length(worldShell);
-      if (shellLength > 0.0f && isValidValue(worldShell))
-      {
-        vec3 shellNormal = worldShell / shellLength;
-        if (dot(shellNormal, frameNormal) < 0.0f)
-        {
-          shellNormal = -shellNormal;
-        }
-        if (dot(shellNormal, frameNormal) > 0.5f)
-        {
-          surfaceInteraction.pomFlatShellNormal = shellNormal;
-        }
-      }
-    }
+    surfaceInteraction.pomFlatShellNormal = result.flatFrameNormal;
     return false;
   }
   if (!sccrShellReframe(surface, rayInteraction, result, surfaceInteraction))

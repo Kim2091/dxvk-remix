@@ -44,6 +44,9 @@
 //   crossings, outer exits only where the ray really leaves the mesh, carved rays never deeper than the relief, limits
 //   never shaded where they stopped (and with a budget of 8 prisms, rare once rising rays count as exits), and six grazing
 //   rays against the brute-force walk.
+// - the hand-offs to plain SCCR: on cylinders of even and of long thin triangles and on a cube with capped corners, the
+//   relief of a flat-skipped pixel lies within the asked error of the shell's, texel by texel; the distortion limit's
+//   stretch is that of the inner triangle's edges.
 // The shell data (welded directions, adjacency, fold limits) is built here by brute force with the conventions of
 // sccr_shell_args.h, not by the GPU kernel's copy (test_sccr_shell.cpp checks that). Object space is world space here
 // (identity instance transform), so D_obj = D. The step LOD is off (it needs a pixel footprint). Keep the copy in step
@@ -810,16 +813,15 @@ Mesh bentStrip(float lift) {
   return mesh;
 }
 
-// A cylinder segment of radius 1 around the y axis, 12 quads over 90 degrees, outward winding; u = arc length, v = y.
-Mesh cylinderSegment() {
+// A cylinder segment of radius 1 around the y axis, quads over 90 degrees, outward winding; u = arc length, v = y.
+Mesh cylinderSegment(uint32_t segments = 12, float height = 1.0f) {
   Mesh mesh;
-  const uint32_t segments = 12;
   const float span = 0.5f * 3.14159265f;
   for (uint32_t k = 0; k <= segments; ++k) {
     const float angle = span * float(k) / float(segments) - 0.5f * span;
     for (uint32_t j = 0; j < 2; ++j) {
-      mesh.positions.push_back({ std::sin(angle), float(j), std::cos(angle) });
-      mesh.texcoords.push_back({ angle, float(j) });
+      mesh.positions.push_back({ std::sin(angle), height * float(j), std::cos(angle) });
+      mesh.texcoords.push_back({ angle, height * float(j) });
     }
   }
   for (uint32_t k = 0; k < segments; ++k) {
@@ -1800,6 +1802,165 @@ void testBoulderGrazing() {
   check(compared == 6, "boulder grazing: six grazing rays compared");
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// The hand-offs to plain SCCR.
+
+// sccrShellPlainOffset with an identity instance transform.
+float plainOffset(const Prism& prism, Float3 entryBary, Float3 rayDirection, Float3 plainShell) {
+  const Float3 normal = cross(prism.e1, prism.e2);
+  const Float3 travel = plainShell - rayDirection * (dot(plainShell, normal) / dot(rayDirection, normal));
+  const Float2 reach = Float2 { dot(cross(travel, prism.e2), normal), dot(cross(prism.e1, travel), normal) } *
+                       (1.0f / dot(normal, normal));
+  const Float3 end = entryBary + Float3 { -(reach.x + reach.y), reach.x, reach.y };
+  if (!(std::min(end.x, std::min(end.y, end.z)) >= 0.0f)) {
+    return -1.0f;
+  }
+  const Float3 atEntry = prism.s0 + prism.f1 * entryBary.y + prism.f2 * entryBary.z - plainShell;
+  const Float3 alongRay = prism.f1 * reach.x + prism.f2 * reach.y;
+  return length(atEntry) + length(alongRay);
+}
+
+// The estimate the flat skip used before: depth x sin(largest turn between two corners) x the ray's sideways travel as a
+// share of the longest edge, at most 1. The meshes below have to tell the two apart.
+float formerPlainOffset(const Prism& prism, Float3 rayDirection, float worldDepth) {
+  const Float3 d0 = normalize(prism.s0);
+  const Float3 d1 = normalize(prism.s0 + prism.f1);
+  const Float3 d2 = normalize(prism.s0 + prism.f2);
+  const float turnCos = std::min(std::max(std::min(dot(d0, d1), std::min(dot(d0, d2), dot(d1, d2))), 0.0f), 1.0f);
+  const float viewSin = saturate(std::fabs(dot(normalize(cross(prism.e1, prism.e2)), rayDirection)));
+  const float reach = worldDepth * std::sqrt(1.0f - viewSin * viewSin) / std::max(viewSin, 1e-4f);
+  return worldDepth * std::sqrt(std::max(1.0f - turnCos * turnCos, 0.0f)) * saturate(reach / prism.size);
+}
+
+// How far plain SCCR shows its texels from where the shell has them, across the view ray, at most over all depths.
+// Every texel is looked up in the mesh by its texture coordinates. Negative where one lies on no triangle.
+float measuredPlainOffset(const Mesh& mesh, const ShellData& data, const Prism& entry, Float3 entryBary, Float3 rayDirection,
+                          Float3 plainShell, float worldDepth, float orientation) {
+  const Float3 normal = cross(entry.e1, entry.e2);
+  const Float3 entryPoint = entry.position({ entryBary.y, entryBary.z, 0.0f });
+  const float fullT = -dot(plainShell, normal) / dot(rayDirection, normal);
+  float largest = 0.0f;
+  const int steps = 16;
+  for (int i = 1; i <= steps; ++i) {
+    const float h = float(i) / float(steps);
+    // The point on the ray, and the mesh point plain SCCR takes its texel from.
+    const Float3 point = entryPoint + rayDirection * (h * fullT);
+    const Float3 base = point + plainShell * h;
+    const float b1 = dot(cross(base, entry.e2), normal) / dot(normal, normal);
+    const float b2 = dot(cross(entry.e1, base), normal) / dot(normal, normal);
+    const Float2 uv = entry.textureCoordinates({ b1, b2, 0.0f });
+    bool found = false;
+    for (uint32_t tri = 0; tri < mesh.triangleCount() && !found; ++tri) {
+      Prism prism;
+      if (!loadPrism(mesh, data, tri, worldDepth, orientation, prism)) {
+        continue;
+      }
+      const Float2 d = uv - prism.uv0;
+      const float det = prism.duv1.x * prism.duv2.y - prism.duv1.y * prism.duv2.x;
+      const Float3 x { (d.x * prism.duv2.y - d.y * prism.duv2.x) / det, (prism.duv1.x * d.y - prism.duv1.y * d.x) / det, h };
+      const Float3 b = barycentrics(x);
+      if (std::min(b.x, std::min(b.y, b.z)) < -1e-5f) {
+        continue;
+      }
+      found = true;
+      const Float3 offset = prism.p0 + prism.position(x) - (entry.p0 + point);
+      largest = std::max(largest, length(cross(offset, rayDirection)));
+    }
+    if (!found) {
+      return -1.0f;
+    }
+  }
+  return largest;
+}
+
+// All skipped pixels of a mesh, seen from many sides, with the relief 8 to 128 pixels deep and 1 pixel of error asked.
+void testFlatSkip(const std::string& name, const Mesh& mesh, uint32_t firstTriangle, uint32_t lastTriangle, float worldDepth,
+                  bool expectSkips = true) {
+  const ShellData data = buildShell(mesh);
+  const Float2 entries[] = { { 1.0f / 3.0f, 1.0f / 3.0f }, { 0.1f, 0.1f }, { 0.8f, 0.1f }, { 0.1f, 0.8f }, { 0.45f, 0.45f }, { 0.05f, 0.5f } };
+  float largest = 0.0f;
+  float formerLargest = 0.0f;
+  uint32_t pixels = 0;
+  uint32_t skipped = 0;
+  uint32_t formerSkipped = 0;
+  for (uint32_t tri = firstTriangle; tri < lastTriangle; ++tri) {
+    Prism prism;
+    if (!loadPrism(mesh, data, tri, worldDepth, 1.0f, prism)) {
+      check(false, name + ": the entry prism loads");
+      return;
+    }
+    const Float3 normal = normalize(cross(prism.e1, prism.e2));
+    const Float3 tangent = normalize(prism.e1);
+    const Float3 bitangent = cross(normal, tangent);
+    for (const Float2 b12 : entries) {
+      const Float3 bary { 1.0f - b12.x - b12.y, b12.x, b12.y };
+      // As with rtx.displacement.shell.flatSkipShellFrame: the shell's direction at the hit, at the full depth.
+      const Float3 plainShell = normalize(prism.s0 + prism.f1 * b12.x + prism.f2 * b12.y) * worldDepth;
+      for (int elevation = 10; elevation <= 90; elevation += 10) {
+        for (int azimuth = 0; azimuth < 360; azimuth += 15) {
+          const float e = float(elevation) * 0.01745329252f;
+          const float a = float(azimuth) * 0.01745329252f;
+          const Float3 rayDirection =
+            normalize((tangent * std::cos(a) + bitangent * std::sin(a)) * std::cos(e) - normal * std::sin(e));
+          const float measured = measuredPlainOffset(mesh, data, prism, bary, rayDirection, plainShell, worldDepth, 1.0f);
+          if (measured < 0.0f) {
+            continue;
+          }
+          const float estimate = plainOffset(prism, bary, rayDirection, plainShell);
+          const float former = formerPlainOffset(prism, rayDirection, worldDepth);
+          for (float depthPixels = 8.0f; depthPixels <= 128.0f; depthPixels *= 2.0f) {
+            const float pixel = worldDepth / depthPixels;
+            ++pixels;
+            if (estimate >= 0.0f && estimate <= pixel) {
+              ++skipped;
+              largest = std::max(largest, measured / pixel);
+            }
+            if (former <= pixel) {
+              ++formerSkipped;
+              formerLargest = std::max(formerLargest, measured / pixel);
+            }
+          }
+        }
+      }
+    }
+  }
+  std::cout << name << ": 1 pixel of error asked, largest " << largest << " with " << 100.0f * float(skipped) / float(pixels)
+            << " % of the pixels skipped (former estimate: " << formerLargest << " with "
+            << 100.0f * float(formerSkipped) / float(pixels) << " %)" << std::endl;
+  check((skipped > 0) == expectSkips, name + (expectSkips ? ": some pixels are skipped" : ": no pixel is skipped"));
+  check(largest <= 1.001f, name + ": the largest error of a skipped pixel is " + std::to_string(largest) + " pixels");
+  check(formerLargest > 1.5f, name + ": the former estimate shows larger errors here");
+}
+
+// The distortion limit's stretch (sccrShellMarch): the largest ratio, either way, between an inner and an outer edge.
+float distortionStretch(const Prism& prism) {
+  const Float3 inner1 = prism.e1 - prism.f1;
+  const Float3 inner2 = prism.e2 - prism.f2;
+  const float r1 = length(inner1) / length(prism.e1);
+  const float r2 = length(inner2) / length(prism.e2);
+  const float r3 = length(inner2 - inner1) / length(prism.e2 - prism.e1);
+  return std::max(std::max(r1, 1.0f / r1), std::max(std::max(r2, 1.0f / r2), std::max(r3, 1.0f / r3)));
+}
+
+void testDistortionStretch() {
+  const Mesh mesh = cylinderSegment();
+  const ShellData data = buildShell(mesh);
+  const float worldDepth = 0.4f;
+  // Seen from outside the inner shell lies at radius 1 - D and its arcs are shorter, from inside at 1 + D and longer.
+  for (float orientation : { 1.0f, -1.0f }) {
+    const std::string name = orientation > 0.0f ? "distortion (convex)" : "distortion (concave)";
+    Prism prism;
+    check(loadPrism(mesh, data, 10, worldDepth, orientation, prism), name + ": the prism loads");
+    const float expected = orientation > 0.0f ? 1.0f / (1.0f - worldDepth) : 1.0f + worldDepth;
+    const float stretch = distortionStretch(prism);
+    std::cout << name << ": stretch " << stretch << std::endl;
+    check(std::fabs(stretch - expected) < 1e-2f, name + ": stretch " + std::to_string(stretch) + " against " + std::to_string(expected));
+    const Float3 corner0 = prism.position({ 0.0f, 0.0f, 1.0f });
+    const Float3 corner1 = prism.position({ 1.0f, 0.0f, 1.0f });
+    check(length(corner1 - corner0 - (prism.e1 - prism.f1)) < 1e-5f, name + ": the inner edge is e - f");
+  }
+}
+
 void run() {
   testFlatQuadEqualsPom(false);
   testFlatQuadEqualsPom(true);
@@ -1815,6 +1976,13 @@ void run() {
   testShadowCrossing();
   testShadowCrease();
   testBoulderGrazing();
+  // Triangles 8 to 15 are away from the segment's open sides.
+  testFlatSkip("flat skip (even triangles)", cylinderSegment(12, 0.15f), 8, 16, 0.05f);
+  testFlatSkip("flat skip (long thin triangles)", cylinderSegment(12, 4.0f), 8, 16, 0.05f);
+  testFlatSkip("flat skip (deep relief)", cylinderSegment(12, 4.0f), 8, 16, 0.2f);
+  // The fold guard makes the shell shallower than plain SCCR here, by many pixels everywhere.
+  testFlatSkip("flat skip (capped corners)", unitCube(), 8, 10, 0.6f, false);
+  testDistortionStretch();
   if (g_failures > 0) {
     throw std::runtime_error(std::to_string(g_failures) + " check(s) failed");
   }

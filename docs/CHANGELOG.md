@@ -29,6 +29,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-31
+
+### SCCR shell tracing: the flat skip keeps to its error, and the distortion limit measures the inner shell
+The flat skip could hand a pixel to plain SCCR although the relief moved by far more than `flatSkipMaxErrorPixels`: it measured the ray's travel against the triangle's longest edge, counted no more than one triangle, and left out corners the fold guard makes shallower. It now calculates the offset for each pixel, and marches the shell where the ray leaves the triangle. The distortion limit measured a copy of the triangle outside the mesh instead of the inner one, so it was too lax on convex and too strict on concave shapes. Fewer pixels take the cheap path, so shell tracing with these options on (the Max quality level) can cost more.
+- Options: none added; the description of `rtx.displacement.shell.flatSkipMaxErrorPixels` changed. Both options are off by default.
+- Commits: the commit that adds this entry.
+- Docs: [SccrDisplacement.md](../documentation/SccrDisplacement.md)
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name

@@ -188,11 +188,11 @@ namespace dxvk {
     RTX_OPTION("rtx.displacement.shell", float, flatSkipMaxErrorPixels, 0.0f,
                "SCCR shell tracing: the flat skip. Plain SCCR runs instead of the shell march where its relief would "
                "lie within this many pixels of the shell's, which gives the same picture there for less. The error is "
-               "estimated from the relief depth in pixels, how far the triangle's shell directions turn between its "
-               "corners, and how far the ray travels sideways under the surface (with flatSkipShellFrame off, also the "
-               "tilt of the shell directions against the flat face). So the skip grows with distance and for views "
-               "from above by itself, and the switch between the two is at most about this large on screen; the "
-               "estimate is an upper bound. 0 = off (the default), at most 64. The Max quality level sets 1.");
+               "calculated for each pixel from how far the shell's directions and depth change along the view ray's way "
+               "under the triangle (with flatSkipShellFrame off, also from their tilt against the flat face). So the "
+               "skip grows with distance and for views from above by itself. Pixels whose ray leaves the triangle "
+               "before the full relief depth are never skipped, so meshes of small triangles gain less. 0 = off (the "
+               "default), at most 64. The Max quality level sets 1.");
     RTX_OPTION("rtx.displacement.shell", bool, flatSkipShadows, true,
                "SCCR shell tracing: pixels the flat skip hands to plain SCCR keep the shell's self-shadows "
                "(rtx.displacement.shell.shadows), marched from the plain SCCR relief point through the entry triangle's "
