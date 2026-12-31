@@ -553,10 +553,10 @@ namespace dxvk {
     const float lightCutoff = NumosSettings::resolved().aerialPerspectiveLocalLightCutoff;
     numos_gobo_slots::ViewPlanes viewPlanes;
     {
-      const Vector2 corners[4] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } };
+      const double corners[4][2] = { { -1.0, -1.0 }, { 1.0, -1.0 }, { 1.0, 1.0 }, { -1.0, 1.0 } };
       float rays[4][3];
       for (int i = 0; i < 4; ++i) {
-        const Vector4d view = camera.getProjectionToView(/*freecam=*/true) * Vector4d(corners[i].x, corners[i].y, 1.0, 1.0);
+        const Vector4d view = camera.getProjectionToView(/*freecam=*/true) * Vector4d(corners[i][0], corners[i][1], 1.0, 1.0);
         const Vector4d world = camera.getViewToWorld(/*freecam=*/true) * Vector4d(view.x, view.y, view.z, 0.0);
         const Vector3 ray = normalize(Vector3(float(world.x), float(world.y), float(world.z)));
         rays[i][0] = ray.x;
