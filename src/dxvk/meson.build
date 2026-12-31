@@ -446,6 +446,8 @@ dxvk_src = files([
   'rtx_render/rtx_option_layer_blend.h',
   'rtx_render/rtx_option_manager.cpp',
   'rtx_render/rtx_option_manager.h',
+  'rtx_render/rtx_option_names.h',
+  'rtx_render/rtx_option_retired_names.h',
   'rtx_render/rtx_option_layer_gui.cpp',
   'rtx_render/rtx_option_layer_gui.h',
   'rtx_render/rtx_options.cpp',

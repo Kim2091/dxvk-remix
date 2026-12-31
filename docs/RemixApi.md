@@ -2377,7 +2377,7 @@ Values are stringified the same way they appear in `rtx.conf`
 the user layer, which wins over `rtx.conf` and loses to a selected graphics preset,
 and the render thread applies it at a frame boundary. A value set before `Startup` is kept
 and applied over the config files when the runtime loads them. A key that is not an option
-returns `GENERAL_FAILURE`, and a value that the option cannot read returns `INVALID_ARGUMENTS`
+returns `GENERAL_FAILURE` and is named once in the log, and a value that the option cannot read returns `INVALID_ARGUMENTS`
 and changes nothing (through the bridge the call returns `SUCCESS` regardless). An empty value
 returns `SUCCESS` and leaves the option as it is.
 Options documented as taking effect after a restart do not change at runtime.

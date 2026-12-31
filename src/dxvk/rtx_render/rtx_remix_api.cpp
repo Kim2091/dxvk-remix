@@ -3790,6 +3790,7 @@ namespace {
 
     dxvk::RtxOptionImpl* option = dxvk::RtxOptionImpl::getOptionByFullName(key);
     if (!option) {
+      dxvk::RtxOptionManager::logUnknownNames({ std::string(key).substr(0, 160) }, "SetConfigVariable");
       return REMIXAPI_ERROR_CODE_GENERAL_FAILURE;
     }
 

@@ -21,10 +21,13 @@
 */
 
 #include "rtx_option_manager.h"
+#include "rtx_option_names.h"
 #include "../util/log/log.h"
 
 #include <fstream>
 #include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace dxvk {
 
@@ -130,6 +133,11 @@ namespace dxvk {
     // Apply the layer to all options if it's enabled
     if (result->isEnabled()) {
       result->applyToAllOptions();
+    }
+
+    // Only names from a file can be misspelled by its author. The other layers come from the code or were checked before.
+    if (!configPath.empty()) {
+      logUnknownNames(result->getConfig(), configPath);
     }
     
     return result;
@@ -292,6 +300,72 @@ namespace dxvk {
                                    entries, " entries, ", value.size(), " characters)"));
         }
       }
+    }
+  }
+
+  void RtxOptionManager::logUnknownNames(const Config& config, const std::string& source) {
+    std::vector<std::string> names;
+    for (const auto& [name, value] : config.getOptions()) {
+      if (RtxOptionImpl::getOptionByFullName(name) == nullptr) {
+        names.push_back(name);
+      }
+    }
+    logUnknownNames(std::move(names), source);
+  }
+
+  void RtxOptionManager::logUnknownNames(std::vector<std::string> names, const std::string& source) {
+    // The names above this are counted once, and later ones of the same source are left out.
+    constexpr uint32_t kMaxNamesPerSource = 20;
+    constexpr uint32_t kMaxRetiredNames = 10;
+
+    std::lock_guard<RtxOptionMutex> lock(RtxOptionImpl::getUpdateMutex());
+    static std::unordered_set<std::string> s_judged;
+    static std::unordered_map<std::string, uint32_t> s_numLogged;
+
+    uint32_t& numLogged = s_numLogged[source];
+    if (numLogged > kMaxNamesPerSource) {
+      return;
+    }
+    names.erase(std::remove_if(names.begin(), names.end(), [](const std::string& name) {
+      return !s_judged.insert(name).second;
+    }), names.end());
+    if (names.empty()) {
+      return;
+    }
+    std::sort(names.begin(), names.end());
+
+    std::vector<std::string> knownNames;
+    for (const auto& [hash, option] : RtxOptionImpl::getGlobalOptionMap()) {
+      knownNames.push_back(option->getFullName());
+    }
+
+    std::string retired;
+    uint32_t numRetired = 0;
+    uint32_t numLeftOut = 0;
+    for (const std::string& name : names) {
+      const option_names::Verdict verdict = option_names::judge(name, knownNames);
+      if (verdict.kind == option_names::Unknown::Retired) {
+        if (++numRetired <= kMaxRetiredNames) {
+          retired += (retired.empty() ? "" : ", ") + name;
+        }
+      } else if (verdict.kind == option_names::Unknown::Misspelled) {
+        if (numLogged == kMaxNamesPerSource) {
+          ++numLeftOut;
+          continue;
+        }
+        ++numLogged;
+        Logger::warn(str::format("[RTX Option]: ", source, ": this version of Remix has no setting ", name, ".",
+                                 verdict.suggestion.empty() ? "" : " Did you mean " + verdict.suggestion + "?"));
+      }
+    }
+    if (numLeftOut > 0) {
+      ++numLogged;
+      Logger::warn(str::format("[RTX Option]: ", source, ": ", numLeftOut, " more unknown settings. Further ones are not listed."));
+    }
+    if (numRetired > 0) {
+      ++numLogged;
+      Logger::info(str::format("[RTX Option]: ", source, ": settings of other versions of Remix, without effect in this one (", numRetired, "): ",
+                               retired, numRetired > kMaxRetiredNames ? str::format(" and ", numRetired - kMaxRetiredNames, " more") : ""));
     }
   }
 

@@ -300,6 +300,11 @@ exe = executable('test_config_layer_blend',  files('test_config_layer_blend.cpp'
 test('test_config_layer_blend', exe, env: test_env)
 tests += exe
 
+# Which unknown names of a settings file are reported, and the name that is suggested (self-contained, no runtime link).
+exe = executable('test_option_names',  files('test_option_names.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_option_names', exe, env: test_env)
+tests += exe
+
 exe = executable('test_material_update',  files('test_material_update.cpp'), include_directories : remix_api_include_path, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_material_update', exe, env: test_env)
 tests += exe

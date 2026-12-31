@@ -29,6 +29,14 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-31
+
+### The log names unknown settings
+A misspelled setting in `rtx.conf`, `user.conf` or a mod's settings file did nothing, without a word. The log now has one line for each such name, with the file and, if there is one, the similar name that was probably meant. Settings that only other versions of Remix have share one line. An unknown name in the API's `SetConfigVariable` is logged once too, and still returns `GENERAL_FAILURE`.
+- Options: none.
+- Commits: the commit that adds this entry.
+- Docs: [RemixConfig.md](../documentation/RemixConfig.md), [RemixApi.md](RemixApi.md)
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name

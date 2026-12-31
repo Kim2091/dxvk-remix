@@ -127,6 +127,12 @@ namespace dxvk {
     // Log all effective (resolved) RtxOption values
     static void logEffectiveValues();
 
+    // Logs the names that no option has, each one once per run, with the known name that was probably meant.
+    // The source is what the log calls the place the names come from, such as the path of a config file.
+    // May be called from any thread. Takes the option update mutex.
+    static void logUnknownNames(std::vector<std::string> names, const std::string& source);
+    static void logUnknownNames(const Config& config, const std::string& source);
+
     // Mark all options with onChange callbacks as dirty
     // Call once during initialization after all option layers are loaded
     static void markOptionsWithCallbacksDirty();

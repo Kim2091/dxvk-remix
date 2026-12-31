@@ -184,6 +184,7 @@ Render subsystems (auto-exposure, particle system, volumetrics, etc.) are DXVK o
 - Every new option defaults off and gets a control in the Remix ImGui menu.
 - Bind ImGui controls directly to the backing option via its `optionObject()` accessor (e.g. `RemixGui::DragFloat("…", &RtxAtmosphere::sunElevationObject(), …)`), rather than mutable `static` local UI state synced back on an "Apply" button.
 - Prefer `option.setDeferred(value)` over `option.setImmediately(value)`. `setImmediately` force-resolves every layer the same frame. Use it only when a value written this frame must be re-read within the same frame.
+- When you remove or rename an option, add its old name to `src/dxvk/rtx_render/rtx_option_retired_names.h`, so that the log does not call it misspelled.
 - Regenerate `RtxOptions.md` with `python scripts/gen_rtx_options_md.py` after adding or changing an option.
 - Descriptions are user-facing: the dev-menu tooltip and `RtxOptions.md` show them in every build. Say what the option does and when to change it, with units, ranges and side effects. Leave out plan or phase tags, branch names, dates, measurements, implementation details and history.
 

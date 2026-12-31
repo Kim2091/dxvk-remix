@@ -155,6 +155,19 @@ All of these live in the game's executable's folder.
 
 Saving from the Remix menu only changes the lines of the settings that changed. Comments, DXVK settings, settings that this version of Remix does not know and sections for other executables stay in the file.
 
+### Misspelled Settings
+
+A setting that this version of Remix does not know has no effect. `rtx-remix/logs/remix-dxvk.log` names each one once per run, with the file it is in:
+
+```
+warn:  [RTX Option]: rtx.conf: this version of Remix has no setting rtx.fallbackLightMod. Did you mean rtx.fallbackLightMode?
+```
+
+- The suggestion only appears when a known name is similar.
+- After 20 names from one file, the log only says how many more there are.
+- Settings that were removed or renamed, or that only other versions of Remix have, are listed together in one `info` line.
+- DXVK settings (`dxvk.`, `d3d9.`, `dxgi.`) are not checked.
+
 ### Value Types
 
 ```ini

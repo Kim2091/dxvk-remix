@@ -447,6 +447,7 @@ namespace dxvk {
     setHasValues(isValid());
 
     Logger::info(str::format("[RTX Option]: Reloaded layer config from '", getFilePath(), "'"));
+    RtxOptionManager::logUnknownNames(getConfig(), getFilePath());
     return true;
   }
 
