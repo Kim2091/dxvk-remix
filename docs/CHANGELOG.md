@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-31
+
+### Mesh replacements turned on behind a loading screen show up
+Turning on `rtx.enableReplacementAssets` or `rtx.enableReplacementMeshes` while a loading screen was up left every object of a D3D9 game that places its meshes itself with the game's own mesh until the option changed again. Such a change is now seen after any number of frames.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-30
 
 ### No clouds under the horizon after a walk downhill

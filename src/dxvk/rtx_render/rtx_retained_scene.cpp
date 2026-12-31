@@ -774,9 +774,13 @@ namespace dxvk {
     if (m_eventsAssetEpoch != ~0ull && assets != m_eventsAssetEpoch) {
       events |= frontend::kSceneEventModsChanged;
     }
-    if (RtxOptionManager::isDrawcallTranslationInvalid()) {
+    // The options can change in a frame without a call, for example behind a loading screen.
+    const uint64_t translation = RtxOptionManager::getDrawcallTranslationEpoch();
+    if (RtxOptionManager::isDrawcallTranslationInvalid() ||
+        (m_eventsTranslationEpoch != ~0ull && translation != m_eventsTranslationEpoch)) {
       events |= frontend::kSceneEventTranslationInvalid;
     }
+    m_eventsTranslationEpoch = translation;
     m_eventsClearEpoch = clears;
     m_eventsAssetEpoch = assets;
     return events;
@@ -2003,9 +2007,11 @@ namespace dxvk {
     // draw takes the full path this frame on the other paths too.
     const uint32_t textureGeneration = m_scene.device()->getCommon()->getTextureManager().getTextureCacheGeneration();
     if (textureGeneration != m_scene.m_textureCacheGenerationValidForPreserve ||
-        RtxOptionManager::isDrawcallTranslationInvalid()) {
+        RtxOptionManager::isDrawcallTranslationInvalid() ||
+        (m_frameTranslationEpoch != ~0ull && m_frameTranslationEpoch != RtxOptionManager::getDrawcallTranslationEpoch())) {
       all = true;
     }
+    m_frameTranslationEpoch = RtxOptionManager::getDrawcallTranslationEpoch();
     const uint32_t policy = hiddenPolicy();
     const bool policyChanged = policy != m_hiddenPolicy && m_hiddenPolicy != ~0u;
     m_hiddenPolicy = policy;

@@ -141,6 +141,10 @@ namespace dxvk {
     static bool isDrawcallTranslationInvalid();
     // Call this only from the dxvk-cs thread.
     static void clearDrawcallTranslationInvalid();
+    // Increments each time the flag above is set.
+    // A reader that does not run in every frame compares this instead, since the flag is also cleared in frames it misses.
+    // Call this only from the dxvk-cs thread.
+    static uint64_t getDrawcallTranslationEpoch();
 
     // Increments each time applyPendingValues changes the resolved value of at least one option.
     // Any thread may call this.
@@ -153,6 +157,7 @@ namespace dxvk {
   private:
     static std::mutex s_layerMutex;
     static bool s_drawcallTranslationInvalid;
+    static uint64_t s_drawcallTranslationEpoch;
     static std::atomic<uint32_t> s_valueChangeGeneration;
     // Both guarded by the option update mutex.
     static std::vector<std::string> s_changedOptionNames;

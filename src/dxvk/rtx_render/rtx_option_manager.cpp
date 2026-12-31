@@ -31,6 +31,7 @@ namespace dxvk {
   // Indicates that an option with the InvalidatesDrawcallTranslation flag has been changed since the last frame.
   // This should only ever be modified or read on the dxvk-cs thread.
   bool RtxOptionManager::s_drawcallTranslationInvalid = false;
+  uint64_t RtxOptionManager::s_drawcallTranslationEpoch = 0;
   std::atomic<uint32_t> RtxOptionManager::s_valueChangeGeneration = 0;
   std::vector<std::string> RtxOptionManager::s_changedOptionNames;
   uint32_t RtxOptionManager::s_changedOptionsUnnamed = 0;
@@ -217,6 +218,7 @@ namespace dxvk {
       for (RtxOptionImpl* rtxOption : dirtyOptionsVector) {
         if ((rtxOption->getFlags() & RtxOptionFlags::InvalidatesDrawcallTranslation) != 0) {
           s_drawcallTranslationInvalid = true;
+          ++s_drawcallTranslationEpoch;
         }
         rtxOption->invokeOnChangeCallback(device);
       }
@@ -272,6 +274,10 @@ namespace dxvk {
 
   bool RtxOptionManager::isDrawcallTranslationInvalid() {
     return s_drawcallTranslationInvalid;
+  }
+
+  uint64_t RtxOptionManager::getDrawcallTranslationEpoch() {
+    return s_drawcallTranslationEpoch;
   }
 
   void RtxOptionManager::logEffectiveValues() {

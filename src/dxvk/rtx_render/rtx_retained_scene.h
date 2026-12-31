@@ -323,6 +323,8 @@ namespace dxvk {
     bool m_buildingNow = false;                   // buildNow's build: its result is queued by buildNow
     uint64_t m_eventsClearEpoch = ~0ull;          // takeSceneEvents
     uint64_t m_eventsAssetEpoch = ~0ull;
+    uint64_t m_eventsTranslationEpoch = ~0ull;
+    uint64_t m_frameTranslationEpoch = ~0ull;     // frame
     // The changes behind the asset epoch m_modChangesEpoch.
     std::unique_ptr<AssetChanges> m_modChanges;
     uint64_t m_modChangesEpoch = ~0ull;
