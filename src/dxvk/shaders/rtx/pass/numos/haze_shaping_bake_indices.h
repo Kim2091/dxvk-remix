@@ -29,18 +29,19 @@
 
 // The atlas's top mip size and its layer count (numos::FrameInputs::lightShapingAtlas).
 #define HAZE_SHAPING_ATLAS_SIZE   128
-#define HAZE_SHAPING_ATLAS_LAYERS 8
+#define HAZE_SHAPING_ATLAS_LAYERS 32
 
 // One light's layer: the light's index in this frame's light buffer, its tangent (the layer's x axis,
-// perpendicular to the light's shaping axis) and the tangent of its cone half-angle (the layer's edge).
+// perpendicular to the light's shaping axis), the tangent of its cone half-angle (the layer's edge) and the
+// atlas layer it is drawn into. Lights keep their layer, so the jobs do not cover the layers in order.
 struct HazeShapingBakeJob
 {
   vec3 tangent;
   float tanHalfAngle;
   uint lightIndex;
+  uint layer;
   uint pad0;
   uint pad1;
-  uint pad2;
 };
 
 struct HazeShapingBakeArgs

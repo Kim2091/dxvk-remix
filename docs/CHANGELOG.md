@@ -29,6 +29,17 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2026-12-31
+
+### V3 haze: the right gobo for every light, and no more flashes
+The V3 haze could light the fog with the gobo of another light. It looked lights up by their place in the scene's list, but the light buffer is sorted by light type and leaves out lights that are off. With a sun, or a lamp that flickers off, the numbers did not match, and the fog could stay dark or flash for a frame. Lights are looked up by their own buffer index now.
+Lights also lose their gobo less often. The haze draws up to 32 gobos instead of 8 and only counts lights whose glow reaches the view. A light keeps its place until another one is 1.5 times as important, and a gobo that is missing for up to 30 frames keeps its last pattern. A light that still gets no place is dimmed to its gobo's average brightness instead of lighting the fog with its full cone.
+- Options: none.
+- Memory: about 6 MB instead of 1.4 MB once a light with a gobo is in view of the V3 haze.
+- Not tried in a game yet.
+- Commits: the commit that adds this entry.
+- Docs: [LightGobos.md](LightGobos.md)
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name

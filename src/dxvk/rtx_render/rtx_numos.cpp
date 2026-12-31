@@ -4,6 +4,7 @@
 #include "rtx_numos.h"
 #include "rtx_numos_features.h"
 #include "rtx_numos_game_fog.h"
+#include "rtx_numos_gobo_slots.h"
 #include "rtx_numos_sun.h"
 
 #include <algorithm>
@@ -13,6 +14,9 @@
 #include <fstream>
 #include <iterator>
 #include <sstream>
+#include <unordered_map>
+
+#include <glm/gtc/packing.hpp>
 
 #include "numos/renderer.h"
 #include "numos/weather.h"
@@ -193,10 +197,39 @@ namespace dxvk {
     std::vector<numos::FogVolume> fogVolumes;
     numos_game_fog::Smoother gameFog;
     // The haze's light shaping atlas: this frame's bake jobs, the atlas (all mips) and its top mip for the bake.
+    // Lights keep their layer from frame to frame (rtx_numos_gobo_slots.h).
     std::vector<HazeShapingBakeJob> shapingJobs;
+    numos_gobo_slots::Slots shapingSlots { HAZE_SHAPING_ATLAS_LAYERS };
+    uint32_t shapingLayerCount = 0;  // layers up to the last one in use
     Resources::Resource shapingAtlas;
     Rc<DxvkImageView> shapingAtlasTop;
+    // The atlas with only its first 8, 16, ... layers, so that mips are drawn for the layers in use only.
+    static constexpr uint32_t kShapingLayerStep = 8;
+    static_assert(HAZE_SHAPING_ATLAS_LAYERS % kShapingLayerStep == 0, "the layer steps do not end at the atlas's last layer");
+    Rc<DxvkImageView> shapingAtlasSteps[HAZE_SHAPING_ATLAS_LAYERS / kShapingLayerStep];
     Rc<DxvkBuffer> shapingJobBuffer;
+
+    // The average color of each gobo, read back from its layer's last mip. A light that gets no layer is dimmed by it.
+    struct GoboLight {
+      uint32_t identity;
+      XXH64_hash_t texture;
+    };
+    struct GoboAverage {
+      XXH64_hash_t texture = 0;
+      Vector3 color { 1.0f, 1.0f, 1.0f };
+      uint32_t frame = 0;
+    };
+    struct GoboReadback {
+      Rc<DxvkBuffer> buffer;
+      std::vector<GoboLight> layers;  // empty = nothing pending
+    };
+    std::vector<GoboLight> shapingLayerLights;  // by layer, the lights baked this frame. Identity 0 = none.
+    bool measureGobos = false;
+    std::unordered_map<uint32_t, GoboAverage> goboAverages;
+    GoboReadback goboReadbacks[kMaxFramesInFlight + 1];
+
+    void collectGoboAverages(uint32_t frame);
+    Vector3 goboAverage(const GoboLight& light) const;
     RtLight* lights[numos::kMaxMoons + 2] = {};
 
     // Per pass, whether RtxNumos::pipelineReady found its pipeline compiled. A compiled pipeline stays compiled.
@@ -212,6 +245,50 @@ namespace dxvk {
 
     explicit Impl(DxvkDevice* device) : gpu(device, env::getDllDirectory() + "/numos/spirv") { }
   };
+
+  void RtxNumos::Impl::collectGoboAverages(const uint32_t frame) {
+    for (GoboReadback& readback : goboReadbacks) {
+      if (readback.layers.empty() || readback.buffer->isInUse(DxvkAccess::Read)) {
+        continue;
+      }
+      const uint16_t* pTexels = static_cast<const uint16_t*>(readback.buffer->mapPtr(0));
+      for (size_t layer = 0; layer < readback.layers.size(); ++layer) {
+        const GoboLight& light = readback.layers[layer];
+        if (light.identity == kInvalidLightIdentity) {
+          continue;
+        }
+        const uint16_t* pTexel = pTexels + layer * 4;
+        const Vector3 color(glm::unpackHalf1x16(pTexel[0]), glm::unpackHalf1x16(pTexel[1]), glm::unpackHalf1x16(pTexel[2]));
+        if (std::isfinite(color.x) && std::isfinite(color.y) && std::isfinite(color.z)) {
+          goboAverages[light.identity] = { light.texture, color, frame };
+        }
+      }
+      readback.layers.clear();
+    }
+
+    // Lights come and go: forget those not measured for a while.
+    if (goboAverages.size() > 1024) {
+      for (auto it = goboAverages.begin(); it != goboAverages.end();) {
+        it = frame - it->second.frame > 3600 ? goboAverages.erase(it) : std::next(it);
+      }
+    }
+  }
+
+  Vector3 RtxNumos::Impl::goboAverage(const GoboLight& light) const {
+    const auto found = goboAverages.find(light.identity);
+    if (found != goboAverages.end()) {
+      return found->second.color;
+    }
+    // A light that never had a layer: another light with the same gobo is close, and white is what it had before.
+    if (light.texture != kEmptyHash) {
+      for (const auto& pair : goboAverages) {
+        if (pair.second.texture == light.texture) {
+          return pair.second.color;
+        }
+      }
+    }
+    return Vector3(1.0f, 1.0f, 1.0f);
+  }
 
   RtxNumos::RtxNumos(DxvkDevice* device)
     : CommonDeviceObject(device)
@@ -460,18 +537,36 @@ namespace dxvk {
   void RtxNumos::gatherLocalLights(RtxContext& ctx) {
     m_impl->localLights.clear();
     m_impl->shapingJobs.clear();
-    // Gobo lights that may get a layer of the haze's light shaping atlas: (importance, local light, light buffer index).
+    m_impl->shapingLayerLights.clear();
+    m_impl->shapingLayerCount = 0;
+    m_impl->measureGobos = false;
+    // Gobo lights that may get a layer of the haze's light shaping atlas.
     struct ShapingCandidate {
-      float importance;
       size_t localLight;
-      uint32_t lightIndex;
+      uint32_t lightIndex;  // in the light buffer
+      Impl::GoboLight gobo;
     };
     std::vector<ShapingCandidate> shapingCandidates;
-    const Vector3 cameraPosition = ctx.getSceneManager().getCamera().getPosition(/*freecam=*/true);
-    // The light buffer holds the lights in this order (LightManager::getLinearizedLights).
+    std::vector<numos_gobo_slots::Candidate> slotCandidates;
+    const RtCamera& camera = ctx.getSceneManager().getCamera();
+    const Vector3 cameraPosition = camera.getPosition(/*freecam=*/true);
+    const float lightCutoff = NumosSettings::resolved().aerialPerspectiveLocalLightCutoff;
+    numos_gobo_slots::ViewPlanes viewPlanes;
+    {
+      const Vector2 corners[4] = { { -1.0f, -1.0f }, { 1.0f, -1.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } };
+      float rays[4][3];
+      for (int i = 0; i < 4; ++i) {
+        const Vector4d view = camera.getProjectionToView(/*freecam=*/true) * Vector4d(corners[i].x, corners[i].y, 1.0, 1.0);
+        const Vector4d world = camera.getViewToWorld(/*freecam=*/true) * Vector4d(view.x, view.y, view.z, 0.0);
+        const Vector3 ray = normalize(Vector3(float(world.x), float(world.y), float(world.z)));
+        rays[i][0] = ray.x;
+        rays[i][1] = ray.y;
+        rays[i][2] = ray.z;
+      }
+      viewPlanes = numos_gobo_slots::ViewPlanes::fromCorners(rays);
+    }
     const std::vector<RtLight*>& sceneLights = ctx.getSceneManager().getLightManager().getLinearizedLights();
-    for (uint32_t lightIndex = 0; lightIndex < sceneLights.size(); ++lightIndex) {
-      const RtLight* light = sceneLights[lightIndex];
+    for (const RtLight* light : sceneLights) {
       if (light == nullptr || std::find(std::begin(m_impl->lights), std::end(m_impl->lights), light) != std::end(m_impl->lights)) {
         continue;  // NUMOS's own lights (the lightning sphere) are not local lights of the scene
       }
@@ -530,39 +625,75 @@ namespace dxvk {
         l.coneSoftness = shaping->getConeSoftness();
         l.focusExponent = shaping->getFocusExponent();
       }
-      if (l.shaped && light->getType() == RtLightType::Sphere && light->isGoboRendered()) {
-        // Ranked by the light's intensity at the camera: a bright gobo light nearby shows its shafts the most.
-        const Vector3 toCamera = cameraPosition - toRemix(l.position);
-        const float radianceLuminance = 0.2126f * l.radiance.x + 0.7152f * l.radiance.y + 0.0722f * l.radiance.z;
-        const float importance = radianceLuminance * l.radius * l.radius / std::max(dot(toCamera, toCamera), 1e-4f);
-        shapingCandidates.push_back({ importance, m_impl->localLights.size(), lightIndex });
+      // The light buffer is sorted by light type and leaves out lights that are off, so a light's place in it is
+      // its own buffer index, not its place in this list. A light that is off has no index and no glow.
+      const RtLightGobo* gobo = light->getGobo();
+      if (gobo != nullptr && l.shaped && light->getType() == RtLightType::Sphere && light->getBufferIdx() != kNewLightIdx
+          && LightManager::enableGobos()) {
+        // Only lights whose glow reaches the view count. The reach is a little wider than NUMOS's own test.
+        const Vector3 fromCamera = toRemix(l.position) - cameraPosition;
+        const float relative[3] = { fromCamera.x, fromCamera.y, fromCamera.z };
+        const float peakRadiance = std::max({ l.radiance.x, l.radiance.y, l.radiance.z });
+        const float reach = 1.05f * numos_gobo_slots::influenceRadius(peakRadiance, l.radius, lightCutoff);
+        if (peakRadiance > 0.0f && viewPlanes.touches(relative, reach)) {
+          // Ranked by the light's intensity at the camera: a bright gobo light nearby shows its shafts the most.
+          const float radianceLuminance = 0.2126f * l.radiance.x + 0.7152f * l.radiance.y + 0.0722f * l.radiance.z;
+          const float importance = radianceLuminance * l.radius * l.radius / std::max(dot(fromCamera, fromCamera), 1e-4f);
+          const XXH64_hash_t texture = gobo->texture.isValid() ? gobo->texture.getImageHash() : gobo->textureHash;
+          shapingCandidates.push_back({ m_impl->localLights.size(), light->getBufferIdx(), { light->getStableIdentity(), texture } });
+          slotCandidates.push_back({ light->getStableIdentity(), importance, light->isGoboRendered() });
+        }
       }
       m_impl->localLights.push_back(l);
     }
 
     // The haze's light shaping atlas (only while the v3 haze replaces the volumetrics): the most important gobo
-    // lights get a layer each, the rest light the haze without their gobo.
-    if (!hazeReplacesVolumetrics() || shapingCandidates.empty()) {
+    // lights get a layer each, the rest light the haze without their pattern, dimmed by its average color.
+    if (!hazeReplacesVolumetrics()) {
+      m_impl->shapingSlots.clear();
       return;
     }
-    std::sort(shapingCandidates.begin(), shapingCandidates.end(),
-              [](const ShapingCandidate& a, const ShapingCandidate& b) { return a.importance > b.importance; });
-    const size_t layerCount = std::min<size_t>(shapingCandidates.size(), HAZE_SHAPING_ATLAS_LAYERS);
-    for (size_t layer = 0; layer < layerCount; ++layer) {
-      numos::LocalLight& l = m_impl->localLights[shapingCandidates[layer].localLight];
+    const uint32_t frame = ctx.getDevice()->getCurrentFrameId();
+    m_impl->collectGoboAverages(frame);
+    const std::vector<numos_gobo_slots::Assignment> assignments = m_impl->shapingSlots.update(slotCandidates);
+    m_impl->shapingLayerCount = m_impl->shapingSlots.layerCount();
+    m_impl->shapingLayerLights.assign(m_impl->shapingLayerCount, Impl::GoboLight { kInvalidLightIdentity, kEmptyHash });
+    // The averages are only needed once lights go without a layer, so they are measured shortly before that.
+    m_impl->measureGobos = shapingCandidates.size() > HAZE_SHAPING_ATLAS_LAYERS / 2;
+    if (shapingCandidates.size() > HAZE_SHAPING_ATLAS_LAYERS) {
+      ONCE(Logger::info(str::format("[NUMOS] ", shapingCandidates.size(), " lights with a gobo reach the view, and the haze can "
+                                    "draw the pattern of ", HAZE_SHAPING_ATLAS_LAYERS, ". The others only get its average brightness.")));
+    }
+    for (size_t i = 0; i < shapingCandidates.size(); ++i) {
+      const int32_t layer = assignments[i].layer;
+      numos::LocalLight& l = m_impl->localLights[shapingCandidates[i].localLight];
+      if (layer < 0) {
+        // A gobo that is not loaded is missing on the surfaces too, so its light stays as it is.
+        if (slotCandidates[i].ready) {
+          const Vector3 average = m_impl->goboAverage(shapingCandidates[i].gobo);
+          l.radiance = numos::Vector3(l.radiance.x * average.x, l.radiance.y * average.y, l.radiance.z * average.z);
+        }
+        continue;
+      }
       const Vector3 axis = normalize(toRemix(l.shapingDirection));
       // Any direction perpendicular to the axis: the bake and NUMOS's lookup share it.
       const Vector3 helper = std::abs(axis.y) < 0.9f ? Vector3(0.0f, 1.0f, 0.0f) : Vector3(1.0f, 0.0f, 0.0f);
       const Vector3 tangent = normalize(cross(axis, helper));
       // The layer's edge is the cone, with the clamp NUMOS applies (hazeLightShaping in lib/haze_v3_lights.slangh).
       const float c = std::clamp(l.cosConeAngle, 1e-3f, 0.9999f);
+      l.shapingLayer = layer;
+      l.shapingTangent = toNumos(tangent);
+      if (!assignments[i].bake) {
+        ONCE(Logger::info("[NUMOS] A light's gobo was missing for a frame. The haze keeps its last pattern for a moment."));
+        continue;
+      }
       HazeShapingBakeJob job = {};
       job.tangent = tangent;
       job.tanHalfAngle = std::sqrt(1.0f - c * c) / c;
-      job.lightIndex = shapingCandidates[layer].lightIndex;
-      l.shapingLayer = static_cast<int32_t>(layer);
-      l.shapingTangent = toNumos(tangent);
+      job.lightIndex = shapingCandidates[i].lightIndex;
+      job.layer = static_cast<uint32_t>(layer);
       m_impl->shapingJobs.push_back(job);
+      m_impl->shapingLayerLights[layer] = shapingCandidates[i].gobo;
     }
   }
 
@@ -594,7 +725,34 @@ namespace dxvk {
     ctx.bindShader(VK_SHADER_STAGE_COMPUTE_BIT, HazeShapingBakeShader::getShader());
     ctx.dispatch(HAZE_SHAPING_ATLAS_SIZE / 8, HAZE_SHAPING_ATLAS_SIZE / 8, jobCount);
     // The haze reads the atlas at the mip of its footprint.
-    ctx.generateMipmaps(m_impl->shapingAtlas.view, VK_FILTER_LINEAR);
+    ctx.generateMipmaps(m_impl->shapingAtlasSteps[(m_impl->shapingLayerCount - 1) / Impl::kShapingLayerStep], VK_FILTER_LINEAR);
+
+    // The last mip is each gobo's average color (Impl::collectGoboAverages).
+    if (m_impl->measureGobos) {
+      for (Impl::GoboReadback& readback : m_impl->goboReadbacks) {
+        if (!readback.layers.empty()) {
+          continue;
+        }
+        if (readback.buffer == nullptr) {
+          DxvkBufferCreateInfo info;
+          info.size = HAZE_SHAPING_ATLAS_LAYERS * 4 * sizeof(uint16_t);
+          info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+          info.stages = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT;
+          info.access = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+          readback.buffer = ctx.getDevice()->createBuffer(info,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+            DxvkMemoryStats::Category::RTXBuffer, "NUMOS gobo average readback");
+        }
+        VkImageSubresourceLayers lastMip = {};
+        lastMip.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        lastMip.mipLevel = m_impl->shapingAtlas.image->info().mipLevels - 1;
+        lastMip.baseArrayLayer = 0;
+        lastMip.layerCount = m_impl->shapingLayerCount;
+        ctx.copyImageToBuffer(readback.buffer, 0, 0, 0, m_impl->shapingAtlas.image, lastMip, VkOffset3D { 0, 0, 0 }, VkExtent3D { 1, 1, 1 });
+        readback.layers = m_impl->shapingLayerLights;
+        break;
+      }
+    }
   }
 
   Vector4 RtxNumos::layerFog() {
@@ -857,7 +1015,7 @@ namespace dxvk {
     gatherLocalLights(ctx);
     in.localLights = m_impl->localLights.data();
     in.localLightCount = uint32_t(m_impl->localLights.size());
-    if (!m_impl->shapingJobs.empty()) {
+    if (m_impl->shapingLayerCount > 0) {
       if (m_impl->shapingAtlas.image == nullptr) {
         constexpr uint32_t kMips = 8;  // 128 down to 1
         static_assert((1u << (kMips - 1)) == HAZE_SHAPING_ATLAS_SIZE, "the atlas's mip chain does not end at 1x1");
@@ -875,9 +1033,14 @@ namespace dxvk {
         top.minLayer = 0;
         top.numLayers = HAZE_SHAPING_ATLAS_LAYERS;
         m_impl->shapingAtlasTop = ctx.getDevice()->createImageView(m_impl->shapingAtlas.image, top);
+        DxvkImageViewCreateInfo step = m_impl->shapingAtlas.view->info();
+        for (uint32_t i = 0; i < std::size(m_impl->shapingAtlasSteps); ++i) {
+          step.numLayers = (i + 1) * Impl::kShapingLayerStep;
+          m_impl->shapingAtlasSteps[i] = ctx.getDevice()->createImageView(m_impl->shapingAtlas.image, step);
+        }
       }
       in.lightShapingAtlas = m_impl->gpu.setExternalView(kShapingAtlasView, m_impl->shapingAtlas.view);
-      in.lightShapingLayers = uint32_t(m_impl->shapingJobs.size());
+      in.lightShapingLayers = m_impl->shapingLayerCount;
       in.lightShapingSize = HAZE_SHAPING_ATLAS_SIZE;
     }
     in.hostSkyOverride = scene.getLightManager().getDomeLightArgs().active;

@@ -510,6 +510,7 @@ dxvk_src = files([
   'rtx_render/rtx_software_omm.h',
   'rtx_render/rtx_numos_features.h',
   'rtx_render/rtx_numos_game_fog.h',
+  'rtx_render/rtx_numos_gobo_slots.h',
   'rtx_render/rtx_numos_sun.h',
   'rtx_render/rtx_numos_gpu.cpp',
   'rtx_render/rtx_numos_gpu.h',

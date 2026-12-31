@@ -275,6 +275,10 @@ exe = executable('test_numos_game_fog',  files('test_numos_game_fog.cpp'), win_s
 test('test_numos_game_fog', exe, env: test_env)
 tests += exe
 
+exe = executable('test_numos_gobo_slots',  files('test_numos_gobo_slots.cpp'), win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_numos_gobo_slots', exe, env: test_env)
+tests += exe
+
 exe = executable('test_game_sky_light',  files('test_game_sky_light.cpp'),
   include_directories : test_include_path, dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_game_sky_light', exe, env: test_env)

@@ -90,5 +90,5 @@ void main(uint3 threadId : SV_DispatchThreadID)
     }
   }
 
-  HazeShapingAtlas[threadId] = vec4(color, 1.0f);
+  HazeShapingAtlas[uint3(threadId.xy, job.layer)] = vec4(color, 1.0f);
 }

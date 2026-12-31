@@ -68,7 +68,8 @@ A light without any Gobo lines has no gobo attached. Its texture was not found o
 
 The limits in the reference apply. In addition:
 
-- The NUMOS "Light Glow in Haze" effect evaluates the cone itself and ignores the gobo, so the haze glow shows the full unmasked cone.
+- The Legacy haze's light glow evaluates the cone itself and ignores the gobo, so it shows the full unmasked cone.
+- The V3 haze draws the gobos of up to 32 lights at a time. Only lights whose glow reaches the view count, the brightest at the camera first. The others light the haze with their whole cone at the gobo's average brightness, and the log says so once. Surfaces have no such limit.
 - The pattern lives in the lighting signal, so denoisers cannot tell it from noise. NRD in particular may soften sharp edges, more so in motion.
 
 ### Roadmap
