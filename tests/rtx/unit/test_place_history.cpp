@@ -374,6 +374,33 @@ namespace {
     require(!translator::standsStill(place, turned, minPos, maxPos), "A door that opens counted as still.");
   }
 
+  void testStartedToMove() {
+    using namespace dxvk;
+    const uint32_t rest = 10;
+    const float reach = 15.f;
+    // A pistol, 20 units long.
+    const Vector3 minPos(-10.f, -1.f, -3.f);
+    const Vector3 maxPos(10.f, 1.f, 3.f);
+    Matrix4 hand;
+    hand[3] = Vector4(-70000.f, 20000.f, 8000.f, 1.f);
+    Matrix4 step = hand;
+    step[3] = Vector4(-70009.f, 20003.f, 8004.f, 1.f);
+    require(translator::startedToMove(hand, step, minPos, maxPos, reach, 200, 1, rest), "A pistol was left behind by its owner.");
+    require(!translator::startedToMove(hand, step, minPos, maxPos, reach, 200, 2, rest),
+            "An object left out for two frames was taken for the new one.");
+    require(!translator::startedToMove(hand, step, minPos, maxPos, reach, 11, 1, rest),
+            "A copy that has just started to take turns was taken for its neighbour.");
+    Matrix4 other = hand;
+    other[3] = Vector4(-70000.f, 20040.f, 8000.f, 1.f);
+    require(!translator::startedToMove(hand, other, minPos, maxPos, reach, 200, 1, rest), "Another person's pistol was taken for it.");
+    Matrix4 scaled = hand;
+    scaled[0] = Vector4(0.1f, 0.f, 0.f, 0.f);
+    scaled[1] = Vector4(0.f, 0.1f, 0.f, 0.f);
+    scaled[2] = Vector4(0.f, 0.f, 0.1f, 0.f);
+    require(translator::startedToMove(scaled, step, minPos, maxPos, reach, 200, 1, rest), "The trigger was left behind by the pistol.");
+    require(!translator::startedToMove(scaled, step, minPos, maxPos, 0.f, 200, 1, rest), "The size of the object in the world was not used.");
+  }
+
   void testViewEye() {
     using namespace dxvk;
     const float c = std::cos(0.7f);
@@ -401,6 +428,7 @@ int main() {
     testBatchPlaces();
     testContinuedPlace();
     testStandsStill();
+    testStartedToMove();
     testViewEye();
   } catch (const std::exception& e) {
     std::cerr << e.what() << std::endl;

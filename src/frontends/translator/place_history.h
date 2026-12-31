@@ -152,5 +152,20 @@ namespace dxvk {
       return true;
     }
 
+    // Whether an object that was not drawn is the new one that draws its mesh: it stood still and starts to move now.
+    // An object that the game draws only every few frames is never drawn in twice restFrames frames in a row and then left
+    // out, so a neighbour that comes into view next to it is not taken for it.
+    // The object moved by up to its own size or by up to reach, since a weapon's trigger moves as far as the whole weapon.
+    // framesInRow counts the frames up to the last one in which the object was drawn, framesUnseen those since then.
+    inline bool startedToMove(const Matrix4& last, const Matrix4& now, const Vector3& minPos, const Vector3& maxPos,
+                              const float reach, const uint32_t framesInRow, const uint32_t framesUnseen, const uint32_t restFrames) {
+      if (framesUnseen != 1 || framesInRow < 2 * restFrames) {
+        return false;
+      }
+      const Vector4 centre((minPos + maxPos) * 0.5f, 1.f);
+      const Vector3 size = (last * Vector4(maxPos - minPos, 0.f)).xyz();
+      return length((now * centre).xyz() - (last * centre).xyz()) <= std::max(length(size), reach);
+    }
+
   } // namespace translator
 } // namespace dxvk
