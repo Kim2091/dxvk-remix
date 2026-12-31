@@ -31,6 +31,11 @@ Entry format:
 
 ## 2026-12-30
 
+### No clouds under the horizon after a walk downhill
+The ground level of the NUMOS sky follows the camera slowly, so a walk down a steep slope could leave the eye below it for a minute or more. The cloud deck then went on under the horizon as dark blots. Clouds now stop at the ground for an eye below the ground level too.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ### What a person carries leaves no copy behind
 With `rtx.antiCulling.object.framesToKeepStillObjects`, hair, a weapon or a wrist computer hung in the air for up to that many frames when their owner started to walk. They start faster than a still object is followed, so they became new objects and the old ones were kept. An object that was drawn in every frame now ends when its mesh appears anew right next to it. A wrapper that draws still objects in turns has to draw what people and creatures carry in every frame.
 - Options: none.
