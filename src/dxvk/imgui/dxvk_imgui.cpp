@@ -292,6 +292,7 @@ namespace dxvk {
     {"highlighthostiletextures", "Lens Highlight Texture (optional)", &RtxOptions::highlightHostileTexturesObject()},
     {"heatsourcetextures", "Heat Source Texture (optional)", &RtxOptions::heatSourceTexturesObject()},
     {"viewerlittextures", "Lit From the Viewer's Side (optional)", &RtxOptions::viewerLitTexturesObject()},
+    {"sludgetextures", "Sludge on Water (optional)", &RtxOptions::sludgeTexturesObject()},
     {"beamtextures", "Beam Texture (optional)", &RtxOptions::beamTexturesObject()},
     {"lightconvertertextures", "Add Light to Textures (optional)", &RtxOptions::lightConverterObject()},
     {"decaltextures", "Decal Texture (optional)", &RtxOptions::decalTexturesObject()},
@@ -6011,6 +6012,11 @@ namespace dxvk {
         }
         ImGui::EndDisabled();
       }
+      ImGui::BeginDisabled(RtxOptions::TextureManager::fixedBudgetEnable());
+      if (RemixGui::Checkbox("Limit Texture Budget by Graphics Card Memory", &RtxOptions::TextureManager::limitBudgetByGpuMemoryObject())) {
+        ctx->getCommonObjects()->getSceneManager().requestVramCompaction();
+      }
+      ImGui::EndDisabled();
       if (RemixGui::Checkbox("Force Fixed Texture Budget", &RtxOptions::TextureManager::fixedBudgetEnableObject())) {
         // budgeting technique changed => ask DXVK to return unused VRAM chunks to OS to better represent consumption
         ctx->getCommonObjects()->getSceneManager().requestVramCompaction();
@@ -6021,6 +6027,9 @@ namespace dxvk {
       if (RemixGui::CollapsingHeader("Advanced##texstream", collapsingHeaderClosedFlags)) {
         ImGui::Indent();
         ImGui::Text("Streamed Texture VRAM usage: %.1f GB", float(g_streamedTextures_usedBytes) / 1024.F / 1024.F / 1024.F);
+        RemixGui::Checkbox("Stream Textures by Size on Screen", &RtxOptions::TextureManager::streamBySizeOnScreenObject());
+        RemixGui::DragInt("Largest Texture Size (0 = no limit)", &RtxOptions::TextureManager::maxResolutionObject(),
+                          64.f, 0, 1 << 16);
         ImGui::Dummy({ 0, 2 });
         RemixGui::Separator();
         ImGui::Dummy({ 0, 2 });
@@ -6161,6 +6170,12 @@ namespace dxvk {
       RemixGui::DragFloat("Caustic Strength", &RtxOptions::Underwater::causticStrengthObject(), 0.01f, 0.0f, 10.0f);
       RemixGui::DragFloat("Caustic Speed", &RtxOptions::Underwater::causticSpeedObject(), 0.01f, 0.0f, 10.0f);
       RemixGui::DragFloat3("Murk Absorption R,G,B per metre", &RtxOptions::Underwater::murkAbsorptionObject(), 0.02f, 0.0f, 10.0f, "%.3f", sliderFlags);
+      ImGui::Unindent();
+    }
+
+    if (RemixGui::CollapsingHeader("Water Simulation [Experimental]", collapsingHeaderClosedFlags)) {
+      ImGui::Indent();
+      common->metaWaterSim().showImguiSettings();
       ImGui::Unindent();
     }
 

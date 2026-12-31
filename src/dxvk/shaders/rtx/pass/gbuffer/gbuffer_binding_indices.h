@@ -132,6 +132,13 @@
 // The per-pixel lens features (lens.h), written while RaytraceArgs.lensFeatureMask is nonzero.
 #define GBUFFER_BINDING_LENS_FEATURES_OUTPUT                                    158
 
+// The simulated water surface (rtx.waterSim), for the kernels of gbuffer_water.comp.slang only.
+#define GBUFFER_BINDING_WATER_SIM_CONSTANTS                                     159
+#define GBUFFER_BINDING_WATER_SIM_HEIGHT                                        160
+#define GBUFFER_BINDING_WATER_SIM_WAVES_0                                       161
+#define GBUFFER_BINDING_WATER_SIM_WAVES_1                                       162
+#define GBUFFER_BINDING_WATER_SIM_RINGS                                         163
+
 
 #define GBUFFER_MIN_BINDING                         GBUFFER_BINDING_LINEAR_WRAP_SAMPLER
 

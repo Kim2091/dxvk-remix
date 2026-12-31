@@ -345,6 +345,11 @@ namespace dxvk {
                     args.environment = "RTX_DLFG_LITE_PRESET",
                     args.flags = RtxOptionFlags::UserSetting,
                     args.onChangeCallback = &onPresetChanged);
+    RTX_OPTION("rtx.dlfg", bool, useFirstHitMotionAndDepth, false,
+               "Gives DLSS and FSR frame generation the motion vector and depth of the first hit for pixels resolved by primary surface replacement (PSR), such as glass, mirrors and water.\n"
+               "Frame generation takes one vector and depth per pixel, and the PSR resolve leaves those of the last hit it reaches. For glass that is what is seen through the glass, or its reflection.\n"
+               "With this option the pixel keeps the motion and depth of the glass instead. The denoiser, the upscalers, ray reconstruction and the other passes keep the PSR values.\n"
+               "Content that moves on its own behind glass or in a reflection is then not interpolated with its own motion.");
     RTX_OPTION("rtx.dlfg", bool, enablePresentMetering, true, "Use hardware present metering for DLSS 4.0 frame generation instead of CPU pacing.");
 
   private:

@@ -634,6 +634,11 @@ exe = executable('test_out_of_view_rules',  files('test_out_of_view_rules.cpp'),
 test('test_out_of_view_rules', exe, env: test_env)
 tests += exe
 
+# rtx.texturemanager.streamBySizeOnScreen: which mips keep their place in a short budget (self-contained, no runtime link).
+exe = executable('test_texture_streaming',  files('test_texture_streaming.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_texture_streaming', exe, env: test_env)
+tests += exe
+
 # Each reader of the changed API assets sees every change once (self-contained, no runtime link).
 exe = executable('test_changed_assets',  files('test_changed_assets.cpp'),  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_changed_assets', exe, env: test_env)
@@ -784,6 +789,16 @@ tests += exe
 exe = executable('test_render_origin', files('test_render_origin.cpp', '../../../src/dxvk/rtx_render/rtx_render_origin.cpp'),
   dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
 test('test_render_origin', exe, env: test_env)
+tests += exe
+
+exe = executable('test_camera_reprojection', files('test_camera_reprojection.cpp'), dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_camera_reprojection', exe, env: test_env)
+tests += exe
+
+# The water simulation's grid and clock (self-contained, no runtime link).
+exe = executable('test_water_sim_grid', files('test_water_sim_grid.cpp', '../../../src/dxvk/rtx_render/rtx_render_origin.cpp'),
+  dependencies : test_unit_deps, win_subsystem : 'console', override_options: ['cpp_std='+dxvk_cpp_std])
+test('test_water_sim_grid', exe, env: test_env)
 tests += exe
 
 alias_target('unit_tests', tests)

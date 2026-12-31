@@ -407,6 +407,25 @@ vec4 quaternionMultiply(vec4 q1, vec4 q2, bool signBitIsParity = false)
   }
 }
 
+#ifdef WATER_SIM_SAMPLE
+// Returns the length that genTangSpace divides the raw tangents by, in world units per texture coordinate unit.
+// Returns 0 when the texture coordinates are degenerate.
+float calcRawTangentScale(vec2 uvs[3], vec3 pos[3])
+{
+  const vec2 duv02 = uvs[0] - uvs[2], duv12 = uvs[1] - uvs[2];
+  const vec3 dp02 = pos[0] - pos[2], dp12 = pos[1] - pos[2];
+  const float determinant = duv02[0] * duv12[1] - duv02[1] * duv12[0];
+  if (abs(determinant) < 1e-8f)
+  {
+    return 0.0f;
+  }
+
+  const vec3 rawTangent = duv12[1] * dp02 - duv02[1] * dp12;
+  const vec3 rawBitangent = duv02[0] * dp12 - duv12[0] * dp02;
+  return sqrt(max(dot(rawTangent, rawTangent), dot(rawBitangent, rawBitangent))) / abs(determinant);
+}
+#endif
+
 // Tangent Space calculation from PBRT
 // Calculates a tangent and bitangent vector in the direction of the U and V coordinates of a triangle orthonormal to a
 // specified normal (this may be a triangle normal or an interpolated normal depending on the use case).

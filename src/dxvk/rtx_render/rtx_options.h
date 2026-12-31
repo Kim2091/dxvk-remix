@@ -257,6 +257,11 @@ namespace dxvk {
                   "Other surfaces are warm when emissive and otherwise at ambient temperature with a small sun term.");
     RTX_OPTION("rtx", fast_unordered_set, viewerLitTextures, {},
                   "Textures on draw calls that get rtx.hostCalibration.viewerLight, usually people: skin, hair and clothes.");
+    RTX_OPTION("rtx", fast_unordered_set, sludgeTextures, {},
+                  "Textures of a layer that floats on water, such as sludge, duckweed or scum. It is solid until the water simulation clears it "
+                  "into open water around a disturbance (rtx.waterSim.sludge.enable).\n"
+                  "Needs geometry beneath the layer. Without it, the holes show empty space.\n"
+                  "Has no effect on surfaces with a texture cutout.");
     RTX_OPTION("rtx", float, hairCardMipBias, -32.0f,
                "The mip level bias applied to textures on materials tagged as hair cards. Large negative values preserve thin strand detail at a distance.");
     RTX_OPTION("rtx", float, hairCardRoughnessScale, 1.0f,
@@ -817,8 +822,8 @@ namespace dxvk {
     RTX_OPTION_ARGS("rtx", float, resolutionScale, 0.75f, "",
                     args.flags = RtxOptionFlags::UserSetting);
     RTX_OPTION("rtx", bool, forceCameraJitter, false, "Force enables camera jitter frame to frame.");
-    RTX_OPTION("rtx", bool, forceStaticSceneMotionVectors, false, "Forces primary screen-space motion vectors to assume the scene geometry is static, ignoring per-object/skinned (virtual) motion. Camera motion is still fully accounted for."
-               "This reprojects the current pixel directly into the previous frame instead of reprojecting the absolute world-space hit position. This is mainly for testing purposes to detect issues due to world space position reprojection errors vs using translated world space which would be the solution.");
+    RTX_OPTION("rtx", bool, forceStaticSceneMotionVectors, false, "Forces primary screen-space motion vectors to assume the scene geometry is static, ignoring per-object/skinned (virtual) motion. Camera motion is still fully accounted for. "
+               "This reprojects the current pixel from its NDC and depth with the camera matrices alone, where the normal path reprojects the camera-relative hit position together with its surface motion. This is mainly for testing purposes, to compare the two reprojections; a difference between them does not by itself identify its cause.");
     RTX_OPTION("rtx", uint32_t, cameraJitterSequenceLength, 64, "Sets a camera jitter sequence length [number of frames]. It will loop around once the length is reached.");
     RTX_OPTION("rtx", bool, enableDirectLighting, true, "Enables direct lighting (lighting directly from lights on to a surface) on surfaces when set to true, otherwise disables it.");
     RTX_OPTION("rtx", bool, enableSecondaryBounces, true, "Enables indirect lighting (lighting from diffuse/specular bounces to one or more other surfaces) on surfaces when set to true, otherwise disables it.");
@@ -1963,11 +1968,30 @@ namespace dxvk {
                  "this budget, then those textures will be loaded at lower quality.  Important note, it's impossible to perfectly "
                  "match the budget while maintaining reasonable quality levels, so use this as more of a guideline.  If the "
                  "replacements assets are simply too large for the target GPUs available vid mem, we may end up going overbudget "
-                 "regularly.  Defaults to 50% of the available VRAM.");
+                 "regularly.  Defaults to 50% of the available VRAM; "
+                 "rtx.texturemanager.limitBudgetByGpuMemory caps it.");
+      RTX_OPTION("rtx.texturemanager", bool, limitBudgetByGpuMemory, false,
+                 "Limits the texture budget by the GPU's memory size: 512 MiB up to 6 GiB, 1 GiB up to 8 GiB, 2 GiB up to 10 GiB, "
+                 "3 GiB up to 12 GiB, 4 GiB up to 16 GiB, 6 GiB up to 24 GiB, a quarter of the memory above.\n"
+                 "The available VRAM counts neither the memory other applications take later nor the geometry a new scene loads, "
+                 "so a percentage of it can fill a smaller GPU.\n"
+                 "Not used with rtx.texturemanager.fixedBudgetEnable.");
+      RTX_OPTION("rtx.texturemanager", bool, streamBySizeOnScreen, false,
+                 "Decides which replacement textures keep their detail by how many pixels show each mip level, how much memory the level "
+                 "takes and how long ago it was last seen. When the textures do not fit the budget, all of them lose a little detail "
+                 "where it is seen least, and they settle there.\n"
+                 "When off, textures are ranked by the detail they were sampled at and by their age, and the ones that do not fit "
+                 "keep only their smallest mip levels.\n"
+                 "While on, rtx.vramBudget.idleMipFrames has no effect. The memory limits and rtx.memory.keepOutOfView work as before.");
       RTX_OPTION("rtx.texturemanager", bool, fixedBudgetEnable, false, "If true, rtx.texturemanager.fixedBudgetMiB is used instead of rtx.texturemanager.budgetPercentageOfAvailableVram.");
       RTX_OPTION_ARGS("rtx.texturemanager", int, fixedBudgetMiB, 2048, "Fixed-size VRAM budget for replacement textures. In mebibytes. To use, set rtx.texturemanager.fixedBudgetEnable to True.",
                       args.minValue = 256,
                       args.maxValue = 1024 * 32);
+      RTX_OPTION_ARGS("rtx.texturemanager", int, maxResolution, 0,
+                      "Largest mip of a streamed replacement texture kept in VRAM, in texels (2048 drops the 4096 mip "
+                      "of 4K textures). 0 = no limit. With rtx.lowMemoryGpu and rtx.texturemanager.streamBySizeOnScreen, 0 means 2048.",
+                      args.minValue = 0,
+                      args.maxValue = 1 << 16);
       RTX_OPTION_ENV("rtx.texturemanager", bool, samplerFeedbackEnable, true, "DXVK_TEXTURES_SAMPLER_FEEDBACK_ENABLE",
                  "Enable texture sampler feedback. If true, a texture prioritization logic considers the amount of mip-levels that was sampled by a GPU while rendering a scene."
                  "(For example, if a texture is in the distance, it will have a lower priority compared to a texture rendered just in front of the camera).");

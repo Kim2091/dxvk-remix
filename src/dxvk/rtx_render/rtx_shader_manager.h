@@ -21,7 +21,9 @@
 */
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <unordered_map>
 #include <vector>
 #include <windows.h>
 
@@ -281,23 +283,24 @@ namespace dxvk {
         info.m_interfaceOutputs = T::getInterfaceOutputSlots();
 
         Rc<DxvkShader> shader = createShader(info);
-        info.m_shader.push_back(shader);
 
         // A thread that lost the race to create this shader returns the winner's object. Pipelines are keyed on the
         // shader objects, so a second object would never match the pipelines registered for the first.
-        m_shaderMapLock.lock();
+        std::lock_guard lock(m_shaderMapLock);
         pShaderPair = m_shaderMap.find(shaderName);
         if (pShaderPair == m_shaderMap.end()) {
+          shader = findOrRegisterShader(shader, info);
+          info.m_shader.push_back(shader);
           m_shaderMap[shaderName] = info;
         } else {
           shader = pShaderPair->second.m_shader.back();
         }
 
-        m_shaderMapLock.unlock();
         return shader;
       } else {
+        Rc<DxvkShader> shader = pShaderPair->second.m_shader.back();
         m_shaderMapLock.unlock();
-        return pShaderPair->second.m_shader.back();
+        return shader;
       }
     }
 
@@ -333,9 +336,63 @@ namespace dxvk {
       uint32_t m_interfaceOutputs;
     };
 
+    // A shader that variants with the same SPIR-V share, and the layout they must have in common.
+    struct SharedShader {
+      Rc<DxvkShader> m_shader;
+      std::vector<dxvk::DxvkResourceSlot> m_slots;
+      uint32_t m_pushBufferSize;
+      bool m_requiresExtraLayout;
+      bool m_compilesInBackground;
+      uint32_t m_interfaceInputs;
+      uint32_t m_interfaceOutputs;
+    };
+
     ShaderManager();
     ~ShaderManager();
 
+    // Must be called with m_shaderMapLock held.
+    // Returns the shared shader with the given key and the same layout as info.
+    // Returns nullptr when there is none.
+    Rc<DxvkShader> findSharedShader(const DxvkShaderKey& key, const ShaderInfo& info) const {
+      const auto sameSlot = [](const dxvk::DxvkResourceSlot& a, const dxvk::DxvkResourceSlot& b) {
+        return a.slot == b.slot && a.type == b.type && a.view == b.view && a.access == b.access && a.count == b.count && a.flags == b.flags;
+      };
+
+      const auto [first, last] = m_sharedShaders.equal_range(key.hash());
+      for (auto it = first; it != last; ++it) {
+        const SharedShader& shared = it->second;
+        if (shared.m_shader->getShaderKey().eq(key) &&
+            shared.m_pushBufferSize == info.m_pushBufferSize &&
+            shared.m_requiresExtraLayout == info.m_requiresExtraLayout &&
+            shared.m_compilesInBackground == info.m_compilesInBackground &&
+            shared.m_interfaceInputs == info.m_interfaceInputs &&
+            shared.m_interfaceOutputs == info.m_interfaceOutputs &&
+            std::equal(shared.m_slots.begin(), shared.m_slots.end(), info.m_slots.begin(), info.m_slots.end(), sameSlot)) {
+          return shared.m_shader;
+        }
+      }
+
+      return nullptr;
+    }
+
+    // Variants with identical SPIR-V and layout share one shader, so they all use its prewarmed pipeline. Logs and
+    // profilers show it by the name of the variant that was asked for first.
+    // Must be called with m_shaderMapLock held.
+    // Returns the shared shader that matches info.
+    // Returns shader, after registering it with the device, when there is none.
+    Rc<DxvkShader> findOrRegisterShader(const Rc<DxvkShader>& shader, const ShaderInfo& info) {
+      Rc<DxvkShader> sharedShader = findSharedShader(shader->getShaderKey(), info);
+      if (sharedShader != nullptr) {
+        return sharedShader;
+      }
+
+      m_device->registerShader(shader, true);
+      m_sharedShaders.emplace(shader->getShaderKey().hash(), SharedShader { shader, info.m_slots, info.m_pushBufferSize,
+        info.m_requiresExtraLayout, info.m_compilesInBackground, info.m_interfaceInputs, info.m_interfaceOutputs });
+      return shader;
+    }
+
+    // Returns a shader that is not registered with the device yet. See findOrRegisterShader.
     Rc<DxvkShader> createShader(const ShaderInfo& info) {
       DxvkShaderOptions options;
 
@@ -348,11 +405,10 @@ namespace dxvk {
         options, DxvkShaderConstData());
 
       shader->setDebugName(info.m_name);
-      shader->generateShaderKey();
+      shader->generateShaderKey(info.m_staticCode);
       if (info.m_compilesInBackground) {
         shader->markBackgroundCompile();
       }
-      m_device->registerShader(shader, true);
 
       return shader;
     }
@@ -404,6 +460,8 @@ namespace dxvk {
     std::vector<VkDescriptorSetLayout> m_extraLayouts;
 
     std::unordered_map<std::string, ShaderInfo> m_shaderMap;
+    // Maps shader key hashes to shared shaders. Access it only with m_shaderMapLock held.
+    std::unordered_multimap<size_t, SharedShader> m_sharedShaders;
     dxvk::mutex m_shaderMapLock;
 
     // See setTwinsEnabled. Read by the threads that prewarm pipelines too.

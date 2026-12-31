@@ -112,6 +112,10 @@
 #include <rtx_shaders/gbuffer_rayquery_psr_prepare_stochastic_alpha_wboit_slimpom_visibility.h>
 #include <rtx_shaders/gbuffer_rayquery_psr_prepare_stochastic_alpha_wboit_leanpom_visibility.h>
 #include <rtx_shaders/gbuffer_rayquery_debug_wboit_visibility.h>
+// The kernels that read the water simulation.
+#include <rtx_shaders/gbuffer_water.h>
+#include <rtx_shaders/gbuffer_water_slimpom.h>
+#include <rtx_shaders/gbuffer_psr_prepare_water.h>
 #include "rtx_scene_manager.h"
 #include "rtx_composite.h"
 #include "rtx/pass/instance_definitions.h"
@@ -150,6 +154,7 @@
 #include "rtx_sparse_rendering.h"
 #include "rtx_raster_first_hit.h"
 #include "rtx_pt_performance.h"
+#include "rtx_water_sim.h"
 
 namespace dxvk {
 
@@ -262,6 +267,26 @@ namespace dxvk {
         RW_TEXTURE2D(GBUFFER_BINDING_SECONDARY_LAYER_SURFACE_OUTPUT)
 
       END_PARAMETER()
+    };
+
+    // The kernels that read the water simulation (gbuffer_water.comp.slang and gbuffer_psr_prepare_water.comp.slang).
+    // Nothing waits for them: the normal kernels draw flat water until they are compiled.
+    class GbufferWaterShader : public GbufferRayGenShader {
+    public:
+      BACKGROUND_COMPILE()
+
+      static std::vector<dxvk::DxvkResourceSlot> getResourceSlots() {
+        std::vector<dxvk::DxvkResourceSlot> slots = GbufferRayGenShader::getResourceSlots();
+        const dxvk::DxvkResourceSlot waterSlots[] = {
+          CONSTANT_BUFFER(GBUFFER_BINDING_WATER_SIM_CONSTANTS)
+          SAMPLER2D(GBUFFER_BINDING_WATER_SIM_HEIGHT)
+          SAMPLER2D(GBUFFER_BINDING_WATER_SIM_WAVES_0)
+          SAMPLER2D(GBUFFER_BINDING_WATER_SIM_WAVES_1)
+          SAMPLER2D(GBUFFER_BINDING_WATER_SIM_RINGS)
+        };
+        slots.insert(slots.end(), std::begin(waterSlots), std::end(waterSlots));
+        return slots;
+      }
     };
 
     class GbufferClosestHitShader : public ManagedShader {
@@ -464,6 +489,17 @@ namespace dxvk {
 
     Rc<DxvkShader> getGbufferPSRPrepareComputeShader() {
       return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, GbufferRayGenShader, gbuffer_psr_prepare);
+    }
+
+    // The slimpom kernel serves every slim level.
+    Rc<DxvkShader> getGbufferWaterComputeShader(const GbufferSlimLevel level) {
+      return level == GbufferSlimLevel::Full
+        ? GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, GbufferWaterShader, gbuffer_water)
+        : GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, GbufferWaterShader, gbuffer_water_slimpom);
+    }
+
+    Rc<DxvkShader> getGbufferPSRPrepareWaterComputeShader() {
+      return GET_SHADER_VARIANT(VK_SHADER_STAGE_COMPUTE_BIT, GbufferWaterShader, gbuffer_psr_prepare_water);
     }
 
     Rc<DxvkShader> getGbufferTransmissionGuideComputeShader() {
@@ -750,17 +786,14 @@ namespace dxvk {
         return;
       }
 
-      const uint32_t featureVariants[] = {
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_NO_PSR,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_NO_PSR + 3u,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_PSR_INLINE,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_PSR_INLINE + 3u,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_PSR_PREPARE,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_PSR_PREPARE + 1u,
-        RTX_SHADER_VARIANT_MATRIX_GBUFFER_RAYQUERY_FEATURES_DEBUG,
-      };
+      // Every feature set a frame of this configuration can select, and no other.
+      const uint32_t reachableVariants = gbufferReachableRayQueryFeatureVariants(
+        RtxOptions::RaytracedRenderTarget::enable(), CompositePass::enableStochasticAlphaBlend());
 
-      for (const uint32_t featureVariant : featureVariants) {
+      for (uint32_t featureVariant = 0; featureVariant < kGbufferRayQueryFeatureVariantCount; featureVariant++) {
+        if ((reachableVariants & (1u << featureVariant)) == 0) {
+          continue;
+        }
         for (int32_t isPSRPass = 1; isPSRPass >= 0; isPSRPass--) {
           for (int32_t useNRC = nrcEnabled; useNRC >= 0; useNRC--) {
             getGbufferRayQueryComputeShader(getGbufferRayQueryVariantKey(featureVariant, isPSRPass, useNRC, wboitEnabled));
@@ -942,6 +975,11 @@ namespace dxvk {
       // The raster first hit kernels.
       prewarmGbufferVisibilityComputeShaders(false);
       prewarmGbufferVisibilityComputeShaders(true);
+      // The water simulation.
+      RtxWaterSim::prewarmShaders();
+      getGbufferWaterComputeShader(GbufferSlimLevel::Full);
+      getGbufferWaterComputeShader(GbufferSlimLevel::SlimPom);
+      getGbufferPSRPrepareWaterComputeShader();
     } else {
       // Note: The getters for these SER/OMM enabled flags also check if SER/OMMs are supported, so we do not need to check for that manually.
       const bool serEnabled = RtxOptions::isShaderExecutionReorderingInPathtracerGbufferEnabled();
@@ -982,6 +1020,12 @@ namespace dxvk {
         // The raster first hit kernels, which Auto can bind in any frame.
         if (PtPerformance::firstHitMayRaster() && wboitEnabled && !nrcEnabled) {
           prewarmGbufferVisibilityComputeShaders(CompositePass::enableStochasticAlphaBlend());
+        }
+        // The water simulation, only when it is on. Frames that need the Full water kernel request it themselves.
+        if (RtxWaterSim::isEnabled() && wboitEnabled && !nrcEnabled) {
+          RtxWaterSim::prewarmShaders();
+          getGbufferWaterComputeShader(GbufferSlimLevel::SlimPom);
+          getGbufferPSRPrepareWaterComputeShader();
         }
         break;
       case RaytraceMode::RayQueryRayGen:
@@ -1272,6 +1316,35 @@ namespace dxvk {
       Logger::info(str::format("[GBuffer] passSeeThroughLayers ", passViewModelLayers ? "active" : "inactive", " (frame ", frameId, ")"));
     }
 
+    // The water simulation has Primary Rays and PSR Prepare kernels of its own for the psr_prepare feature sets with WBOIT.
+    // They run as a pair, because Primary Rays hands the refraction offset to PSR Prepare. Until both are compiled, and in
+    // every other mode, the normal kernels draw flat water.
+    RtxWaterSim& waterSim = ctx->getCommonObjects()->metaWaterSim();
+    Rc<DxvkShader> waterPrimaryShader;
+    Rc<DxvkShader> waterPSRPrepareShader;
+    if (waterSim.isActive() && RtxOptions::renderPassGBufferRaytraceMode() == RaytraceMode::RayQuery &&
+        wboitEnabled && !nrcEnabled && usePSRPrepare && !RtxOptions::FrameFeatures::validate() &&
+        (rayQueryFeatureVariant == kGbufferRayQueryFeaturesPsrPrepare ||
+         rayQueryFeatureVariant == kGbufferRayQueryFeaturesPsrPrepareStochasticAlpha)) {
+      waterPrimaryShader = getGbufferWaterComputeShader(slimLevel);
+      waterPSRPrepareShader = getGbufferPSRPrepareWaterComputeShader();
+      // Both are asked, because asking queues the compile. Without a state cache they compile when they are bound.
+      const bool primaryReady = isVariantComputeShaderReady(*ctx, waterPrimaryShader);
+      const bool prepareReady = isVariantComputeShaderReady(*ctx, waterPSRPrepareShader);
+      if (ctx->getCommonObjects()->pipelineManager().hasStateCache() && !(primaryReady && prepareReady)) {
+        waterPrimaryShader = nullptr;
+        waterPSRPrepareShader = nullptr;
+      }
+    }
+    const bool useWaterSim = waterPrimaryShader != nullptr;
+    if (useWaterSim) {
+      waterSim.bindSurfaceResources(ctx, ctx->getSceneManager().getSludgeWaterMaterialIndex());
+    }
+    if (useWaterSim != m_loggedWaterSim) {
+      m_loggedWaterSim = useWaterSim;
+      Logger::info(str::format("[GBuffer] waterSim ", useWaterSim ? "active" : "inactive", " (frame ", frameId, ")"));
+    }
+
     GbufferPushConstants pushArgs = {};
     pushArgs.isTransmissionPSR = 0;
     pushArgs.usePSRPrepare = usePSRPrepare;
@@ -1318,7 +1391,7 @@ namespace dxvk {
         ctx->bindResourceBuffer(GBUFFER_BINDING_COMPACT_PSR_LIST, DxvkBufferSlice(m_compactPsrList));
         ctx->bindResourceBuffer(GBUFFER_BINDING_COMPACT_PSR_ARGS, DxvkBufferSlice(m_compactPsrArgs));
       }
-      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, getGbufferPSRPrepareSlimComputeShader(slimLevel));
+      ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, useWaterSim ? waterPSRPrepareShader : getGbufferPSRPrepareSlimComputeShader(slimLevel));
       ctx->dispatch(workgroups.width, workgroups.height, workgroups.depth);
 
       // Marks the transmission PSR payloads whose first surface keeps its own Ray Reconstruction guides. It needs the
@@ -1334,6 +1407,23 @@ namespace dxvk {
         }
       }
       stamp("GBufferPSRPrepare");
+    };
+
+    // Keeps the first hit's depth and motion for frame generation (rtx.dlfg.useFirstHitMotionAndDepth), before the PSR
+    // passes replace them with those of what the glass or mirror shows.
+    auto keepFirstHitForFrameGeneration = [&]() {
+      if (!rtOutput.m_firstHitDepth.isValid() || !rtOutput.m_firstHitScreenSpaceMotionVector.isValid()) {
+        return;
+      }
+
+      ScopedGpuProfileZone(ctx, "First Hit For Frame Generation");
+      const VkImageSubresourceLayers layers = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+      const VkOffset3D origin = { 0, 0, 0 };
+      ctx->copyImage(rtOutput.m_firstHitDepth.image, layers, origin,
+                     rtOutput.m_primaryDepth.image, layers, origin, rtOutput.m_primaryDepth.image->info().extent);
+      ctx->copyImage(rtOutput.m_firstHitScreenSpaceMotionVector.image, layers, origin,
+                     rtOutput.m_primaryScreenSpaceMotionVector.image, layers, origin,
+                     rtOutput.m_primaryScreenSpaceMotionVector.image->info().extent);
     };
 
     // Without unordered geometry the pass finds no decal or particle and writes nothing. The debug views still need it,
@@ -1372,9 +1462,9 @@ namespace dxvk {
         Rc<DxvkShader> validateShader = RtxOptions::FrameFeatures::validate()
           ? getGbufferRayQueryValidateComputeShader(rayQueryFeatureVariant, nrcEnabled, wboitEnabled) : nullptr;
         // Performance mode's raster first hit: the kernel that takes the first interaction from the visibility buffer, when the
-        // pass drew one this frame. While it compiles, the frame traces its first hit.
+        // pass drew one this frame. While it compiles, the frame traces its first hit. The water kernels always trace it.
         const RtxRasterFirstHit& rasterFirstHit = ctx->getCommonObjects()->metaRasterFirstHit();
-        Rc<DxvkShader> visibilityShader = validateShader == nullptr && rasterFirstHit.isActive() && wboitEnabled && !nrcEnabled
+        Rc<DxvkShader> visibilityShader = validateShader == nullptr && !useWaterSim && rasterFirstHit.isActive() && wboitEnabled && !nrcEnabled
           ? getGbufferRayQueryVisibilityComputeShader(rayQueryFeatureVariant, slimLevel) : nullptr;
         if (visibilityShader != nullptr && variantFallbackActive(*ctx) && !isVariantComputeShaderReady(*ctx, visibilityShader)) {
           visibilityShader = nullptr;
@@ -1382,6 +1472,8 @@ namespace dxvk {
         if (validateShader != nullptr) {
           noteFrameFeaturesValidateKernel(FrameFeaturesValidateKernel::GBuffer);
           ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, validateShader);
+        } else if (useWaterSim) {
+          ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, waterPrimaryShader);
         } else if (visibilityShader != nullptr) {
           ctx->bindResourceView(GBUFFER_BINDING_RASTER_FIRST_HIT_INPUT, rasterFirstHit.getVisibilityIds().view, nullptr);
           ctx->bindShader(VK_SHADER_STAGE_COMPUTE_BIT, visibilityShader);
@@ -1395,6 +1487,7 @@ namespace dxvk {
       }
 
       stamp("GBufferPrimaryRays");
+      keepFirstHitForFrameGeneration();
       dispatchDeferredDecals();
       dispatchPSRPrepare();
 
@@ -1444,6 +1537,7 @@ namespace dxvk {
       }
 
       stamp("GBufferPrimaryRays");
+      keepFirstHitForFrameGeneration();
       dispatchDeferredDecals();
       dispatchPSRPrepare();
 
@@ -1475,6 +1569,7 @@ namespace dxvk {
       }
 
       stamp("GBufferPrimaryRays");
+      keepFirstHitForFrameGeneration();
       dispatchDeferredDecals();
       dispatchPSRPrepare();
 
@@ -1500,6 +1595,10 @@ namespace dxvk {
       case RaytraceMode::Count:
         assert(false && "Invalid RaytraceMode in DxvkPathtracerGbuffer::dispatch");
       break;
+    }
+
+    if (useWaterSim) {
+      waterSim.unbindSurfaceResources(ctx);
     }
 
     // A Full entry chosen by the table names its expected case, or none for a coverage gap.

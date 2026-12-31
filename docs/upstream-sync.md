@@ -16,13 +16,6 @@ What is taken or worth taking and not on dev yet. A pull request that lands move
 
 | Upstream | What | State |
 | --- | --- | --- |
-| `4046a839b60`, `113461bae0d`, `ab919f7e5c2`, `78c26b74505`, `8533ecde818`, `5d6e1408687` | Motion far from the world's zero point | `fix/20261227-motion-far-from-zero` |
-| `f664a3e9fc8`, second half | Old picture buffers are freed before the new ones are made | `fix/20261227-free-before-resize` |
-| `b5376509ad9`, `d4181f42f38` in parts | Clean exit | `fix/20261227-clean-exit` |
-| `0fd0dec77ef` | Shader variants that were not built ahead | `perf/20261227-prebuilt-shader-variants` |
-| `c0302866b6b`, the rest | Frame generation where nothing was drawn | `fix/20261227-frame-generation-empty-pixels` |
-| `ca4d79cac`, `6d1b3eab3`, `82927c101` in parts | Decals on glass and mirrors | `fix/20261227-decals-on-glass` |
-| `2b67b9fed38` | Texture streaming by size on screen | `perf/20261227-texture-streaming` |
 | `cd297ca79e7` | Foliage shimmer with the radiance caches | open, later |
 | `30ba63b461f`, then `7027894bea3` with the rest of `1971a97e4df` | Replacement meshes in the ray tracing structures | open, later. Measure our own options first |
 | `cc6360063b9`, leftover | Culled copies of instanced meshes point at no mesh | open, later |
@@ -129,7 +122,7 @@ The ports named here came to dev in one commit, `e67adb15819`. They were made on
 | `8e2dd3931` | 10-27 | Register count reductions | taken earlier | Bit-identical parts on 10-29; the rest changes images. |
 | `ca69e0453` | 10-28 | Eyes under the free camera | taken → `e67adb15819` | fix/20261029-upstream-small-fixes. |
 | `0384d427d` | 10-28 | Painkiller crash fixes | taken → `e67adb15819` | fix/20261029-upstream-crash-fixes, without the bone staging change, which our D3D9 path already covers. |
-| `6d1b3eab3` | 10-28 | First-hit decals before cached inline PSR | in work | Builds on upstream's first-hit decal resolve before inline PSR, which our G-buffer does not have. Whether decals on glass and mirrors are lost here is looked at on `fix/20261227-decals-on-glass`. |
+| `6d1b3eab3` | 10-28 | First-hit decals before cached inline PSR | own form → PR #218 | Builds on upstream's first-hit decal resolve before inline PSR, which our G-buffer does not have. Decals on glass and mirrors were lost here too; the camera ray now blends them in first. |
 
 ## Pass 3: 2026-11-18, `0ba9973fd..3ec3592eb` (52 commits)
 
@@ -144,7 +137,7 @@ Ports land on feat/20261118-upstream-ports, one commit each. Commits marked "tak
 | `f9dfbae8c` | 11-02 | Color inversion post effect | skip | RemixFX covers post effects. |
 | `f963a4455` | 11-02 | Bridge MultiplyTransform and state block capture | taken → `18ac2acb6` | MultiplyTransform stays unrecorded in state blocks, as in our runtime (upstream DXVK behavior). The sent-state cache forgets the transform. |
 | `766c0cacf` | 11-03 | Nearest magnification for texture grid thumbnails | have equivalent | `b3a06e461`. |
-| `82927c101` | 11-03 | Decals with PSR and ray-traced render targets | in work | Builds on upstream's first-hit decal resolve before inline PSR, which our G-buffer does not have. Whether decals on glass and mirrors are lost here is looked at on `fix/20261227-decals-on-glass`. |
+| `82927c101` | 11-03 | Decals with PSR and ray-traced render targets | own form → PR #218 | Builds on upstream's first-hit decal resolve before inline PSR, which our G-buffer does not have. Decals on glass and mirrors were lost here too; the camera ray now blends them in first. |
 | `5331681a2` | 10-26 | Live camera emission and material opacity | skip | Port when a game needs it. |
 | `f04d7182d` | 11-04 | API skinning tuple stride | have equivalent | Our own identical fix. |
 | `634daa831` | 11-04 | Private meson subdirs | skip | No private subdirs here. |
@@ -165,7 +158,7 @@ Ports land on feat/20261118-upstream-ports, one commit each. Commits marked "tak
 | `63845ae64` | 11-09 | AGENTS.md documentation guidance | skip | Docs. |
 | `62f5d63a5` | 11-09 | Bridge launch argument checks | taken → `fix/20261227-upstream-small-fixes` | Our server only had a debug assert and then read the argument, and an incomplete id was accepted. |
 | `4af259dfa` | 11-09 | Pending USD capture requests | maybe | Quality of life. |
-| `878b12bc5` | 11-09 | Water simulation and water POM silhouettes | maybe | Multi-day port across the resolver and our slim variants. |
+| `878b12bc5` | 11-09 | Water simulation and water POM silhouettes | ported (2026-12-26) | Branch `feat/20261226-water-simulation`, in G-buffer kernels of its own so that no other kernel changes. Left out: `silhouettesBehindTranslucency` (SCCR has its own silhouettes), the `dryUnderWater` geometry flag (no free bit, and it adds code to the indirect integrator), the image test app. See [WaterSimulation.md](../documentation/WaterSimulation.md). |
 | `693b787e2` | 11-10 | Frame-rate-independent particle drag | taken → `c873399ae` | With its unit test. Our evolve pass has no rejected-spawn early-out. `documentation/particle-drag.md` is not taken. |
 | `159afc39b` | 11-10 | External presenter frame latency | taken → `2f7f66763` | |
 | `27d1fdedd` | 11-10 | Queued particle emitters across instance compaction | maybe | Check against retained-scene instance lifetimes first. |
@@ -201,18 +194,18 @@ Review only; nothing is ported yet. Six commits appear twice or three times on d
 | `b78718f9c26` | 12-09 | Crash reporting consent without the handler | maybe | Only if our builds turn Sentry reporting on (`enable_sentry`). |
 | `25d06ac671c` | 12-09 | Remix API 0.7: texture handles, generated mesh handles, UV bounds, API sky layers | skip | Upstream's 0.x API line; we are on 1.x. Design input for texture handles and sky layers. |
 | `583c6e246c5` | 12-09 | Declined crash report keeps session data | maybe | With `b78718f9c26`. |
-| `c0302866b6b` | 12-09 | Frame generation artifacts (DLFG) | in parts: taken → `fix/20261227-upstream-small-fixes`, rest in work → `fix/20261227-frame-generation-empty-pixels` | DLFG ships here. Taken first: the loop over generated frames stops at a failed acquire. The rest touches the G-buffer bindings and the motion output. |
+| `c0302866b6b` | 12-09 | Frame generation artifacts (DLFG) | in parts: taken → `fix/20261227-upstream-small-fixes`, rest taken → PR #222 | DLFG ships here. Taken first: the loop over generated frames stops at a failed acquire. The rest touches the G-buffer bindings and the motion output. |
 | `59b29bd4763` | 12-09 | USDG: copy graph input dependencies | maybe | With the USDG ports (`62c1a5452`). |
 | `5367af62e4c` | 12-09 | Map-load crash: graph slots allocated up front | taken → `3bf6ca1f3ad` | Dangling graph pointer on teardown; we run Remix Logic graphs. Has a unit test. Half a day. |
 | `c7f4035f5ea` | 12-09 | Volumetric environment light over the upper hemisphere | maybe | Changes froxel lighting; compare with the NUMOS sky feeding volumetrics first. |
 | `96fccda79f1` | 12-08 | USDG converter drops empty packages | maybe | With the USDG ports. |
-| `5d6e1408687` | 12-08 | GPU camera test on main, goldens | in work → `fix/20261227-motion-far-from-zero` | With `4046a839b60` (its test). |
-| `8533ecde818` | 12-04 | GPU test for primary hit reprojection and linear view Z | in work → `fix/20261227-motion-far-from-zero` | With `4046a839b60` (its test). |
+| `5d6e1408687` | 12-08 | GPU camera test on main, goldens | taken → PR #220 | With `4046a839b60` (its test). |
+| `8533ecde818` | 12-04 | GPU test for primary hit reprojection and linear view Z | taken → PR #220 | With `4046a839b60` (its test). |
 | `effdcd19ef8` | 12-08 | Auto preset uses the GPU Vulkan renders on | taken → `fix/20261227-upstream-small-fixes` | Hybrid laptops and PCs with two cards got the preset of the first card. Upstream moved the logic to `rtx_gpu_profile.*`, which we lack; only the selection is ported. |
-| `78c26b74505` | 12-03 | NRD linear view Z in translated world space, reset after skipped frames | in work → `fix/20261227-motion-far-from-zero` | Large open worlds far from the origin. With `4046a839b60`. |
-| `ab919f7e5c2` | 11-30 | NRD view matrices relative to the camera | in work → `fix/20261227-motion-far-from-zero` | fp32 camera delta error far from the origin. Small. With `4046a839b60`. |
-| `113461bae0d` | 12-07 | Two-sum comment | in work → `fix/20261227-motion-far-from-zero` | With `4046a839b60`. |
-| `4046a839b60` | 12-02 | Motion vectors in translated world space | in work → `fix/20261227-motion-far-from-zero` | False motion near the eye far from the world origin. Check against our `rtx.worldOrigin` rebase. Group of 6 commits, 1-2 days. |
+| `78c26b74505` | 12-03 | NRD linear view Z in translated world space, reset after skipped frames | taken → PR #220 | Large open worlds far from the origin. With `4046a839b60`. |
+| `ab919f7e5c2` | 11-30 | NRD view matrices relative to the camera | taken → PR #220 | fp32 camera delta error far from the origin. Small. With `4046a839b60`. |
+| `113461bae0d` | 12-07 | Two-sum comment | taken → PR #220 | With `4046a839b60`. |
+| `4046a839b60` | 12-02 | Motion vectors in translated world space | taken → PR #220 | False motion near the eye far from the world origin. Check against our `rtx.worldOrigin` rebase. Group of 6 commits, 1-2 days. |
 | `6a14cd21bb1` | 12-08 | Per-emitter subframe particle spawning | maybe | Particle quality; decide with the particle work. |
 | `7ee7768344d` | 12-08 | Raw-file entries in asset packages skipped | taken → `6ab73772b48` | Avoids an assert on USD layers in packages. Small. |
 | `715255f3170` | 12-08 | Two use-after-free VRAM bugs | taken → `521bb5de9ac` | Crash fixes in accel and scene managers. Small. Our dynamic BLAS retirement also covers the retained scene's geometry (`RetainedScene::freeUnusedGeometry`), which upstream does not have. The pooled-BLAS tracking on frames without instances is ported with the empty-frame clear on `port/20261210-bucket-cache-v2`. |
@@ -233,7 +226,7 @@ Review only; nothing is ported yet. Six commits appear twice or three times on d
 | `16fa6a0e2fe` | 12-04 | Shader prewarm in image tests | skip | CI. |
 | `3526ce7e4cd` | 12-03 | Bucket cache not cleared on every removal | taken → `4a22b74411b` | Removal already invalidated only its bucket here. Taken: hidden members dirty their bucket, and frames without instances run the full `AccelManager::clear()` after tracking the pooled BLASes (`trackBlases`, the empty-frame part of `715255f3170`), which also drops the TLASes so ray tracing skips those frames. |
 | `cd297ca79e7` | 12-03 | SHaRC/NRC query at thin-opaque primary hits | maybe | Foliage shimmer; 44 files, option off by default. Compare with our SHaRC changes first. |
-| `0fd0dec77ef` | 12-03 | G-buffer compile hitches missed by prewarming | in work → `perf/20261227-prebuilt-shader-variants` | Hitches. Our shader variants differ, so about 1 day. |
+| `0fd0dec77ef` | 12-03 | G-buffer compile hitches missed by prewarming | taken → PR #221 | Hitches. Our shader variants differ, so about 1 day. |
 | `03a40407efc` | 12-03 | Own compacted BLAS for large static meshes | maybe | VRAM; compare with our BLAS pooling and measure. |
 | `2b67b9fed38` | 12-03 | Texture streaming heuristics by pixel count | maybe | 19 files; compare with our streaming and VRAM pressure levels. |
 | `ed6755759df` | 12-02 | Instance, surface, TLAS buffers freed on clear | taken → `daeb7334fbd` | VRAM after level changes. Small. |
@@ -258,7 +251,7 @@ Review only; nothing is ported yet. Six commits appear twice or three times on d
 | `a85ca176f64` | 12-01 | Subsurface rays commit alpha-tested hits | taken → `6bc41aa2656` | RTXCR shading fix, one file. Taken as is; the comment no longer names upstream's dissolve option, which we do not have. |
 | `0836e6f1749` | 11-30 | TLAS without ALLOW_UPDATE | covered | Already so: our TLAS sets ALLOW_UPDATE only with `rtx.accel.tlasRefit` (default on), which refits the TLAS and needs it. With the option off the flag is not set. Recorded on `port/20261210-host-visible-chunk-size`. |
 | `4d26122a04a` | 11-29 | Less allocated unused VRAM | taken → `a228cdb0e98` | DXVK allocator chunk sizing. Small; measure VRAM. |
-| `763e04c9b33` | 11-30 | Motion vectors for displaced POM surfaces | covered (SCCR mode only) | Covered only in SCCR mode (`rtx.displacement.mode` = SCCR, the default): our SCCR depth offset (`rtx.displacement.enableDepthOffset`, default on) already writes depth and motion vectors at the relief point, and its distance divides by the parallax frame's own height rate, which is upstream's `pomHeightRate` fix. RaymarchPOM and QuadtreePOM, which upstream's fix targets, still write depth and motion at the mesh here. Upstream's change repairs its `pomRayDistance` from `878b12bc5` (not ported); the raymarch return-value change is dead code here, since only SCCR reads the hit depth. Unlike upstream, which keeps linear view Z at the mesh hit (its passes invert it to get the virtual hit distance), we also move linear view Z to the relief point; a later port of upstream's PSR or reconstruction code must not assume mesh-depth view Z. Recorded on `port/20261210-pom-motion-vectors`. |
+| `763e04c9b33` | 11-30 | Motion vectors for displaced POM surfaces | covered (SCCR mode only) | Covered only in SCCR mode (`rtx.displacement.mode` = SCCR, the default): our SCCR depth offset (`rtx.displacement.enableDepthOffset`, default on) already writes depth and motion vectors at the relief point, and its distance divides by the parallax frame's own height rate, which is upstream's `pomHeightRate` fix. RaymarchPOM and QuadtreePOM, which upstream's fix targets, still write depth and motion at the mesh here. Upstream's change repairs its `pomRayDistance` from `878b12bc5` (that part is not ported); the raymarch return-value change is dead code here, since only SCCR reads the hit depth. Unlike upstream, which keeps linear view Z at the mesh hit (its passes invert it to get the virtual hit distance), we also move linear view Z to the relief point; a later port of upstream's PSR or reconstruction code must not assume mesh-depth view Z. Recorded on `port/20261210-pom-motion-vectors`. |
 | `2341b1cc0b4` | 11-26 | Eye reflectivity option | taken → `c7eed7702db` | Same default (0.04), so no visible change. Taken; our material specular level still scales it. |
 | `ff593712569` | 11-26 | Skinned mesh templates in host memory | maybe | VRAM for replacement skinned meshes; measure. |
 | `f4efb1f258f` | 11-24 | Continuation ray precision from surface hits | taken → `e11285ccbd9` | Self-intersection far from the origin. Taken, adapted: also in the raster-first-hit loop; off in the TraceRay G-buffer passes while the software OMM resolve skip is on; flag in free payload bits. |
@@ -295,7 +288,7 @@ The branches named here are pull requests of their own. PR #140, #147, #153 to #
 | `ac50e03b2ee` | 12-17 | PSR miss counts shared radiance twice | taken → PR #153 | Our resolver had the same bug. No other in-place accumulation of this kind in `algorithm/` or `pass/`. |
 | `17d81d12533` | 12-15 | RR guides: no refraction guide on rough refraction | taken → PR #157 | Our Ray Reconstruction guides behind refraction did not test how much the surface normals vary. |
 | `1689afa9c95` | 12-12 | Unbiased blue noise tests | taken in parts → PR #157 | With `65c7ce3ed14`. The activity test made the High, Medium and Low presets 0.7, 1.3 and 2.7 % too bright. The general sampler change is a separate, smaller gain. |
-| `63e281adc06` | 12-18 | Water simulation and POM silhouette fixes, indirect sky through a medium | taken in parts → PR #147 | Only the `integrator_indirect.slangh` hunk. The rest fixes `878b12bc5`, which we do not have. |
+| `63e281adc06` | 12-18 | Water simulation and POM silhouette fixes, indirect sky through a medium | ported | The `integrator_indirect.slangh` hunk with PR #147, the two water silhouette fixes with the water simulation (2026-12-26). Its fix of the POM silhouettes behind translucency has nothing to fix here. |
 | `4a121594d35` | 12-16 | Simpler particle surface lookup | taken in parts → PR #157 | Shader half only. We have no `src/usd-plugins/usdg`, so the Tracy fix does not apply. |
 | `46e4ceb8a1e` | 12-14 | RTXDI history for API lights recreated under one handle | own fix → PR #154 | We already kept the history on an update, but lost a light that was destroyed and created again in one frame, because our destroys are queued. |
 | `0ae9e35afe8` | 12-11 | Importance-driven sparse rendering | maybe | 58 files, about 9,600 lines, off by default upstream. Good idea, wrong shape for us. Prototype first; decided by an equal-rate side-by-side. |
@@ -304,19 +297,19 @@ The branches named here are pull requests of their own. PR #140, #147, #153 to #
 | `a9c00ab88d9` | 12-18 | A light can exclude player or view model from its shadows | maybe | We lack it. `ignoreViewModel` is something else (the light skips the view model). Needs our own API struct. Decided by a host wanting it, such as a headlamp or a wrist light. 1-1.5 days. |
 | `d589532fc39` | 12-10 | Render-target camera motion precision, screen-space render targets | maybe | Motion half fixes `8b31054d4`, which we skipped. Screen-space half adds a D3D9 feature we lack. Decided by a game with projected render-target textures. |
 | `a6ef4a65ec0` | 12-16 | View distance mode 3 fix | skip | We have modes 0-2 only (`shaders/rtx/pass/view_distance_args.h:26-28`). Goes with `92f79132c`. |
-| `9e2af3dacf7` | 12-15 | POM silhouettes behind translucency, depth scale | skip | We use SCCR and have none of these options. Goes with `878b12bc5`. |
-| `a5894ee531d` | 12-18 | Water disturbance API | skip | We have no water simulation. Goes with `878b12bc5`. |
+| `9e2af3dacf7` | 12-15 | POM silhouettes behind translucency, depth scale | skip | POM silhouettes behind translucency and the depth scale belong to upstream's POM modes. SCCR's optional shell march finds its own silhouettes, also behind water. |
+| `a5894ee531d` | 12-18 | Water disturbance API | ported (2026-12-26) | With the water simulation, as Remix API 1.26: own struct types (`0x4E560108`, `0x4E560109`) instead of upstream's 30 and 31. |
 | `30ba63b461f` | 12-10 | Replacement mesh BLAS instancing, one BLAS per set of geometry flags | open, in parts | New to us: own BLAS for every replacement mesh, per-flag BLASes, static at once. We share the BLASes of repeated meshes from 1000 triangles up. Measure our own options first. Reading it exposed wrong solid and cutout flags in our shared BLASes, fixed in PR #157. |
 | `363152230d0` | 12-11 | AGENTS.md wording, CLAUDE.md removed | skip | Upstream's own instructions. |
 | `1971a97e4df` | 12-11 | Deferred initialization of replacement data | in parts: taken → `fix/20261227-upstream-small-fixes`, rest open | The shorter load covers only baked USDG meshes, which we cannot read. Taken: RTX IO waits for its reads before the release. Its list of held images is not needed, the texture manager's waiting list holds them. Open: the shared video memory copy. The rest waits for USDG (`62c1a5452`). |
-| `f664a3e9fc8` | 12-11 | Video memory stability on resolution and DLSS changes | first half taken → PR #154, second half in work → `fix/20261227-free-before-resize` | We switch the upscaler instead of lowering the DLSS quality mode. The second half frees the old render targets before a resize. |
+| `f664a3e9fc8` | 12-11 | Video memory stability on resolution and DLSS changes | first half taken → PR #154, second half taken → PR #216 | We switch the upscaler instead of lowering the DLSS quality mode. The second half frees the old render targets before a resize. |
 | `9db40d7d136` | 12-15 | Capture disabled when its folder is not writable | taken → PR #154 | As a warning in the log and the menu. Capture stays available, so a wrong answer from a virtual file system cannot take it away. |
 | `7027894bea3` | 12-15 | First BLAS builds of replacements spread over frames | open, in parts | The planner and the admission step, without the GeometryInitializer it is built on. After `30ba63b461f`. Off by default under our rules. |
-| `d4181f42f38` | 12-15 | Stable device unit tests | in parts: in work → `fix/20261227-clean-exit` | Only `RtxTextureManager::onDestroy`, which breaks a reference cycle we have. Our unit tests create no device, so the test guard has no user yet. |
+| `d4181f42f38` | 12-15 | Stable device unit tests | in parts: taken → PR #217 | Only `RtxTextureManager::onDestroy`, which breaks a reference cycle we have. Our unit tests create no device, so the test guard has no user yet. |
 | `0a20353fc41` | 12-16 | Test releases its GPU buffers before shutdown | skip | Fixes a budget test we do not have. |
 | `5c4ce634377` | 12-16 | Use-after-free of player and view model instances | have equivalent | We remove a dying instance from both lists in the function every destroy path uses (`rtx_instance_manager.cpp:738-744`). We cannot hit it. |
 | `9eb53033f29` | 12-16 | Render buffer release cleanup | skip | Without the renames, what is left is one null check in a development-only path. |
-| `b5376509ad9` | 12-16 | Clean exit | in work → `fix/20261227-clean-exit` | We leak the whole device at every shutdown. |
+| `b5376509ad9` | 12-16 | Clean exit | taken → PR #217 | We leak the whole device at every shutdown. |
 | `938fb1e524a` | 12-17 | No shader prewarming in unit tests | skip | Only matters for tests that create a device. Take it with the first such test. |
 | `4fb16690ed1` | 12-17 | Packaged shaders | maybe | Would shrink the DLL a lot, but costs start-up time and RAM. Decided by measuring both. |
 | `c578b9ac062` | 12-17 | RTX IO 0.6.39757578, works on Windows 10 again | skip | We still pin package version 7 (`packman-external.xml:21`) and never took `6c7d7948e20`. If our pin moves, go straight to this version. |
@@ -337,7 +330,7 @@ The **maybe** rows of the earlier passes, decided again:
 | `54b144a0b` | 10-12 | HL2RTX startup responsiveness | taken in parts → PR #154, PR #160 | Present through an external swapchain before the first frame: taken → PR #154. DLSS starts on a thread of its own in PR #160. |
 | `ff593712569` | 11-26 | Skinned mesh templates in host memory | own version → PR #155 | Video memory for mods with many replaced characters. Its fix for a leak when memory runs out is taken → PR #154. |
 | `22f4acb08` | 11-17 | VRAM robustness phase 0 | taken in parts → PR #156 | Failure injection as a test tool. Its NaN light checks are taken → PR #154. Not the Sentry and dialog parts. |
-| `2b67b9fed38` | 12-03 | Texture streaming heuristics by pixel count | in work → `perf/20261227-texture-streaming` | Better than our drop to the smallest mips. A project of its own. |
+| `2b67b9fed38` | 12-03 | Texture streaming heuristics by pixel count | taken → PR #223 | Better than our drop to the smallest mips. A project of its own. |
 | `6a14cd21bb1` | 12-08 | Per-emitter subframe particle spawning | taken in parts → PR #157 | The random numbers only. |
 | `65c7ce3ed14` | 12-01 | Sparse rendering blue-noise activity test | taken → PR #157 | High, Medium and Low turn sparse rendering on with Ray Reconstruction. With `1689afa9c95`. |
 | `9a4ee406b58` | 12-02 | Sparse rendering: feedback | taken → PR #157 | Second half of `65c7ce3ed14`. |
@@ -386,7 +379,7 @@ The **maybe** rows of the earlier passes, decided again:
 | `6e161d22b2a` | 11-23 | Particle picking: push constant bank, clear buffer | still maybe | With `a0be2f7c3`. |
 | `34e5d79c7b8` | 11-23 | Particle id buffer initial population | still maybe | With `a0be2f7c3`. |
 | `01327cae7df` | 11-20 | Particle picking IDs snapshotted with geometry | still maybe | With `a0be2f7c3`. |
-| `878b12bc5` | 11-09 | Water simulation and water POM silhouettes | still maybe | 58 files, about 3,000 lines. A project of its own, or not at all. |
+| `878b12bc5` | 11-09 | Water simulation and water POM silhouettes | ported (2026-12-26) | Branch `feat/20261226-water-simulation`, in G-buffer kernels of its own so that no other kernel changes. Left out: `silhouettesBehindTranslucency` (SCCR has its own silhouettes), the `dryUnderWater` geometry flag (no free bit, and it adds code to the indirect integrator), the image test app. See [WaterSimulation.md](../documentation/WaterSimulation.md). |
 | `62c1a5452` | 11-11 | USDG mesh packages | still maybe | Load time gain only once mods ship `.usdg`. |
 | `bca249fcf` | 11-13 | USDG converter finalization | still maybe | With `62c1a5452`. |
 | `c1afa7110` | 11-14 | USDG descriptor transfer | still maybe | With `62c1a5452`. |

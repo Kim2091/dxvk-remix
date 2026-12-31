@@ -114,6 +114,8 @@ namespace pnext::detail {
     remixapi_CameraInfoFrameEventsEXT,
     remixapi_CameraInfoLensEXT,
     remixapi_CameraMediumInfo,
+    remixapi_WaterSimInfo,
+    remixapi_WaterDisturbanceInfo,
     remixapi_TextureInfo,
     remixapi_MeshDescInfo,
     remixapi_MeshUpdateInfo
@@ -160,6 +162,8 @@ namespace pnext::detail {
   template<> inline constexpr auto ToEnum< remixapi_CameraInfoFrameEventsEXT       > = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_FRAME_EVENTS_EXT;
   template<> inline constexpr auto ToEnum< remixapi_CameraInfoLensEXT              > = REMIXAPI_STRUCT_TYPE_CAMERA_INFO_LENS_EXT;
   template<> inline constexpr auto ToEnum< remixapi_CameraMediumInfo               > = REMIXAPI_STRUCT_TYPE_CAMERA_MEDIUM_INFO;
+  template<> inline constexpr auto ToEnum< remixapi_WaterSimInfo                   > = REMIXAPI_STRUCT_TYPE_WATER_SIM_INFO;
+  template<> inline constexpr auto ToEnum< remixapi_WaterDisturbanceInfo           > = REMIXAPI_STRUCT_TYPE_WATER_DISTURBANCE_INFO;
   template<> inline constexpr auto ToEnum< remixapi_TextureInfo                    > = REMIXAPI_STRUCT_TYPE_TEXTURE_INFO;
   template<> inline constexpr auto ToEnum< remixapi_MeshDescInfo                   > = REMIXAPI_STRUCT_TYPE_MESH_DESC_INFO;
   template<> inline constexpr auto ToEnum< remixapi_MeshUpdateInfo                 > = REMIXAPI_STRUCT_TYPE_MESH_UPDATE_INFO;

@@ -49,6 +49,7 @@ The menu name comes first, then the option. Some names end in "(optional)" in th
 | Decal Texture | `rtx.decalTextures` | Decals: blended over the surface below, with a small offset against coplanar geometry. |
 | Terrain Texture | `rtx.terrainTextures` | Terrain albedo textures that the game blends; Remix bakes them into one terrain texture ([Terrain](../../documentation/TerrainSystem.md)). |
 | Water Texture | `rtx.animatedWaterTextures` | Static water planes whose normals Remix animates (with `rtx.opaqueMaterial.layeredWaterNormalEnable`). |
+| Sludge on Water | `rtx.sludgeTextures` | A layer that floats on water, such as slime or duckweed. Disturbances of the [water simulation](../../documentation/WaterSimulation.md) open it. Solid while `rtx.waterSim.sludge.enable` is off. |
 | Anti-Culling Texture | `rtx.antiCulling.antiCullingTextures` | Objects kept by anti-culling ([Anti-culling](../../documentation/AntiCullingSystem.md)). |
 | Motion Blur Mask-Out Textures | `rtx.postfx.motionBlurMaskOutTextures` | Excluded from motion blur. |
 | Player Model Texture, Player Model Body Texture | `rtx.playerModelTextures`, `rtx.playerModelBodyTextures` | The third-person player model: in shadows and reflections, not in the primary view. |

@@ -187,6 +187,7 @@ struct CompositeArgs {
   float glowFogSurfaceLight;  // rtx.skyProvider.glowFogSurfaceLight as a radiance of this frame (glowFogSurfaceKept), 0 = not known
   float hazeDisplayBlend;     // rtx.skyProvider.hazeDisplayBlend (applyHazeDisplayBlend), 0 = off
   float layerFogLift;         // how much a see-through layer that glows is brightened to stand at the glowing fog's level (applyLayerFog)
-  float glowFogPad0;
+  // The cloud's depth and motion also go to the first hit images of frame generation (rtx.dlfg.useFirstHitMotionAndDepth).
+  uint cloudMotionVectorsFirstHit;
   vec4 layerFog;              // rtx.skyProvider.layerFog*: start and 1 / range in world units, power, max (glowFogShare), max 0 = off
 };

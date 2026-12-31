@@ -206,9 +206,9 @@ void main(int2 thread_id : SV_DispatchThreadID)
   const float3 virtualMotionVector = PrimaryVirtualMotionVector[thread_id].xyz;
   const float3 prevVirtualWorldPosition = surface.virtualWorldPosition + virtualMotionVector;
 
-  vec4 prevNDC = mul(camera.prevWorldToProjection, vec4(prevVirtualWorldPosition, 1.0f));
-  prevNDC.xyz /= prevNDC.w;
-  float2 prevPixelCenter = cameraNDCToScreenUV(camera, prevNDC.xy) * vec2(camera.resolution);
+  const vec3 cameraPosition = cameraGetWorldPosition(camera);
+  const vec2 prevNDC = cameraTranslatedWorldPosToPrevNDC(camera, surface.virtualWorldPosition - cameraPosition, virtualMotionVector);
+  float2 prevPixelCenter = cameraNDCToScreenUV(camera, prevNDC) * vec2(camera.resolution);
   float2 expectedPrevHitDistance = calculateExpectedPreviousHitDistance(camera, prevVirtualWorldPosition);
   float viewDirectionDotTriangleNormal = abs(dot(surface.minimalRayInteraction.viewDirection, surface.minimalSurfaceInteraction.geometryNormal));
   float2 depthThreshold = 0.01 / max(viewDirectionDotTriangleNormal, 0.01);
@@ -255,9 +255,8 @@ void main(int2 thread_id : SV_DispatchThreadID)
 
     // Calculate reflection reprojected position 
     float3 reflectPosition = worldPos + viewVector * reflectionHitT;
-    vec4 reflectNDC = mul(camera.prevWorldToProjection, vec4(reflectPosition, 1.0f));
-    reflectNDC.xyz /= reflectNDC.w;
-    float2 prevReflectionCenter = cameraNDCToScreenUV(camera, reflectNDC.xy) * vec2(camera.resolution);
+    const vec2 reflectNDC = cameraTranslatedWorldPosToPrevNDC(camera, (worldPos - cameraPosition) + viewVector * reflectionHitT, vec3(0.0f));
+    float2 prevReflectionCenter = cameraNDCToScreenUV(camera, reflectNDC) * vec2(camera.resolution);
 
     // Intepolate reprojection position, or randomly choose one type of reprojection
     const float interpolateDistance = cb.restirGIReflectionMinParallax;

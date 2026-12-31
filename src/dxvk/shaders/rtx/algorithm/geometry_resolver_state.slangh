@@ -51,6 +51,31 @@ struct GeometryResolverState : IBasePayloadState
   f16vec3 attenuation;
   uint8_t _rayMask;
 
+#ifdef WATER_SIM_SAMPLE
+  // See IBasePayloadState.
+  float _waterSurfaceDistance;
+  bool _skipWaterSilhouette;
+  float _waterRefractionOffset;
+
+  property float waterSurfaceDistance
+  {
+    get { return _waterSurfaceDistance; }
+    set { _waterSurfaceDistance = newValue; }
+  }
+
+  property bool skipWaterSilhouette
+  {
+    get { return _skipWaterSilhouette; }
+    set { _skipWaterSilhouette = newValue; }
+  }
+
+  property float waterRefractionOffset
+  {
+    get { return _waterRefractionOffset; }
+    set { _waterRefractionOffset = newValue; }
+  }
+#endif
+
   // Property to get pixel coordinate
   property u16vec2 pixelCoordinate
   {
@@ -366,6 +391,27 @@ struct GeometryPSRResolverState : IBasePayloadState
     get { return packedFlagGet(_encodedFlags, 1 << 10); }
     set { _encodedFlags = packedFlagAssign(_encodedFlags, 1 << 10, newValue); }
   }
+
+#ifdef WATER_SIM_SAMPLE
+  // The water silhouettes are only tested in the primary pass.
+  property float waterSurfaceDistance
+  {
+    get { return 0.0f; }
+    set { }
+  }
+
+  property bool skipWaterSilhouette
+  {
+    get { return false; }
+    set { }
+  }
+
+  property float waterRefractionOffset
+  {
+    get { return 0.0f; }
+    set { }
+  }
+#endif
 
   property bool continueAlongRay
   {

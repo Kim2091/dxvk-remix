@@ -832,9 +832,10 @@ namespace dxvk {
         const InstanceCategories flag = (InstanceCategories) i;
         const bool isSet = flags.test(flag);
 
-        // Keep Hair Cards and Hex Tiling absent from captured categoryFlags when false instead of authoring an explicit
+        // Keep Hair Cards, Hex Tiling and Sludge absent from captured categoryFlags when false instead of authoring an explicit
         // false value. This preserves existing captures while true instances still store the category explicitly.
-        if ((flag == InstanceCategories::HairCards || flag == InstanceCategories::HexTiling) && !isSet) {
+        if ((flag == InstanceCategories::HairCards || flag == InstanceCategories::HexTiling ||
+             flag == InstanceCategories::Sludge) && !isSet) {
           continue;
         }
 
