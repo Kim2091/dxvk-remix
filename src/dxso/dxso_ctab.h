@@ -36,7 +36,7 @@ namespace dxvk {
       uint32_t registerCount;
       // Each register holds a column of the row-vector matrix.
       bool transposed = false;
-      // Named by its first register by tracePositionMatrices, not declared by the shader's constant table.
+      // Named by its first register by tracePositionMatrices or traceConstantArrays, not declared by the constant table.
       bool traced = false;
       bool matrix = false;
 

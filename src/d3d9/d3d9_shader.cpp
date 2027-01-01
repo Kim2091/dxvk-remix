@@ -156,6 +156,16 @@ namespace dxvk {
           info.tracedCtab.push_back(matrix);
         }
       }
+      // A shader without a table does not name its bones either, which tell the copies of one skinned model apart.
+      // An array of three or four registers would pass for a matrix, so it is left out.
+      if (info.ctab.empty()) {
+        for (const DxsoCtab::Constant& array : module.traceConstantArrays()) {
+          if (array.registerCount > 4) {
+            info.tracedCtab.push_back(array);
+            traced += str::format(" ", array.name);
+          }
+        }
+      }
       static std::atomic<uint32_t> s_traceLogs { 0 };
       if (D3D9Rtx::WorldSpaceCapture::autoDetect() && s_traceLogs.fetch_add(1) < 64) {
         Logger::info(str::format("[ShaderTrace] ", GetName(), ": position <-", traced.empty() ? std::string(" no matrix found") : traced,
@@ -170,7 +180,11 @@ namespace dxvk {
 
   const std::vector<DxsoCtab::Constant>& D3D9CommonShader::GetCtabConstants() const {
     const D3D9ShaderCaptureInfo& info = GetCaptureInfo();
-    return m_vertexShader && D3D9Rtx::WorldSpaceCapture::autoDetect() ? info.tracedCtab : info.ctab;
+    // rtx.worldSpaceCapture.relativeClipMatrices tells matrices apart by value, so a shader without a table offers its traced
+    // ones. A shader with a table keeps to its own names, since an unnamed register is then not meant as a matrix.
+    const bool traced = D3D9Rtx::WorldSpaceCapture::autoDetect() ||
+                        (D3D9Rtx::WorldSpaceCapture::relativeClipMatrices() && info.ctab.empty());
+    return m_vertexShader && traced ? info.tracedCtab : info.ctab;
   }
 
   D3D9CommonShader::D3D9CommonShader(

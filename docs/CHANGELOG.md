@@ -56,6 +56,11 @@ The camera ray's G-buffer pass carried the code for scope and other lenses even 
 - Commits: the commit that adds this entry.
 - Docs: [ShaderVariants.md](ShaderVariants.md), [Lens.md](../documentation/Lens.md)
 
+### Vertex shaders without names for their constants are ray traced
+With `rtx.worldSpaceCapture.relativeClipMatrices` on and `autoDetect` off, a vertex shader was only placed by matrices that its constant table names. Mods can ship shaders without that table, and everything drawn with them was missing from the ray traced picture. Such a shader now offers the matrices traced from its code, and they pass the same comparison with the camera. Its bones are found in the code as well, so that several people with the same clothes are not taken for repeated drawings of one.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-29
 
 ### Shaders of external effects keep their name

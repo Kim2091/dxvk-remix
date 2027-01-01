@@ -186,6 +186,19 @@ namespace {
     require(findDifference(wrong, shader.view(), options) != nullptr, "The check does not see missing bones.");
     shader.inputs.elemCount -= 1;
     require(buildVertexPlan(shader.view(), Names(options)).pBones == nullptr, "A shader without blend indices has bones.");
+
+    // The same for a shader without a table, whose matrix and bones come from its code.
+    Shader stripped;
+    declare(stripped.inputs, DxsoUsage::BlendIndices, 0);
+    stripped.outputConstants.outputs[0].registers = registers({ { 0, 4 }, { 26, 230 } });
+    stripped.ctab = { matrix("c0", 0), { "c26[]", kFloatRegisterSet, 26, 230 } };
+    stripped.ctab[0].matrix = false;
+    stripped.ctab[0].traced = true;
+    stripped.ctab[1].traced = true;
+    const VertexPlan traced = buildVertexPlan(stripped.view(), Names(options));
+    requireSame(findDifference(traced, stripped.view(), options), "The plan of a skinned shader without a table differs from the searches.");
+    require(traced.pBones == &stripped.ctab[1] && traced.positionMatrices == std::vector<const Constant*>({ &stripped.ctab[0] }) &&
+            traced.unhashed == DxsoConstantMask {}, "The traced bones of a shader without a table are wrong.");
   }
 
   void testLeftOutRegisters() {
@@ -359,6 +372,8 @@ namespace {
     }
     current.autoDetect = false;
     require(watch.refresh(++generation, read), "The change of autoDetect was not noticed.");
+    current.relativeClipMatrices = true;
+    require(watch.refresh(++generation, read), "The change of relativeClipMatrices was not noticed.");
 
     // A change that lands while the values are read has a later generation, so the next refresh reads again.
     const uint64_t before = ++generation;

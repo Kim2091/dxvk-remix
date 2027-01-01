@@ -247,6 +247,49 @@ namespace dxvk {
     return matrices;
   }
 
+  std::vector<DxsoCtab::Constant> DxsoModule::traceConstantArrays() const {
+    std::vector<uint8_t> direct = constantReadKinds();
+    std::vector<bool> relative(direct.size(), false);
+    DxsoDecodeContext decoder(m_header.info());
+    DxsoCodeIter iter = m_code.iter();
+    while (decoder.decodeInstruction(iter)) {
+      const DxsoInstructionContext& ctx = decoder.getInstructionContext();
+      const DxsoOpcode op = ctx.instruction.opcode;
+      if (op == DxsoOpcode::Def && ctx.dst.id.num < direct.size()) {
+        direct[ctx.dst.id.num] = 1u;
+      }
+      if (op == DxsoOpcode::Dcl || op == DxsoOpcode::Def || op == DxsoOpcode::DefI || op == DxsoOpcode::DefB) {
+        continue;
+      }
+      for (uint32_t s = 0; s < std::min<uint32_t>(ctx.srcCount, uint32_t(ctx.src.size())); ++s) {
+        const DxsoRegister& source = ctx.src[s];
+        if (source.id.type == DxsoRegisterType::Const && source.hasRelative && source.id.num < relative.size()) {
+          relative[source.id.num] = true;
+        }
+      }
+    }
+
+    std::vector<DxsoCtab::Constant> arrays;
+    for (uint32_t first = 0; first < relative.size(); ++first) {
+      if (!relative[first]) {
+        continue;
+      }
+      uint32_t end = first + 1;
+      while (end < relative.size() && direct[end] == 0) {
+        ++end;
+      }
+      DxsoCtab::Constant array;
+      array.name = str::format("c", first, "[]");
+      array.registerSet = 2;
+      array.registerIndex = first;
+      array.registerCount = end - first;
+      array.traced = true;
+      arrays.push_back(array);
+      first = end - 1;
+    }
+    return arrays;
+  }
+
   std::vector<uint8_t> DxsoModule::constantReadKinds() const {
     std::vector<uint8_t> kinds(caps::MaxFloatConstantsVS, 0);
     DxsoDecodeContext decoder(m_header.info());

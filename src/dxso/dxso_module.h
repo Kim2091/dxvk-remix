@@ -103,6 +103,14 @@ namespace dxvk {
     std::vector<DxsoCtab::Constant> tracePositionMatrices() const;
 
     /**
+     * \brief Finds the arrays the shader reads through an address register, such as its bones
+     *
+     * Bytecode holds no array sizes, so an array runs up to the next register that is read directly or defined as a
+     * literal. Each is named by its first register, such as c26[].
+     */
+    std::vector<DxsoCtab::Constant> traceConstantArrays() const;
+
+    /**
      * \brief How the whole shader reads each float constant register
      *
      * Bit 1: read by a dot product (dp3, dp4 or a matrix macro), so the register holds a row of the transform.
