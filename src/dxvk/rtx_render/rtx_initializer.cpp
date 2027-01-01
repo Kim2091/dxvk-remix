@@ -266,8 +266,9 @@ namespace dxvk {
   void RtxInitializer::registerPrewarmShaders() {
     DxvkObjects* pCommon = m_device->getCommon();
 
-    // The twins these options bind: the relief twins in frames with a displaced material, the unordered and the paints
-    // twins in every frame. The frame's own values replace these before its first pass.
+    // The twins these options bind: the relief twins in frames with a displaced material, the lens, unordered and
+    // paints twins in every frame. The frame's own values replace these before its first pass.
+    ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Lens, lensesConfigured());
     ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Relief, reliefExtrasConfigured());
     ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Unordered, indirectUnorderedConfigured());
     ShaderManager::getInstance()->setTwinsEnabled(ShaderManager::TwinKind::Paints, RtxOptions::ShaderLayers::shaderLayers());

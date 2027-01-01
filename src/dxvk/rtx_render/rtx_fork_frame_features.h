@@ -69,7 +69,7 @@ namespace dxvk {
       kModeReliefExtras               = 1u << 16, // SCCR with the shell march or the wall projection on
       kModeDebugView                  = 1u << 17,
       kModeIndirectUnordered          = 1u << 18, // indirect rays resolve particles and other unordered surfaces
-      // 1u << 19 is unused.
+      kModeLenses                     = 1u << 19, // rtx.lens is on, or a lens is still in this frame's constants
     };
 
     static constexpr uint32_t kLightTypeCount = 5; // sphere, rect, disk, cylinder, distant (light_types.h)
@@ -110,6 +110,8 @@ namespace dxvk {
     bool reliefExtras() const { return hasMode(kModeReliefExtras); }
     // The SHaRC kernels with the unordered resolve along indirect rays are bound: the `unordered` twins.
     bool indirectUnordered() const { return hasMode(kModeIndirectUnordered); }
+    // The G-buffer kernels with the lenses are bound: the `lens` twins.
+    bool lenses() const { return hasMode(kModeLenses); }
     bool hasMode(ModeBit bit) const { return (mode & bit) != 0; }
   };
 
@@ -123,6 +125,8 @@ namespace dxvk {
   bool reliefExtrasConfigured();
   // The options turn RtFrameFeatures::indirectUnordered on.
   bool indirectUnorderedConfigured();
+  // The options turn RtFrameFeatures::lenses on.
+  bool lensesConfigured();
 
   // [FrameFeatures] line: when the scene bits, mode bits, light-type presence or sticky flags change, at most once per
   // 60 frames (the settled state is still logged), while any slim-variant option, liveMaterialCounts or the material

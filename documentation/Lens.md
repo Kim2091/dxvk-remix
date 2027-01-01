@@ -48,6 +48,9 @@ Every later pass finds the lens pixel again with `lensSlotAtPixel`, from the sam
 rebuild a position from the primary hit distance use the distance from the objective, which is the virtual distance
 minus `t`.
 
+The G-buffer kernels of the default settings leave the lens code out while `rtx.lens.enable` is off (the `lens` twins in
+[ShaderVariants.md](../docs/ShaderVariants.md)).
+
 ## Motion
 
 A lens pixel shows a point `X`, the virtual position along `d'` at the virtual distance minus `t`. Its previous pixel
