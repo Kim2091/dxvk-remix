@@ -142,6 +142,9 @@ namespace dxvk {
     // Remove this layer's values from all options (NoReset options are preserved)
     void removeFromAllOptions() const;
 
+    // Empties the layer for a menu's delete button. What a host has set stays, see RtxOptionManager::restoreHostValues.
+    void deleteAllValues() const;
+
     void setConfig(const Config& config) {
       m_config = config;
     }

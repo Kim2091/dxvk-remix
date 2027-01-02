@@ -326,7 +326,7 @@ namespace dxvk {
     // Reset button
     const std::string resetId = std::string("Delete All##") + idSuffix;
     if (ImGui::Button(resetId.c_str(), ImVec2(buttonWidth, 0))) {
-      layer->removeFromAllOptions();
+      layer->deleteAllValues();
       anyClicked = true;
     }
     if (ImGui::IsItemHovered()) {

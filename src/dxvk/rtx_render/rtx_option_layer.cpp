@@ -171,6 +171,15 @@ namespace dxvk {
     onLayerValueChanged();
   }
 
+  void RtxOptionLayer::deleteAllValues() const {
+    // One change for every other thread, or a frame that ends in between would run without the host's values.
+    std::lock_guard<RtxOptionMutex> lock(RtxOptionImpl::getUpdateMutex());
+    removeFromAllOptions();
+    if (this == getUserLayer()) {
+      RtxOptionManager::restoreHostValues();
+    }
+  }
+
   bool RtxOptionLayer::hasValues() const {
     // Quick check using cached hint
     if (!m_hasValues) {
@@ -438,6 +447,9 @@ namespace dxvk {
     // Re-apply the layer values to all options
     if (isValid()) {
       applyToAllOptions();
+    }
+    if (this == getUserLayer()) {
+      RtxOptionManager::restoreHostValues();
     }
 
     // Clear caches and update hasValues hint

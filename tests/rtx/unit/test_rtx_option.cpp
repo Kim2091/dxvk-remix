@@ -2010,6 +2010,34 @@ namespace rtx_option_test {
     std::cout << "    PASSED" << std::endl;
   }
 
+  // A host sends a value when it changes, so a menu that empties the User layer has to keep the host's last values.
+  void test_hostValuesSurviveDelete() {
+    std::cout << "  Running test_hostValuesSurviveDelete..." << std::endl;
+
+    const RtxOptionLayer* user = RtxOptionLayer::getUserLayer();
+    RtxOptionManager::writeUserValue(TestOptions::testIntObject(), "41");
+    RtxOptionManager::writeUserValue(TestOptions::testIntObject(), "42");
+    RtxOptionManager::applyPendingValues(nullptr, false);
+    // The player changes the host's option and one of their own.
+    TestOptions::testIntObject().setDeferred(50, user);
+    TestOptions::testFloatObject().setDeferred(9.0f, user);
+    RtxOptionManager::applyPendingValues(nullptr, false);
+    TEST_ASSERT(TestOptions::testInt() == 50 && TestOptions::testFloat() == 9.0f, "The player's values should win until they are deleted");
+
+    user->deleteAllValues();
+    RtxOptionManager::applyPendingValues(nullptr, false);
+    TEST_ASSERT(TestOptions::testInt() == 42, "The host's last value should be back, got " << TestOptions::testInt());
+    TEST_ASSERT(TestOptions::testFloat() == 1.5f, "The player's own value should be gone");
+
+    TestOptions::testIntObject().disableLayerValue(user);
+    TestOptions::testIntEarlyObject().disableLayerValue(user);
+    TestOptions::testIntEarlyNoSaveObject().disableLayerValue(RtxOptionLayer::getDerivedLayer());
+    RtxOptionManager::applyPendingValues(nullptr, false);
+    verifyOptionsAtDefaults();
+
+    std::cout << "    PASSED" << std::endl;
+  }
+
   void test_userValuesFromAnotherThread() {
     std::cout << "  Running test_userValuesFromAnotherThread..." << std::endl;
 
@@ -3353,6 +3381,7 @@ namespace rtx_option_test {
     writeEarlyValues();
     initializeTestEnvironment();
     test_earlyUserValues();
+    test_hostValuesSurviveDelete();
     
     // Basic functionality tests
     test_basicTypes();

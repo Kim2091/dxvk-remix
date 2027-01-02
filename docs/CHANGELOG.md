@@ -29,6 +29,13 @@ Entry format:
 - Docs: [RemixApi.md](RemixApi.md)   (only if a public doc covers it)
 ```
 
+## 2027-01-02
+
+### Deleting all user settings keeps what the host has set
+"Delete All User Settings", "Delete All" in the User layer's view and discarding unsaved changes also removed the values a host had written with `SetConfigVariable`. A host sends a value when it changes, so for example the moon's phase and the strength of the lights stayed wrong until the host's next change. The runtime now keeps the host's last value of each option and writes it again after such a reset.
+- Options: none.
+- Commits: the commit that adds this entry.
+
 ## 2026-12-31
 
 ### Mesh replacements turned on behind a loading screen show up

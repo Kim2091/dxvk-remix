@@ -2396,7 +2396,9 @@ that exist specifically as plugin-tuning surfaces (e.g.
 
 The value goes to the User layer, except an option flagged `NoSave`, which goes to the Derived layer. Options
 are read from layers at the end of the frame. A host that writes an option with a menu control every
-frame overrides the player's change to it, so write it on change only, or use a config layer.
+frame overrides the player's change to it, so write it on change only, or use a config layer. When the player deletes all
+user settings or discards unsaved changes, the runtime writes the host's last values again, so the host does not have to
+notice it.
 
 ---
 

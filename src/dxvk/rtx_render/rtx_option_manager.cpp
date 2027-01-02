@@ -36,6 +36,7 @@ namespace dxvk {
   std::vector<std::string> RtxOptionManager::s_changedOptionNames;
   uint32_t RtxOptionManager::s_changedOptionsUnnamed = 0;
   std::vector<std::pair<RtxOptionImpl*, std::string>> RtxOptionManager::s_earlyUserValues;
+  std::map<RtxOptionImpl*, std::string> RtxOptionManager::s_hostValues;
 
   // Thread-local: each thread tracks its own active RtxOptionInvalidationScope independently.
   thread_local uint32_t RtxOptionInvalidationScope::s_requiredFlags = 0;
@@ -372,6 +373,7 @@ namespace dxvk {
   void RtxOptionManager::writeUserValue(RtxOptionImpl& option, const std::string& value) {
     // The CS thread reads and clears the layer values and the dirty-option map under this mutex in applyPendingValues().
     std::lock_guard<RtxOptionMutex> lock(RtxOptionImpl::getUpdateMutex());
+    s_hostValues[&option] = value;
     if (RtxOptionLayer::getUserLayer() == nullptr) {
       s_earlyUserValues.emplace_back(&option, value);
     } else {
@@ -385,6 +387,16 @@ namespace dxvk {
       readUserValue(*option, value);
     }
     s_earlyUserValues.clear();
+  }
+
+  void RtxOptionManager::restoreHostValues() {
+    std::lock_guard<RtxOptionMutex> lock(RtxOptionImpl::getUpdateMutex());
+    if (RtxOptionLayer::getUserLayer() == nullptr) {
+      return;
+    }
+    for (const auto& [option, value] : s_hostValues) {
+      readUserValue(*option, value);
+    }
   }
 
   void RtxOptionManager::loadAllEnvironmentVariables() {

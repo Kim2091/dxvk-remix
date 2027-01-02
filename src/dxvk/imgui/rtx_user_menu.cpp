@@ -535,7 +535,7 @@ namespace dxvk {
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.62f, 0.22f, 0.20f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.50f, 0.16f, 0.15f, 1.0f));
     if (ImGui::Button(kDeleteLabel) && userLayer) {
-      userLayer->removeFromAllOptions();
+      userLayer->deleteAllValues();
     }
     ImGui::PopStyleColor(2);
     RemixGui::SetTooltipToLastWidgetOnHover("Resets all user settings to their default values.");

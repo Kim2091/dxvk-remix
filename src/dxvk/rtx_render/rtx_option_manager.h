@@ -115,6 +115,10 @@ namespace dxvk {
     // Applies the values that writeUserValue kept. Called once the system layers exist.
     static void applyEarlyUserValues();
 
+    // Writes the last value of every writeUserValue call again. Called after a menu has emptied or reloaded the User
+    // layer: a host sends a value when it changes, so it would not send these again on its own.
+    static void restoreHostValues();
+
     // ============================================================================
     // Bulk operations on all options
     // ============================================================================
@@ -164,6 +168,7 @@ namespace dxvk {
     static uint32_t s_changedOptionsUnnamed;
     // Guarded by the option update mutex.
     static std::vector<std::pair<RtxOptionImpl*, std::string>> s_earlyUserValues;
+    static std::map<RtxOptionImpl*, std::string> s_hostValues;
     
     // Remove a layer from the registry and all options (internal use only)
     static bool unregisterLayer(const RtxOptionLayer* layer);
